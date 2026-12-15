@@ -1,0 +1,228 @@
+{
+  "connectors": [
+    {
+      "checkpoint_policy": "commit_sha",
+      "connector_id": "conn-repo-read",
+      "filters": {
+        "exclude": [
+          "**/*.pem",
+          "**/.env*"
+        ]
+      },
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "scope": "src/**,tests/**,openapi.yaml",
+      "secret_ref": "secret://railway/connector-read-token",
+      "source_id": "src-repo-alpha",
+      "type": "git_readonly"
+    }
+  ],
+  "data_policy": {
+    "allowed_classifications": [
+      "synthetic",
+      "internal"
+    ],
+    "forbidden_payload_classes": [
+      "production_pii",
+      "production_credentials"
+    ],
+    "minimization": {
+      "redact_credentials": true,
+      "retain_raw_payloads": false
+    }
+  },
+  "execution_policy": {
+    "cancellation": {
+      "destroy_vm_on_cancel": true,
+      "term_grace_seconds": 10
+    },
+    "isolation_tier": "railway_vm",
+    "quotas": {
+      "max_concurrent_browsers": 4,
+      "max_concurrent_load_generators": 2,
+      "max_concurrent_sandboxes": 8
+    },
+    "retry_owner": "temporal",
+    "sandbox_profile": "ISOLATED",
+    "timeout_seconds": 3600
+  },
+  "feature_flags": {
+    "agent_authoring": false,
+    "deterministic_execution": true,
+    "event_activation": false,
+    "ingestion": false
+  },
+  "hosting": {
+    "environment": "syn-acme-m1-env-01",
+    "project": "syn-acme-qe-prj-01",
+    "provider": "railway",
+    "region": "us-west2",
+    "stage": "validation",
+    "workspace": "syn-consultancy-ws-01",
+    "workspace_owner": "consultancy"
+  },
+  "inference_profile": {
+    "allowed_data_classes": [
+      "synthetic"
+    ],
+    "budgets": {
+      "max_spend_usd_per_day": 0,
+      "max_tokens_per_run": 0
+    },
+    "chat_route": null,
+    "embedding_route": null,
+    "enabled": false,
+    "fallback_policy": "fail_closed"
+  },
+  "instance_id": "11111111-1111-4111-8111-111111111111",
+  "network_policy": {
+    "default_deny": true,
+    "deny_metadata": true,
+    "deny_provider_control_apis": true,
+    "egress_policies": [
+      {
+        "destinations": [
+          {
+            "host": "pypi.org",
+            "ports": [
+              443
+            ],
+            "purpose": "package_registry"
+          },
+          {
+            "host": "files.pythonhosted.org",
+            "ports": [
+              443
+            ],
+            "purpose": "package_registry"
+          }
+        ],
+        "policy_id": "default-deny-qe"
+      }
+    ],
+    "sandbox_profile": "ISOLATED"
+  },
+  "profile_version": "1.1.0",
+  "resource_inventory": [
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "service",
+      "name": "control-api",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "svc-control"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "service",
+      "name": "temporal-server",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "svc-temporal"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "database",
+      "name": "qaas_app",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "db-app"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "database",
+      "name": "temporal",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "db-temporal"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "bucket",
+      "name": "evidence-originals",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "bkt-evidence"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "volume",
+      "name": "postgres-volume",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "vol-pg"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "domain",
+      "name": "control-api.railway.internal",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "dom-private"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "token",
+      "name": "broker-env-scoped",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "tok-broker"
+    },
+    {
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "deployment",
+      "name": "control-api-001",
+      "project": "syn-acme-qe-prj-01",
+      "resource_id": "dep-001"
+    }
+  ],
+  "retention": {
+    "artifact_days": 90,
+    "audit_days": 730,
+    "knowledge_days": 365,
+    "metadata_days": 365,
+    "quarantine_days": 730
+  },
+  "reviewers": [
+    {
+      "identity": "consultant.synthetic@example.invalid",
+      "reviewer_id": "rev-consultant-1",
+      "scopes": [
+        "proposal:review",
+        "knowledge:promote",
+        "run:cancel"
+      ]
+    }
+  ],
+  "runner_profiles": [
+    {
+      "command_template": "pytest --junitxml=/qaas/out/junit.xml",
+      "egress_policy_ref": "default-deny-qe",
+      "evidence_requirements": [
+        "result_json",
+        "junit_xml",
+        "stdout_log",
+        "environment_provenance"
+      ],
+      "image": "ghcr.io/synthetic-qe/railway-qe-runner@sha256:3b8f1c2d4e5a69708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+      "image_digest": "sha256:3b8f1c2d4e5a69708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+      "network_isolation": "ISOLATED",
+      "profile_id": "railway-sandbox-qe",
+      "resource_size": "medium",
+      "signature_ref": "sigstore://synthetic-qe/railway-sandbox-qe/v1",
+      "timeout_seconds": 600,
+      "version": "1.0.0",
+      "workload": "unit"
+    }
+  ],
+  "schema_version": "1.1.0",
+  "sources": [
+    {
+      "allowed_actions": [
+        "run_deterministic_tests"
+      ],
+      "allowed_events": [
+        "pull_request.opened",
+        "pull_request.synchronize"
+      ],
+      "endpoint": "https://git.synthetic.example/synthetic-org/ledger-service.git",
+      "instance_id": "11111111-1111-4111-8111-111111111111",
+      "kind": "source_control",
+      "project": "syn-acme-qe-prj-01",
+      "repository_or_project": "synthetic-consultancy/acme-storefront",
+      "secret_ref": "secret://railway/source-read-token",
+      "source_id": "src-repo-alpha"
+    }
+  ]
+}

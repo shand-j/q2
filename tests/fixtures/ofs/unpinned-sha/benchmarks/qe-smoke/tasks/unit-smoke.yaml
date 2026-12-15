@@ -1,0 +1,11 @@
+title: Smoke
+prompt: Run.
+successCriteria: Pass.
+startingRepoRefs:
+- codeForge: github
+  owner: syn-org
+  repo: syn-repo
+  ref: main
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

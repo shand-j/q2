@@ -1,0 +1,72 @@
+schemaVersion: 0.2.0
+name: synthetic-minimal-qe
+description: Minimal synthetic OFS 0.2.0 factory without a blueprint.
+codeForges:
+- github
+repositories:
+- owner: syn-org
+  name: syn-repo
+  codeForge: github
+  x-qaas:
+    engagementRef: syn-eng-mini-01
+    pinnedCommitSha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    allowedWorkspaceRefs:
+    - synthetic://railway/workspaces/syn-mini-ws-01
+secrets:
+- SYNTHETIC_MINI_TOKEN
+- SYNTHETIC_MINI_WEBHOOK_KEY
+networkPolicy: {}
+hooks:
+- format: cursor
+  path: ../outside-hooks
+  repository:
+    owner: syn-org
+    name: syn-repo
+    codeForge: github
+  strict: true
+workerDefaults:
+  model: synthetic-model
+  runner: railway-sandbox
+  secrets:
+  - SYNTHETIC_MINI_TOKEN
+  hooks:
+  - format: cursor
+    path: hooks/worker
+    repository:
+      owner: syn-org
+      name: syn-repo
+    allowDeferred: true
+x-qaas:
+  contractVersion: 1.1.0
+  profile: consultancy_hosted
+  engagementRef: syn-eng-mini-01
+  outerRetryOwner: temporal
+  sideEffectOwner: temporal
+  agentsEnabled: false
+  deterministicExecution: true
+  forbidProviderControlAccess: true
+  runnerProfileRef: qaas://runner-profiles/railway-sandbox-qe@v1.0.0
+  acceptanceProfileRef: qaas://acceptance-profiles/independent-qe-gate@v1.0.0
+  egressPolicyRef: qaas://egress-policies/default-deny-qe@v1.0.0
+  evidenceProfileRef: qaas://evidence-profiles/complete-bundle@v1.0.0
+  supportedHookFormats:
+  - cursor
+  railway:
+    workspaceRef: synthetic://railway/workspaces/syn-mini-ws-01
+    projectRef: synthetic://railway/projects/syn-mini-prj-01
+    environmentRef: synthetic://railway/environments/syn-mini-env-01
+    region: us-west2
+    ownership: consultancy
+    sharedControlPlane: false
+    crossEngagementRefsAllowed: false
+    tokenScope: project_environment_scoped
+  inference:
+    mode: disabled
+    allowFallback: false
+    allowConsultancyFallback: false
+    allowPublicFallback: false
+    endpointRef: null
+  stateIsolation:
+    sharedRuntimeState: false
+    sharedMemory: false
+    shareCheckpointsAcrossEngagements: false

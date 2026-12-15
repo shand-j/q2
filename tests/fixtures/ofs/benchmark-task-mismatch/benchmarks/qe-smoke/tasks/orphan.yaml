@@ -1,0 +1,6 @@
+title: Orphan
+prompt: Run.
+successCriteria: Pass.
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

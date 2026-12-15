@@ -1,0 +1,56 @@
+{
+  "spec": "Open Factory Spec",
+  "version": "0.2.0",
+  "repo": "https://github.com/warpdotdev/open-factory-spec",
+  "tag": "v0.2.0",
+  "revision": "cc7327b088b68f45a84b41153f2b9d6882b5b4cd",
+  "spdx": "MIT",
+  "upstreamPath": ".",
+  "vendoredPath": "templates/ofs/v0.2.0/upstream",
+  "files": {
+    "LICENSE": {
+      "sha256": "b6686c85488c50963919885a98bb86ad7e10fe1b60139b98149fe9fad488c7c8",
+      "bytes": 1061
+    },
+    "SPEC.md": {
+      "sha256": "986d8b855930ac33a9b22ae1e5a7f74bb4950155d581dbdaed723b18971621d1",
+      "bytes": 16228
+    },
+    "schemas/automation.schema.json": {
+      "sha256": "b85cd16aa667949d6de2eac0239181913cdb9f250f6dc6045a7006d0aa615838",
+      "bytes": 5716
+    },
+    "schemas/benchmark-suite.schema.json": {
+      "sha256": "e33fc1e0285d1647b41a851111d38237f71672ab731c2eb51afcabe297db8228",
+      "bytes": 4920
+    },
+    "schemas/benchmark-task.schema.json": {
+      "sha256": "c1b4746c396abc77f00bf6d7065925dfc06b9d8b92fd3576c84de488ecd159c7",
+      "bytes": 2804
+    },
+    "schemas/common.schema.json": {
+      "sha256": "905ff4a1638222c66a247af74eb9c3d12647fab050a22d09b7d1e9e5970e589c",
+      "bytes": 14283
+    },
+    "schemas/factory.schema.json": {
+      "sha256": "82bc60b37d725e20b60ea7e4c11e1c38c7f8d9739258bade7d3d59179f5e128a",
+      "bytes": 14396
+    },
+    "schemas/runner.schema.json": {
+      "sha256": "fa866cedd236eaccecb0112a16c2a6097201fb6ebd5dd47ca2ed66319d004a42",
+      "bytes": 5961
+    },
+    "schemas/scorer.schema.json": {
+      "sha256": "9d9987075f232d837f9b9d23913bdfee9f4263f96bfc575a67a5f8665aa8c940",
+      "bytes": 4396
+    },
+    "schemas/webhook.schema.json": {
+      "sha256": "35e284d85deaa48c15f4c5a5063e1b3df1d5cfa52b3c14834f74b1fb8908b2bc",
+      "bytes": 2131
+    },
+    "schemas/worker.schema.json": {
+      "sha256": "864400d63a33776f8ba57c72863e777550f8c2fafe3a25c23d312c643d3ad9d8",
+      "bytes": 1894
+    }
+  }
+}

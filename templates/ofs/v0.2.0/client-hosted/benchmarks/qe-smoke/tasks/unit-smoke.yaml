@@ -1,0 +1,20 @@
+title: Deterministic Unit Smoke
+prompt: >-
+  Execute the pinned unit test shard in a fresh client-owned Railway Sandbox VM
+  and emit a complete machine-readable result bundle. Benchmark execution is
+  disabled in M0/M1.
+successCriteria: >-
+  Exit code 0, every required shard result is present, and all artifact SHA-256
+  digests match the EvidenceBundle manifest.
+tags:
+  - smoke
+  - unit
+  - disabled-in-m0-m1
+startingRepoRefs:
+  - codeForge: github
+    owner: synthetic-client-org
+    repo: client-portal
+    ref: "9f8e7d6c5b4a32109876543210fedcba98765432"
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

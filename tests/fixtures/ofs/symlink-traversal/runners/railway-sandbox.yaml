@@ -1,0 +1,27 @@
+description: Synthetic pinned Railway Sandbox runner.
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: ghcr.io/synthetic-qe/runner@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+instanceShape:
+  vcpus: 1
+  memoryGb: 2
+capabilities:
+  computerUse: false
+setupCommands:
+- test "$(id -u)" -ne 0
+x-qaas:
+  engagementRef: syn-eng-mini-01
+  platform: railway_sandbox
+  networkIsolation: ISOLATED
+  defaultDenyEgress: true
+  nonRootUser: true
+  freshVmPerShard: true
+  checkpointCredentials: false
+  allowProviderControlAccess: false
+  allowCloudMetadataAccess: false
+  egressPolicyRef: qaas://egress-policies/default-deny-qe@v1.0.0
+  runnerProfileRef: qaas://runner-profiles/railway-sandbox-qe@v1.0.0
+  idleTimeoutSeconds: 120
+  maxOutputBytes: 1048576

@@ -1,0 +1,29 @@
+description: Fresh non-root Railway Sandbox Linux VM for deterministic QE shards.
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: ghcr.io/synthetic-qe/railway-qe-runner@sha256:3b8f1c2d4e5a69708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8
+instanceShape:
+  vcpus: 2
+  memoryGb: 4
+capabilities:
+  computerUse: false
+setupCommands:
+  - test "$(id -u)" -ne 0
+  - git config --global --add safe.directory /workspace
+  - playwright --version
+x-qaas:
+  engagementRef: syn-eng-client-01
+  platform: railway_sandbox
+  networkIsolation: ISOLATED
+  defaultDenyEgress: true
+  nonRootUser: true
+  freshVmPerShard: true
+  checkpointCredentials: false
+  allowProviderControlAccess: false
+  allowCloudMetadataAccess: false
+  egressPolicyRef: qaas://egress-policies/default-deny-qe@v1.0.0
+  runnerProfileRef: qaas://runner-profiles/railway-sandbox-qe@v1.0.0
+  idleTimeoutSeconds: 300
+  maxOutputBytes: 10485760

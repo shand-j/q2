@@ -1,0 +1,8 @@
+authMode: signature
+signatureScheme: standard-webhooks
+secretName: SYNTHETIC_WEBHOOK_SIGNING_KEY
+deliveryIdHeader: X-Synthetic-Delivery-Id
+enabled: true
+x-qaas:
+  requireDeliveryId: true
+  deduplicateBeforeDispatch: true
