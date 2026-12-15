@@ -58,6 +58,9 @@ dev = [
 Repository = "https://github.com/shand-j/q2"
 Issues = "https://github.com/shand-j/q2/issues"
 
+[project.scripts]
+qaas-lark-router = "qaas.lark_router.cli:app"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/qaas"]
 
