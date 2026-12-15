@@ -151,14 +151,23 @@ def test_validate_ofs_cli_and_upstream_reference(
         [sys.executable, str(script)],
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
     assert "valid" in proc.stdout
 
     upstream_copy = tmp_path / "upstream"
     upstream_copy.mkdir()
     real_upstream = Path("/root/upstream-ref/ofs-v0.2.0")
     if real_upstream.is_dir():
+        ok = subprocess.run(
+            [sys.executable, str(script), "--upstream-ref", str(real_upstream)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ok.returncode == 0, f"{ok.stdout}\n{ok.stderr}"
+
         for rel in ("LICENSE", "SPEC.md"):
             (upstream_copy / rel).write_bytes((real_upstream / rel).read_bytes())
         (upstream_copy / "schemas").mkdir()

@@ -31,6 +31,15 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked --extra dev
 
+      - name: Setup Node.js 22 for cross-language contract tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
       - name: Ruff lint
         run: uv run ruff check .
 

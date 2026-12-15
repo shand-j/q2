@@ -97,9 +97,8 @@ def main() -> int:
     parser.add_argument(
         "--upstream-ref",
         type=Path,
-        default=Path("/root/upstream-ref/ofs-v0.2.0")
-        if Path("/root/upstream-ref/ofs-v0.2.0").is_dir()
-        else None,
+        default=None,
+        help="Optional upstream OFS v0.2.0 checkout to cross-check SHA-256 hashes",
     )
     args = parser.parse_args()
     errors = validate_templates(args.templates_dir.resolve(), args.upstream_ref)

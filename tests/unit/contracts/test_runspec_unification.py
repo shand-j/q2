@@ -331,8 +331,9 @@ def test_node_broker_verifier_accepts_shared_vector(repo_root: Path) -> None:
         [node, str(repo_root / "scripts/contracts/verify_runspec_vector.mjs")],
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
     result = json.loads(proc.stdout)
     assert result["status"] == "passed"
     assert result["hmac_verified"] is True
