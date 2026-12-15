@@ -1,0 +1,35 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Node / TypeScript
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Test & run artifacts
+test-results/
+playwright-report/
+artifacts/
+.qaas/
+*.log
