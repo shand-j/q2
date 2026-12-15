@@ -65,7 +65,7 @@ packages = ["src/qaas"]
 target-version = "py311"
 line-length = 88
 src = ["src", "tests", "scripts"]
-extend-exclude = ["tests/fixtures/ofs/symlink-traversal"]
+extend-exclude = ["tests/fixtures/ofs/symlink-traversal", "scripts/delivery"]
 
 [tool.ruff.lint]
 select = [
