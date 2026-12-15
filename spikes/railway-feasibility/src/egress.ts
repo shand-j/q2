@@ -9,6 +9,7 @@ export interface EgressPolicy {
   deniedControlHosts: string[];
   pinHosts: boolean;
   extraAllowedV4?: string[];
+  enableNftLog?: boolean;
 }
 
 export interface RenderedEgress {
@@ -112,6 +113,7 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
   if (udpPorts.size === 0) udpPorts.add(9);
 
   const template = fs.readFileSync(templatePath, "utf8");
+  const logStmt = (prefix: string): string => (policy.enableNftLog ? `log prefix "${prefix}"` : "");
   const replacements: Record<string, string> = {
     "{{ALLOWED_V4}}": nftSetLiteral([...allowedV4], "192.0.2.254"),
     "{{ALLOWED_V6}}": nftSetLiteral([...allowedV6], "2001:db8::254"),
@@ -119,6 +121,17 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
     "{{ALLOWED_UDP_PORTS}}": [...udpPorts].join(", "),
     "{{DENIED_CONTROL_V4}}": nftSetLiteral([...deniedControlV4], "192.0.2.253"),
     "{{DENIED_CONTROL_V6}}": nftSetLiteral([...deniedControlV6], "2001:db8::253"),
+    "{{LOG_INVALID}}": logStmt("qaas-egress-invalid: "),
+    "{{LOG_METADATA}}": logStmt("qaas-egress-deny-metadata: "),
+    "{{LOG_METADATA_NET}}": logStmt("qaas-egress-deny-metadata-net: "),
+    "{{LOG_PRIVATE6}}": logStmt("qaas-egress-deny-private6: "),
+    "{{LOG_CONTROL}}": logStmt("qaas-egress-deny-control: "),
+    "{{LOG_CONTROL6}}": logStmt("qaas-egress-deny-control6: "),
+    "{{LOG_ALLOW}}": logStmt("qaas-egress-allow: "),
+    "{{LOG_ALLOW6}}": logStmt("qaas-egress-allow6: "),
+    "{{LOG_PRIVATE}}": logStmt("qaas-egress-deny-private: "),
+    "{{LOG_LOOPBACK}}": logStmt("qaas-egress-deny-loopback: "),
+    "{{LOG_DEFAULT}}": logStmt("qaas-egress-deny-default: "),
   };
 
   let ruleset = template;

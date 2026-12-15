@@ -46,7 +46,7 @@ READER_ERR_PID=$!
 
 set +e
 if [ "$TIMEOUT_SEC" -gt 0 ] 2>/dev/null; then
-  timeout --foreground --signal=TERM --kill-after="${KILL_AFTER_SEC}s" "${TIMEOUT_SEC}s" "$@" > "$FIFO_OUT" 2> "$FIFO_ERR"
+  timeout --signal=TERM --kill-after="${KILL_AFTER_SEC}s" "${TIMEOUT_SEC}s" "$@" > "$FIFO_OUT" 2> "$FIFO_ERR"
 else
   "$@" > "$FIFO_OUT" 2> "$FIFO_ERR"
 fi

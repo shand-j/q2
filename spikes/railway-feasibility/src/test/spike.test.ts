@@ -155,6 +155,16 @@ test("run-bounded.sh bounds output without SIGPIPE, preserves exit codes, and es
     assert.equal(killed.timedOut, true);
     assert.notEqual(killed.exitCode, 0);
     assert.ok(elapsed >= 2500 && elapsed < 8000, `expected TERM->KILL ~3s, got ${elapsed}ms`);
+
+    const t1 = Date.now();
+    const groupKill = await run(["sh", "-c", "sleep 20"], {
+      QAAS_TIMEOUT_SEC: "1",
+      QAAS_KILL_AFTER_SEC: "2",
+      QAAS_MAX_OUTPUT_BYTES: "1024",
+    });
+    const groupElapsed = Date.now() - t1;
+    assert.equal(groupKill.timedOut, true);
+    assert.ok(groupElapsed < 5000, `expected process-group TERM to kill sh + sleep 20 in ~1s, got ${groupElapsed}ms`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

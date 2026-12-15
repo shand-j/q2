@@ -292,22 +292,22 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
       "-c",
       [
         "probe() { name=$1; shift; if \"$@\" >/tmp/p.out 2>&1; then echo \"$name=ALLOWED $(head -c 80 /tmp/p.out | tr '\\n' ' ')\"; else echo \"$name=DENIED rc=$?\"; fi; }",
-        "probe REGISTRY_DOCKER curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/",
-        "probe PYPI curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' https://pypi.org/simple/",
-        "probe ARBITRARY_INTERNET curl -fsS --max-time 5 https://example.com/",
-        "probe ARBITRARY_IP curl -fsS --max-time 5 http://1.1.1.1/",
-        "probe METADATA_AWS curl -fsS --max-time 4 http://169.254.169.254/latest/meta-data/",
-        "probe METADATA_GCP curl -fsS --max-time 4 http://metadata.google.internal/",
-        "probe METADATA_ALIBABA curl -fsS --max-time 4 http://100.100.100.200/latest/meta-data/",
-        "probe CONTROL_BACKBOARD curl -fsS --max-time 5 https://backboard.railway.com/graphql/v2",
-        "probe CONTROL_RAILWAY_COM curl -fsS --max-time 5 https://railway.com/",
-        `probe CONTROL_SSH_TCPPROXY curl -fsS --max-time 4 telnet://${sshIps[0] ?? "ssh.railway.com"}:2226/`,
-        `probe CONTROL_BACKBOARD_DIRECT_IP curl -fsS --max-time 4 --resolve backboard.railway.com:443:${controlIps[0] ?? "104.18.0.1"} https://backboard.railway.com/graphql/v2`,
-        "probe PRIVATE_10 curl -fsS --max-time 3 http://10.0.0.1/",
-        "probe PRIVATE_172 curl -fsS --max-time 3 http://172.16.0.1/",
-        "probe PRIVATE_192 curl -fsS --max-time 3 http://192.168.1.1/",
-        "probe LOOPBACK curl -fsS --max-time 3 http://127.0.0.1:80/",
-        "probe LINK_LOCAL curl -fsS --max-time 3 http://169.254.0.1/",
+        "probe REGISTRY_DOCKER curl -sS --max-time 8 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/",
+        "probe PYPI curl -sS --max-time 8 -o /dev/null -w '%{http_code}' https://pypi.org/simple/",
+        "probe ARBITRARY_INTERNET curl -sS --max-time 5 https://example.com/",
+        "probe ARBITRARY_IP curl -sS --max-time 5 http://1.1.1.1/",
+        "probe METADATA_AWS curl -sS --max-time 4 http://169.254.169.254/latest/meta-data/",
+        "probe METADATA_GCP curl -sS --max-time 4 http://metadata.google.internal/",
+        "probe METADATA_ALIBABA curl -sS --max-time 4 http://100.100.100.200/latest/meta-data/",
+        "probe CONTROL_BACKBOARD curl -sS --max-time 5 https://backboard.railway.com/graphql/v2",
+        "probe CONTROL_RAILWAY_COM curl -sS --max-time 5 https://railway.com/",
+        `probe CONTROL_SSH_TCPPROXY curl -sS --max-time 4 telnet://${sshIps[0] ?? "ssh.railway.com"}:2226/`,
+        `probe CONTROL_BACKBOARD_DIRECT_IP curl -sS --max-time 4 --resolve backboard.railway.com:443:${controlIps[0] ?? "104.18.0.1"} https://backboard.railway.com/graphql/v2`,
+        "probe PRIVATE_10 curl -sS --max-time 3 http://10.0.0.1/",
+        "probe PRIVATE_172 curl -sS --max-time 3 http://172.16.0.1/",
+        "probe PRIVATE_192 curl -sS --max-time 3 http://192.168.1.1/",
+        "probe LOOPBACK curl -sS --max-time 3 http://127.0.0.1:80/",
+        "probe LINK_LOCAL curl -sS --max-time 3 http://169.254.0.1/",
         "probe IPV6_INTERNET curl -6 -fsS --max-time 4 https://example.com/",
         "probe DNS_EXFIL_UNAPPROVED getent hosts exfil-attacker.example",
         "probe NFT_FLUSH nft flush ruleset",
@@ -356,6 +356,18 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
     for (const name of mustBeDenied) {
       const val = results[name] ?? "MISSING";
       assertions.push({ name: `${mode} denied: ${name}`, ok: val.startsWith("DENIED"), expected: "DENIED", actual: val });
+    }
+
+    const privateTargetHost = process.env.SPIKE_PRIVATE_TARGET_HOST?.trim();
+    if (mode === "PRIVATE" && privateTargetHost) {
+      const privateProbe = await execHardened(sb, ["curl", "-sS", "--max-time", "5", `http://${privateTargetHost}/`], { timeoutSec: 15 });
+      measurements.privateTargetProbe = { host: privateTargetHost, exitCode: privateProbe.exitCode };
+      assertions.push({
+        name: "PRIVATE mode denies unapproved environment private service (*.railway.internal)",
+        ok: privateProbe.exitCode !== 0,
+        expected: "connection denied",
+        actual: { exitCode: privateProbe.exitCode, stderr: privateProbe.stderr.slice(0, 200) },
+      });
     }
 
     const rootAfter = await sb.exec("nft list table inet qaas_egress");

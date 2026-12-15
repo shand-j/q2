@@ -21,9 +21,19 @@ fail_closed() {
 [ -r "$RULESET_PATH" ] || fail_closed "missing egress ruleset at $RULESET_PATH"
 
 CURRENT_UID=$(id -u)
+NFT_LOG_SUPPORTED=0
 if [ "$CURRENT_UID" -eq 0 ]; then
   command -v nft >/dev/null 2>&1 || fail_closed "nft binary missing in image"
-  nft -f "$RULESET_PATH" || fail_closed "nft -f rejected ruleset"
+  if printf 'add table inet qaas_probe\nadd chain inet qaas_probe c { type filter hook output priority 0; }\nadd rule inet qaas_probe c log prefix "probe: " drop\ndelete table inet qaas_probe\n' | nft -f - >/dev/null 2>&1; then
+    NFT_LOG_SUPPORTED=1
+  else
+    nft delete table inet qaas_probe >/dev/null 2>&1 || true
+  fi
+  if [ "$NFT_LOG_SUPPORTED" -eq 1 ]; then
+    nft -f "$RULESET_PATH" || fail_closed "nft -f rejected ruleset"
+  else
+    sed -E 's/log prefix "[^"]*"//g' "$RULESET_PATH" | nft -f - || fail_closed "nft -f rejected ruleset (counters-only fallback)"
+  fi
 else
   command -v nft >/dev/null 2>&1 || fail_closed "non-root bootstrap cannot verify nft binary"
 fi
@@ -40,15 +50,26 @@ fi
 
 RO_VERIFIED=""
 RO_SKIPPED=""
-if [ "$CURRENT_UID" -eq 0 ] && [ -n "$READONLY_PATHS" ]; then
-  for p in $READONLY_PATHS; do
-    [ -d "$p" ] || continue
-    if mount --bind "$p" "$p" 2>/dev/null && mount -o remount,bind,ro "$p" 2>/dev/null; then
-      RO_VERIFIED="$RO_VERIFIED $p"
-    else
-      RO_SKIPPED="$RO_SKIPPED $p"
-    fi
-  done
+USERNS_RESTRICTED=0
+if [ "$CURRENT_UID" -eq 0 ]; then
+  if sysctl -w kernel.unprivileged_userns_clone=0 >/dev/null 2>&1; then
+    USERNS_RESTRICTED=1
+  fi
+  if [ -n "$READONLY_PATHS" ]; then
+    for p in $READONLY_PATHS; do
+      [ -d "$p" ] || continue
+      if mount --rbind "$p" "$p" 2>/dev/null && mount -o remount,bind,ro "$p" 2>/dev/null; then
+        if [ "$p" = "/etc" ]; then
+          for sub in /etc/hosts /etc/resolv.conf /etc/hostname; do
+            [ -e "$sub" ] && mount -o remount,bind,ro "$sub" 2>/dev/null || true
+          done
+        fi
+        RO_VERIFIED="$RO_VERIFIED $p"
+      else
+        RO_SKIPPED="$RO_SKIPPED $p"
+      fi
+    done
+  fi
 fi
 
 if [ "$CURRENT_UID" -eq 0 ]; then
@@ -69,17 +90,21 @@ fi
 [ "$#" -ge 1 ] || fail_closed "no runner command supplied"
 
 cat > "$RUN_DIR/isolation.json" <<EOF
-{"bootstrapUid":$CURRENT_UID,"runnerUid":$RUNNER_UID,"runnerGid":$RUNNER_GID,"readonlyVerified":"$(echo "$RO_VERIFIED" | sed 's/^ *//')","readonlySkipped":"$(echo "$RO_SKIPPED" | sed 's/^ *//')","rulesetPath":"$RULESET_PATH","networkMode":"${QAAS_NETWORK_MODE:-unknown}"}
+{"bootstrapUid":$CURRENT_UID,"runnerUid":$RUNNER_UID,"runnerGid":$RUNNER_GID,"nftLogSupported":$NFT_LOG_SUPPORTED,"usernsRestricted":$USERNS_RESTRICTED,"readonlyVerified":"$(echo "$RO_VERIFIED" | sed 's/^ *//')","readonlySkipped":"$(echo "$RO_SKIPPED" | sed 's/^ *//')","rulesetPath":"$RULESET_PATH","networkMode":"${QAAS_NETWORK_MODE:-unknown}"}
 EOF
 
 if [ "$CURRENT_UID" -eq 0 ]; then
+  HOME="${QAAS_RUNNER_HOME:-/tmp}"
+  USER="qaasrunner"
+  LOGNAME="qaasrunner"
+  export HOME USER LOGNAME
   exec setpriv \
     --reuid="$RUNNER_UID" \
     --regid="$RUNNER_GID" \
     --clear-groups \
     --no-new-privs \
     --inh-caps=-all \
-    --amb-caps=-all \
+    --ambient-caps=-all \
     --bounding-set=-all \
     "$@"
 fi
