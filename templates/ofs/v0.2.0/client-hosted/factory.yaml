@@ -1,0 +1,110 @@
+schemaVersion: "0.2.0"
+name: synthetic-client-hosted-qe
+description: >-
+  Synthetic Railway-first deterministic Agentic QE factory for the
+  client-hosted M0/M1 profile. Runs in the client's own Railway workspace and
+  project with fail-closed inference, no consultancy/public fallback, and no
+  shared consultancy runtime state.
+codeForges:
+  - github
+repositories:
+  - owner: synthetic-client-org
+    name: client-portal
+    codeForge: github
+    deferred: false
+    x-qaas:
+      engagementRef: syn-eng-client-01
+      pinnedCommitSha: "9f8e7d6c5b4a32109876543210fedcba98765432"
+      allowedWorkspaceRefs:
+        - synthetic://railway/workspaces/syn-client-ws-01
+secrets:
+  - SYNTHETIC_CLIENT_GITHUB_TOKEN
+  - SYNTHETIC_CLIENT_WEBHOOK_SIGNING_KEY
+  - SYNTHETIC_CLIENT_ARTIFACT_KEY
+networkPolicy: {}
+workerDefaults:
+  model: synthetic-deterministic-model
+  runner: railway-sandbox
+  secrets:
+    - SYNTHETIC_CLIENT_GITHUB_TOKEN
+scorerDefaults:
+  runner: railway-sandbox
+  secrets: []
+blueprint:
+  worker: foreman
+  x-qaas:
+    outerRetryOwner: temporal
+    sideEffectOwner: temporal
+    authorizesExternalEffects: false
+  start:
+    to: run-regression
+  stages:
+    run-regression:
+      displayName: Deterministic QE Regression
+      worker: qe-runner
+      prompt:
+        file: stages/run-regression.md
+      inputs: Signed RunSpec reference and pinned client source/test revisions.
+      outputs: Shard outcomes and SHA-256 artifact manifest digests.
+      to: review-evidence
+      x-qaas:
+        sideEffectClass: sandbox_execution
+        outerRetryOwner: temporal
+        directProductionDeployAllowed: false
+    review-evidence:
+      displayName: Independent Evidence Review
+      worker: evidence-reviewer
+      prompt: >-
+        Verify shard completeness, artifact digests, and sandbox provenance
+        against the client engagement's independent acceptance profile. Never
+        approve work authored by the same worker or model.
+      inputs: Evidence bundle manifest and shard outcome classifications.
+      outputs: Advisory verification report for the human acceptance gate.
+      gates:
+        human-acceptance:
+          prompt: >-
+            Independent QE reviewer confirms evidence completeness and decides
+            whether the run may proceed to release handoff.
+          outputs: approve | reject
+      to:
+        - stage: end
+          when: human-acceptance == approve
+        - stage: end
+          when: human-acceptance == reject
+      x-qaas:
+        sideEffectClass: evidence_read
+        outerRetryOwner: temporal
+        directProductionDeployAllowed: false
+x-qaas:
+  contractVersion: "1.1.0"
+  profile: client_hosted
+  engagementRef: syn-eng-client-01
+  outerRetryOwner: temporal
+  sideEffectOwner: temporal
+  agentsEnabled: false
+  deterministicExecution: true
+  forbidProviderControlAccess: true
+  runnerProfileRef: qaas://runner-profiles/railway-sandbox-qe@v1.0.0
+  acceptanceProfileRef: qaas://acceptance-profiles/independent-qe-gate@v1.0.0
+  egressPolicyRef: qaas://egress-policies/default-deny-qe@v1.0.0
+  evidenceProfileRef: qaas://evidence-profiles/complete-bundle@v1.0.0
+  supportedHookFormats: []
+  railway:
+    workspaceRef: synthetic://railway/workspaces/syn-client-ws-01
+    projectRef: synthetic://railway/projects/syn-client-portal-qe-prj-01
+    environmentRef: synthetic://railway/environments/syn-client-m1-env-01
+    region: europe-west4
+    ownership: client
+    sharedControlPlane: false
+    crossEngagementRefsAllowed: false
+    tokenScope: project_environment_scoped
+  inference:
+    mode: fail_closed
+    allowFallback: false
+    allowConsultancyFallback: false
+    allowPublicFallback: false
+    endpointRef: null
+  stateIsolation:
+    sharedRuntimeState: false
+    sharedMemory: false
+    shareCheckpointsAcrossEngagements: false

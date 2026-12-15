@@ -1,0 +1,616 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QaaS Railway-first Agentic QE Extension (x-qaas, contract 1.1.0)",
+  "description": "Namespaced x-qaas extension schema for Open Factory Spec 0.2.0 factory trees. M0/M1 profiles are deterministic-only: agents and LLM-as-a-judge scorers are disabled, Temporal solely owns outer retries and side effects, Railway Sandboxes run one fresh non-root VM per shard with default-deny egress, and OFS scorers or blueprints never grant acceptance or external effects.",
+  "$defs": {
+    "profileRef": {
+      "type": "string",
+      "pattern": "^qaas://[a-z0-9-]+/[a-z0-9][a-z0-9-]*@v[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Versioned, policy-checked internal profile reference."
+    },
+    "secretName": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{0,127}$",
+      "description": "Logical runtime-managed secret name. Secret values are never stored in OFS files."
+    },
+    "commitSha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Full 40-character lowercase hexadecimal Git commit SHA."
+    },
+    "engagementRef": {
+      "type": "string",
+      "pattern": "^syn-eng-[a-z0-9][a-z0-9-]*$",
+      "description": "Synthetic engagement identifier used to prevent cross-client references."
+    },
+    "railwayBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceRef",
+        "projectRef",
+        "environmentRef",
+        "region",
+        "ownership",
+        "sharedControlPlane",
+        "crossEngagementRefsAllowed",
+        "tokenScope"
+      ],
+      "properties": {
+        "workspaceRef": {
+          "type": "string",
+          "pattern": "^synthetic://railway/workspaces/[a-z0-9][a-z0-9-]*$"
+        },
+        "projectRef": {
+          "type": "string",
+          "pattern": "^synthetic://railway/projects/[a-z0-9][a-z0-9-]*$"
+        },
+        "environmentRef": {
+          "type": "string",
+          "pattern": "^synthetic://railway/environments/[a-z0-9][a-z0-9-]*$"
+        },
+        "region": {
+          "type": "string",
+          "enum": [
+            "us-west2",
+            "us-east4",
+            "europe-west4",
+            "asia-southeast1"
+          ]
+        },
+        "ownership": {
+          "type": "string",
+          "enum": [
+            "consultancy",
+            "client"
+          ]
+        },
+        "sharedControlPlane": {
+          "const": false
+        },
+        "crossEngagementRefsAllowed": {
+          "const": false
+        },
+        "tokenScope": {
+          "const": "project_environment_scoped"
+        }
+      }
+    },
+    "inferencePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "allowFallback",
+        "allowConsultancyFallback",
+        "allowPublicFallback",
+        "endpointRef"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "disabled",
+            "fail_closed"
+          ]
+        },
+        "allowFallback": {
+          "const": false
+        },
+        "allowConsultancyFallback": {
+          "const": false
+        },
+        "allowPublicFallback": {
+          "const": false
+        },
+        "endpointRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^qaas://inference-endpoints/[a-z0-9][a-z0-9-]*@v[0-9]+\\.[0-9]+\\.[0-9]+$"
+        }
+      }
+    },
+    "stateIsolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sharedRuntimeState",
+        "sharedMemory",
+        "shareCheckpointsAcrossEngagements"
+      ],
+      "properties": {
+        "sharedRuntimeState": {
+          "const": false
+        },
+        "sharedMemory": {
+          "const": false
+        },
+        "shareCheckpointsAcrossEngagements": {
+          "const": false
+        }
+      }
+    },
+    "factoryExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "profile",
+        "engagementRef",
+        "outerRetryOwner",
+        "sideEffectOwner",
+        "agentsEnabled",
+        "deterministicExecution",
+        "forbidProviderControlAccess",
+        "runnerProfileRef",
+        "acceptanceProfileRef",
+        "egressPolicyRef",
+        "evidenceProfileRef",
+        "supportedHookFormats",
+        "railway",
+        "inference",
+        "stateIsolation"
+      ],
+      "properties": {
+        "contractVersion": {
+          "const": "1.1.0"
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "consultancy_hosted",
+            "client_hosted"
+          ]
+        },
+        "engagementRef": {
+          "$ref": "#/$defs/engagementRef"
+        },
+        "outerRetryOwner": {
+          "const": "temporal"
+        },
+        "sideEffectOwner": {
+          "const": "temporal"
+        },
+        "agentsEnabled": {
+          "const": false
+        },
+        "deterministicExecution": {
+          "const": true
+        },
+        "forbidProviderControlAccess": {
+          "const": true
+        },
+        "runnerProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "acceptanceProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "egressPolicyRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "evidenceProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "supportedHookFormats": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "railway": {
+          "$ref": "#/$defs/railwayBinding"
+        },
+        "inference": {
+          "$ref": "#/$defs/inferencePolicy"
+        },
+        "stateIsolation": {
+          "$ref": "#/$defs/stateIsolation"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "profile": {
+                "const": "client_hosted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "railway": {
+                "properties": {
+                  "ownership": {
+                    "const": "client"
+                  }
+                }
+              },
+              "inference": {
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "disabled",
+                      "fail_closed"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "profile": {
+                "const": "consultancy_hosted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "railway": {
+                "properties": {
+                  "ownership": {
+                    "const": "consultancy"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "repositoryExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementRef",
+        "pinnedCommitSha",
+        "allowedWorkspaceRefs"
+      ],
+      "properties": {
+        "engagementRef": {
+          "$ref": "#/$defs/engagementRef"
+        },
+        "pinnedCommitSha": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "allowedWorkspaceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^synthetic://railway/workspaces/[a-z0-9][a-z0-9-]*$"
+          }
+        }
+      }
+    },
+    "workerExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementRef",
+        "executionMode",
+        "sideEffectOwner",
+        "outerRetryOwner",
+        "directSideEffectsAllowed",
+        "canGrantAcceptance"
+      ],
+      "properties": {
+        "engagementRef": {
+          "$ref": "#/$defs/engagementRef"
+        },
+        "executionMode": {
+          "type": "string",
+          "enum": [
+            "routing_only",
+            "deterministic_sandbox",
+            "evidence_verification"
+          ]
+        },
+        "sideEffectOwner": {
+          "const": "temporal"
+        },
+        "outerRetryOwner": {
+          "const": "temporal"
+        },
+        "directSideEffectsAllowed": {
+          "const": false
+        },
+        "canGrantAcceptance": {
+          "const": false
+        },
+        "runnerProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "acceptanceProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "egressPolicyRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "evidenceProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "executionMode": {
+                "const": "routing_only"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "runnerProfileRef"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "executionMode": {
+                "const": "deterministic_sandbox"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "runnerProfileRef",
+              "egressPolicyRef",
+              "evidenceProfileRef"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "executionMode": {
+                "const": "evidence_verification"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "acceptanceProfileRef",
+              "evidenceProfileRef"
+            ]
+          }
+        }
+      ]
+    },
+    "runnerExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementRef",
+        "platform",
+        "networkIsolation",
+        "defaultDenyEgress",
+        "nonRootUser",
+        "freshVmPerShard",
+        "checkpointCredentials",
+        "allowProviderControlAccess",
+        "allowCloudMetadataAccess",
+        "egressPolicyRef",
+        "runnerProfileRef",
+        "idleTimeoutSeconds",
+        "maxOutputBytes"
+      ],
+      "properties": {
+        "engagementRef": {
+          "$ref": "#/$defs/engagementRef"
+        },
+        "platform": {
+          "const": "railway_sandbox"
+        },
+        "networkIsolation": {
+          "const": "ISOLATED"
+        },
+        "defaultDenyEgress": {
+          "const": true
+        },
+        "nonRootUser": {
+          "const": true
+        },
+        "freshVmPerShard": {
+          "const": true
+        },
+        "checkpointCredentials": {
+          "const": false
+        },
+        "allowProviderControlAccess": {
+          "const": false
+        },
+        "allowCloudMetadataAccess": {
+          "const": false
+        },
+        "egressPolicyRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "runnerProfileRef": {
+          "$ref": "#/$defs/profileRef"
+        },
+        "idleTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "maxOutputBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 104857600
+        }
+      }
+    },
+    "automationExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engagementRef",
+        "deduplicateByDeliveryId",
+        "idempotencyOwner",
+        "directSideEffectsAllowed"
+      ],
+      "properties": {
+        "engagementRef": {
+          "$ref": "#/$defs/engagementRef"
+        },
+        "deduplicateByDeliveryId": {
+          "const": true
+        },
+        "idempotencyOwner": {
+          "const": "temporal"
+        },
+        "directSideEffectsAllowed": {
+          "const": false
+        }
+      }
+    },
+    "blueprintExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outerRetryOwner",
+        "sideEffectOwner",
+        "authorizesExternalEffects"
+      ],
+      "properties": {
+        "outerRetryOwner": {
+          "const": "temporal"
+        },
+        "sideEffectOwner": {
+          "const": "temporal"
+        },
+        "authorizesExternalEffects": {
+          "const": false
+        }
+      }
+    },
+    "stageExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sideEffectClass",
+        "directProductionDeployAllowed",
+        "outerRetryOwner"
+      ],
+      "properties": {
+        "sideEffectClass": {
+          "type": "string",
+          "enum": [
+            "none",
+            "sandbox_execution",
+            "evidence_read",
+            "proposal_only"
+          ]
+        },
+        "directProductionDeployAllowed": {
+          "const": false
+        },
+        "outerRetryOwner": {
+          "const": "temporal"
+        }
+      }
+    },
+    "webhookExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requireDeliveryId",
+        "deduplicateBeforeDispatch"
+      ],
+      "properties": {
+        "requireDeliveryId": {
+          "const": true
+        },
+        "deduplicateBeforeDispatch": {
+          "const": true
+        }
+      }
+    },
+    "scorerExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "llmJudgeEnabled",
+        "grantsAcceptance",
+        "authorizesExternalEffects",
+        "advisoryOnly"
+      ],
+      "properties": {
+        "llmJudgeEnabled": {
+          "const": false
+        },
+        "grantsAcceptance": {
+          "const": false
+        },
+        "authorizesExternalEffects": {
+          "const": false
+        },
+        "advisoryOnly": {
+          "const": true
+        }
+      }
+    },
+    "benchmarkExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabledInM0M1",
+        "requiresPinnedShas"
+      ],
+      "properties": {
+        "enabledInM0M1": {
+          "const": false
+        },
+        "requiresPinnedShas": {
+          "const": true
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/factoryExtension"
+    },
+    {
+      "$ref": "#/$defs/workerExtension"
+    },
+    {
+      "$ref": "#/$defs/runnerExtension"
+    },
+    {
+      "$ref": "#/$defs/automationExtension"
+    },
+    {
+      "$ref": "#/$defs/blueprintExtension"
+    },
+    {
+      "$ref": "#/$defs/stageExtension"
+    },
+    {
+      "$ref": "#/$defs/webhookExtension"
+    },
+    {
+      "$ref": "#/$defs/scorerExtension"
+    },
+    {
+      "$ref": "#/$defs/benchmarkExtension"
+    }
+  ]
+}

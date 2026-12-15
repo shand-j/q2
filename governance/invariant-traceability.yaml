@@ -1,0 +1,94 @@
+schema_version: "1.1.0"
+architecture_revision: "2026-12-14"
+source_bundle: "prd/Agentic-QE-PRDs.yaml"
+invariants:
+  - invariant: "INV-001"
+    rule_summary: "Every runtime resource, identity, secret, database, bucket, and retention policy belongs to exactly one engagement instance."
+    implementing_prds: ["PRD-002", "PRD-012"]
+    acceptance_tests: ["AT-002-01", "AT-002-02", "AT-012-05"]
+    enforcing_contracts: ["InstanceConfig"]
+    enforcement_mechanism: "Per-engagement Railway project; cross-field instance_id/project ownership checks on sources, connectors, resource_inventory, and egress."
+  - invariant: "INV-002"
+    rule_summary: "A clean deployment must never restore or copy runtime state from another engagement."
+    implementing_prds: ["PRD-002", "PRD-013"]
+    acceptance_tests: ["AT-002-01", "AT-013-05"]
+    enforcing_contracts: ["InstanceConfig"]
+    enforcement_mechanism: "Fresh Railway project per engagement; preflight rejects copied/cross-project references before creation."
+  - invariant: "INV-003"
+    rule_summary: "Deterministic execution and evidence must work with all agent and model features disabled."
+    implementing_prds: ["PRD-004", "PRD-008", "PRD-009"]
+    acceptance_tests: ["AT-004-01", "AT-008-02", "AT-009-04"]
+    enforcing_contracts: ["InstanceConfig", "RunSpec", "x-qaas"]
+    enforcement_mechanism: "feature_flags.agent_authoring=false, inference disabled by default, x-qaas agentsEnabled const false."
+  - invariant: "INV-004"
+    rule_summary: "Exactly one durable workflow owner is assigned to each external side effect; nested retry domains must not repeat that effect."
+    implementing_prds: ["PRD-003"]
+    acceptance_tests: ["AT-003-01", "AT-003-02"]
+    enforcing_contracts: ["InstanceConfig", "x-qaas"]
+    enforcement_mechanism: "Temporal sole outer retry owner; execution_policy.retry_owner and x-qaas outerRetryOwner const temporal; side-effect ledger."
+  - invariant: "INV-005"
+    rule_summary: "Provider delivery ID, payload hash, event ID, intent ID, RunSpec idempotency key, run ID, and attempt number are propagated where applicable."
+    implementing_prds: ["PRD-001", "PRD-003", "PRD-006", "PRD-012"]
+    acceptance_tests: ["AT-001-03", "AT-003-01", "AT-006-03", "AT-012-01"]
+    enforcing_contracts: ["EventEnvelope", "RunSpec", "EvidenceBundle", "adapter-spi"]
+    enforcement_mechanism: "IdempotencyIdentity propagated through start/status/cancel/reconcile."
+  - invariant: "INV-006"
+    rule_summary: "Agents may create observations, candidates, patches, and findings, but may not accept their own proposals or promote business oracles."
+    implementing_prds: ["PRD-007", "PRD-010"]
+    acceptance_tests: ["AT-007-04", "AT-010-01"]
+    enforcing_contracts: ["Proposal", "KnowledgeRecord"]
+    enforcement_mechanism: "Proposal accepted/promoted requires independent gates and approving reviewer; candidate KnowledgeRecord cannot be verified."
+  - invariant: "INV-007"
+    rule_summary: "Repository content, generated code, dependencies, browser content, test data, signals, artifacts, and tool descriptions are untrusted input."
+    implementing_prds: ["PRD-004", "PRD-005", "PRD-013"]
+    acceptance_tests: ["AT-004-03", "AT-005-04", "AT-013-02"]
+    enforcing_contracts: ["RunSpec", "EvidenceBundle", "SandboxAdapter"]
+    enforcement_mechanism: "Fresh pinned non-root VM per shard, hostile-artifact ingestion limits, adversarial sandbox suite."
+  - invariant: "INV-008"
+    rule_summary: "Policy is enforced by deterministic services outside prompts and outside model-generated content."
+    implementing_prds: ["PRD-001", "PRD-003", "PRD-009"]
+    acceptance_tests: ["AT-001-02", "AT-003-03", "AT-009-04"]
+    enforcing_contracts: ["InstanceConfig", "RunSpec", "x-qaas"]
+    enforcement_mechanism: "Deterministic JSON Schema/Pydantic cross-field validation and action-matrix authorization before side effects."
+  - invariant: "INV-009"
+    rule_summary: "Sandbox credentials are short-lived, task-scoped, audience-restricted, and revoked at termination; service-account token automount is disabled by default."
+    implementing_prds: ["PRD-002", "PRD-003", "PRD-004"]
+    acceptance_tests: ["AT-002-02", "AT-003-05", "AT-004-03"]
+    enforcing_contracts: ["InstanceConfig", "RunSpec", "SandboxAdapter"]
+    enforcement_mechanism: "No Railway/control tokens in sandboxes; plaintext credential rejection; destination-scoped upload URLs; revocation on cancel/teardown."
+  - invariant: "INV-010"
+    rule_summary: "Network egress is default-deny with explicit destination policies; cloud metadata and provider control APIs (including Railway control APIs and Kubernetes APIs where present) are denied unless separately approved."
+    implementing_prds: ["PRD-004", "PRD-009", "PRD-013"]
+    acceptance_tests: ["AT-004-03", "AT-009-04", "AT-013-02"]
+    enforcing_contracts: ["InstanceConfig", "RunSpec", "SandboxAdapter"]
+    enforcement_mechanism: "network_policy default_deny/deny_metadata/deny_provider_control_apis const true; VM-level egress firewall qualified adversarially."
+  - invariant: "INV-011"
+    rule_summary: "Client-provided inference never silently falls back to consultancy or public inference; chat and embedding routes are declared separately."
+    implementing_prds: ["PRD-002", "PRD-008"]
+    acceptance_tests: ["AT-002-03", "AT-008-02"]
+    enforcing_contracts: ["InstanceConfig", "InferenceAdapter"]
+    enforcement_mechanism: "inference_profile.fallback_policy const fail_closed; separate chat_route and embedding_route."
+  - invariant: "INV-012"
+    rule_summary: "Knowledge is instance-local. Agent-generated knowledge is candidate-only until an authorized steward promotes it."
+    implementing_prds: ["PRD-007"]
+    acceptance_tests: ["AT-007-03", "AT-007-04", "AT-007-06"]
+    enforcing_contracts: ["KnowledgeRecord", "ContextBundle"]
+    enforcement_mechanism: "Instance-local PostgreSQL knowledge registry; candidate records barred from verified state without steward promotion."
+  - invariant: "INV-013"
+    rule_summary: "A run is complete only when every required shard has a terminal classification and every required artifact is present or explicitly recorded as missing."
+    implementing_prds: ["PRD-004", "PRD-005", "PRD-010"]
+    acceptance_tests: ["AT-004-05", "AT-005-03", "AT-010-02"]
+    enforcing_contracts: ["EvidenceBundle"]
+    enforcement_mechanism: "EvidenceBundle cross-field completeness check; missing results never become passed."
+  - invariant: "INV-014"
+    rule_summary: "Generated output is a pull request, issue, report, recommendation, or quarantine record, never an automatic production deployment."
+    implementing_prds: ["PRD-009", "PRD-010"]
+    acceptance_tests: ["AT-009-04", "AT-010-06"]
+    enforcing_contracts: ["RunSpec", "Proposal", "SourceControlAdapter"]
+    enforcement_mechanism: "write_scope restricted to report/issue/pull_request; production deploy action forbidden."
+  - invariant: "INV-015"
+    rule_summary: "Export, restore, handover, and teardown are tested lifecycle operations, not deferred documentation tasks."
+    implementing_prds: ["PRD-013", "PRD-014"]
+    acceptance_tests: ["AT-013-05", "AT-014-02", "AT-014-05"]
+    enforcing_contracts: ["InstanceConfig", "EvidenceBundle"]
+    enforcement_mechanism: "Signed resource inventory and final closure reconciliation across Railway services, databases, buckets, volumes, sandboxes, tokens, and schedules."

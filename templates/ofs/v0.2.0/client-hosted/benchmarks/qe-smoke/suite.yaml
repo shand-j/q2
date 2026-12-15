@@ -1,0 +1,16 @@
+name: qe-smoke
+description: >-
+  Synthetic smoke benchmark for deterministic unit QE execution. Controlled
+  model/harness variants are declared for later milestones and disabled in
+  M0/M1 (agentsEnabled is false).
+worker: qe-runner
+tasks:
+  - unit-smoke
+configurations:
+  - name: controlled-deterministic-baseline
+    workers:
+      - worker: qe-runner
+        model: synthetic-deterministic-model
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

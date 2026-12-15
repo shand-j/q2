@@ -1,0 +1,183 @@
+{
+  "$id": "https://factory.internal/schemas/qaas/v1/knowledge-record.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Internal instance-local knowledge schema used by ContextBundles.",
+  "properties": {
+    "classification": {
+      "$ref": "common.json#/$defs/DataClassification"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
+    "content_ref": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "knowledge_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "knowledge_kind": {
+      "enum": [
+        "curated",
+        "episodic",
+        "candidate",
+        "consultancy_heuristic"
+      ],
+      "type": "string"
+    },
+    "links": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "knowledge_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "relationship": {
+            "enum": [
+              "depends_on",
+              "contradicts",
+              "supports",
+              "supersedes",
+              "derived_from"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "relationship",
+          "knowledge_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "observed_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "owner": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "provenance": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "connector_version": {
+            "$ref": "common.json#/$defs/semver"
+          },
+          "evidence_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source_version": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "source_version",
+          "connector_version"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "record_group": {
+      "enum": [
+        "domain",
+        "technical",
+        "qe_practice",
+        "signals",
+        "outcomes"
+      ],
+      "type": "string"
+    },
+    "retention": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "knowledge_id": {
+              "$ref": "common.json#/$defs/identifier"
+            },
+            "version": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "knowledge_id",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "valid_from": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "valid_to": {
+      "$ref": "common.json#/$defs/nullableTimestamp"
+    },
+    "verification_state": {
+      "enum": [
+        "unverified",
+        "verified",
+        "disputed",
+        "expired",
+        "superseded"
+      ],
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "knowledge_id",
+    "instance_id",
+    "version",
+    "record_group",
+    "knowledge_kind",
+    "verification_state",
+    "provenance",
+    "observed_at",
+    "valid_from",
+    "valid_to",
+    "confidence",
+    "owner",
+    "classification",
+    "retention",
+    "links",
+    "content_ref",
+    "supersedes"
+  ],
+  "title": "KnowledgeRecord",
+  "type": "object"
+}

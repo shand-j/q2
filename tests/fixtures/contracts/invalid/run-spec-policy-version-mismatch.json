@@ -1,0 +1,62 @@
+{
+  "acceptance_profile": {
+    "profile_id": "unit-deterministic-gate",
+    "version": "1.0.0"
+  },
+  "authoring_profile": null,
+  "context_manifest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "environment": {
+    "approved_targets": [],
+    "class": "ephemeral-nonprod",
+    "data_class": "synthetic",
+    "dependencies": [
+      {
+        "image": "docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "name": "postgres"
+      }
+    ],
+    "egress_policy_ref": "netpol-unit-python-v1",
+    "external_target_approved": false,
+    "network_isolation": "ISOLATED",
+    "region": "us-west1",
+    "resource_size": "small",
+    "sandbox_profile": "ISOLATED"
+  },
+  "event_id": "33333333-3333-4333-8333-333333333333",
+  "execution_profile": {
+    "profile_id": "unit-python",
+    "sha256": "sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5",
+    "version": "1.0.0"
+  },
+  "idempotency_key": "11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1",
+  "instance_id": "11111111-1111-4111-8111-111111111111",
+  "intent_id": "44444444-4444-4444-8444-444444444444",
+  "playbook": "deterministic-unit",
+  "policy": {
+    "checked_at": "2026-12-15T00:00:00Z",
+    "checked_by": "policy-service",
+    "decision": "allow",
+    "policy_version": "1.1.0"
+  },
+  "policy_ref": "qaas://policy-bundles/m0-m1-deterministic@v1.0.0",
+  "resources": {
+    "deadline_seconds": 1800,
+    "max_concurrent_shards": 4,
+    "max_repair_iterations": 0,
+    "model_budget_usd": 0
+  },
+  "run_id": "55555555-5555-4555-8555-555555555555",
+  "runner_image_digest": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "schema_version": "1.1.0",
+  "source": {
+    "instance_id": "11111111-1111-4111-8111-111111111111",
+    "project": "synthetic-engagement-alpha",
+    "repository": "synthetic-org/ledger-service",
+    "revision": "9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c",
+    "suite_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "write_scope": {
+    "allowed_paths": [],
+    "type": "report_only"
+  }
+}

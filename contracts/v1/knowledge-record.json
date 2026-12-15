@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/v1/knowledge-record.json",
+  "title": "KnowledgeRecord",
+  "description": "Internal instance-local knowledge schema used by ContextBundles.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "knowledge_id",
+    "instance_id",
+    "version",
+    "record_group",
+    "knowledge_kind",
+    "verification_state",
+    "provenance",
+    "observed_at",
+    "valid_from",
+    "valid_to",
+    "confidence",
+    "owner",
+    "classification",
+    "retention",
+    "links",
+    "content_ref",
+    "supersedes"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "knowledge_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "record_group": {
+      "type": "string",
+      "enum": [
+        "domain",
+        "technical",
+        "qe_practice",
+        "signals",
+        "outcomes"
+      ]
+    },
+    "knowledge_kind": {
+      "type": "string",
+      "enum": [
+        "curated",
+        "episodic",
+        "candidate",
+        "consultancy_heuristic"
+      ]
+    },
+    "verification_state": {
+      "type": "string",
+      "enum": [
+        "unverified",
+        "verified",
+        "disputed",
+        "expired",
+        "superseded"
+      ]
+    },
+    "provenance": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "source_version",
+          "connector_version"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "connector_version": {
+            "$ref": "common.json#/$defs/semver"
+          },
+          "evidence_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "observed_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "valid_from": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "valid_to": {
+      "$ref": "common.json#/$defs/nullableTimestamp"
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "classification": {
+      "$ref": "common.json#/$defs/DataClassification"
+    },
+    "retention": {
+      "type": "string",
+      "minLength": 1
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "relationship",
+          "knowledge_id"
+        ],
+        "properties": {
+          "relationship": {
+            "type": "string",
+            "enum": [
+              "depends_on",
+              "contradicts",
+              "supports",
+              "supersedes",
+              "derived_from"
+            ]
+          },
+          "knowledge_id": {
+            "$ref": "common.json#/$defs/identifier"
+          }
+        }
+      }
+    },
+    "content_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "knowledge_id",
+            "version"
+          ],
+          "properties": {
+            "knowledge_id": {
+              "$ref": "common.json#/$defs/identifier"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

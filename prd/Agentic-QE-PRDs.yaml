@@ -1,0 +1,2656 @@
+schema_version: 1.1.0
+bundle:
+  id: agentic-qe-per-engagement-build-pack
+  title: Per-Engagement Agentic QE Build PRDs
+  version: 1.1.0
+  status: approved
+  architecture_revision: '2026-12-14'
+  source_document: Open-Source Cloud-Native Test Factories.md
+  canonical_format: yaml
+  prd_count: 14
+  intended_consumers:
+  - platform engineering agents
+  - QE engineering agents
+  - security reviewers
+  - consultant launch teams
+  interpretation: 'Each item in prds is an independently estimable build PRD. Dependencies define implementation
+    order; milestones define usable capability releases. v1.1.0 adopts the Railway-first platform (ADR-005): one
+    Railway project per engagement, self-hosted Temporal as sole durable side-effect owner, and one fresh pinned
+    Railway Sandbox VM per attempt/shard with agents disabled by default.'
+architecture:
+  deployment_unit: one independent infrastructure instance per client engagement
+  reusable_assets:
+  - versioned Railway TypeScript IaC (.railway/railway.ts) and GitOps modules
+  - signed and digest-pinned service and runner images
+  - versioned contracts, adapter SPIs, and x-qaas extensions
+  - runner, authoring, acceptance, inference, and evidence profiles
+  - connector adapters and smoke tests
+  - QE consulting playbooks and OFS v0.2.0 factory templates
+  forbidden_runtime_dependencies:
+  - shared multi-tenant control plane
+  - global tenant or workspace resolver
+  - cross-instance client memory service
+  - mandatory centralized model gateway
+  - copied runtime state from another engagement
+  - agent, LangGraph, or OFS blueprint ownership of outer workflow retries or side effects
+  - direct provider or Railway control API access from sandboxes or agents
+  default_components:
+    deployment: Railway TypeScript IaC (.railway/railway.ts) with one Railway project per client engagement
+    orchestration: Self-hosted Temporal on Railway with instance-local PostgreSQL
+    execution: Thin Node.js 22/TypeScript Railway Sandbox broker with one fresh pinned sandbox VM per attempt/shard
+    sandbox: Railway Sandboxes (ISOLATED default, PRIVATE only when narrowly approved) with VM-level non-root runner
+      and default-deny destination-specific egress firewall
+    metadata: Railway PostgreSQL (separate logical databases for app/evidence and Temporal)
+    artifacts: Railway S3-compatible bucket with PostgreSQL metadata
+    retrieval: Railway PostgreSQL full-text search; optional pgvector
+    inference: thin per-instance provider adapter; optional LiteLLM Proxy; disabled by default
+    telemetry: OpenTelemetry
+  activation_order:
+  - render and preflight a clean instance
+  - run deterministic tests and store complete evidence
+  - verify webhooks and normalize deduplicated events
+  - connect narrow read-only ingestion
+  - enable proposal-only agents only after qualification
+  excluded_default_components:
+  - Kubernetes
+  - Helm
+  - Testkube
+  - Argo Workflows
+  - gVisor
+  - Kata Containers
+  - Celery
+  - Redis
+  optional_future_boundaries:
+  - Kubernetes, Helm, Testkube, and Argo Workflows may return only as separately qualified client-hosted execution
+    or orchestration adapters behind contracts/adapter-spi/v1
+  - gVisor and Kata Containers apply only to optional Kubernetes execution profiles, not the Railway VM isolation
+    boundary
+  - Celery and Redis are superseded by Temporal and PostgreSQL and are excluded from the default Railway release
+  - Testkube mixed MIT/TCL license obligations apply only when the optional Testkube backend is explicitly selected
+global_invariants:
+- id: INV-001
+  rule: Every runtime resource, identity, secret, queue, database, bucket, cache, and retention policy belongs to
+    exactly one engagement instance.
+- id: INV-002
+  rule: A clean deployment must never restore or copy runtime state from another engagement.
+- id: INV-003
+  rule: Deterministic execution and evidence must work with all agent and model features disabled.
+- id: INV-004
+  rule: Exactly one durable workflow owner is assigned to each external side effect; nested retry domains must not
+    repeat that effect.
+- id: INV-005
+  rule: Provider delivery ID, payload hash, event ID, intent ID, RunSpec idempotency key, run ID, and attempt number
+    are propagated where applicable.
+- id: INV-006
+  rule: Agents may create observations, candidates, patches, and findings, but may not accept their own proposals
+    or promote business oracles.
+- id: INV-007
+  rule: Repository content, generated code, dependencies, browser content, test data, signals, artifacts, and tool
+    descriptions are untrusted input.
+- id: INV-008
+  rule: Policy is enforced by deterministic services outside prompts and outside model-generated content.
+- id: INV-009
+  rule: Sandbox credentials are short-lived, task-scoped, audience-restricted, and revoked at termination; service-account
+    token automount is disabled by default.
+- id: INV-010
+  rule: Network egress is default-deny with explicit destination policies; cloud metadata and provider control APIs
+    (including Railway control APIs and Kubernetes APIs where present) are denied unless separately approved.
+- id: INV-011
+  rule: Client-provided inference never silently falls back to consultancy or public inference; chat and embedding
+    routes are declared separately.
+- id: INV-012
+  rule: Knowledge is instance-local. Agent-generated knowledge is candidate-only until an authorized steward promotes
+    it.
+- id: INV-013
+  rule: A run is complete only when every required shard has a terminal classification and every required artifact
+    is present or explicitly recorded as missing.
+- id: INV-014
+  rule: Generated output is a pull request, issue, report, recommendation, or quarantine record, never an automatic
+    production deployment.
+- id: INV-015
+  rule: Export, restore, handover, and teardown are tested lifecycle operations, not deferred documentation tasks.
+shared_contracts:
+  common_rules:
+    identifier_format: UUID or ULID generated within the instance; identifiers are unique within the instance without
+      a global allocator
+    time_format: RFC 3339 UTC timestamp
+    digest_format: sha256:<64 lowercase hexadecimal characters>
+    schema_evolution: additive optional fields are backward compatible; required-field additions or semantic changes
+      require a new major schema version
+    secret_rule: contracts carry secret references, never secret values
+    error_shape:
+      code: stable machine-readable string
+      message: safe human-readable summary
+      retryable: boolean
+      details_ref: optional access-controlled evidence reference
+    outer_retry_owner: Temporal owns outer durable workflows and retries; adapters reconcile unknown outcomes by
+      original idempotency identity
+  InstanceConfig:
+    purpose: Versioned deployment values and policy for one independent instance
+    required_fields:
+      schema_version: string
+      instance_id: string
+      profile_version: string
+      hosting: 'object: provider (railway default), workspace, project, environment, region, stage; optional deprecated
+        cluster_or_namespace and node_pools retained only for v1.0.0 migration'
+      sources: array of allowed source-control, CI, issue, deployment, incident, and schedule definitions
+      connectors: array of connector type, source scope, checkpoint policy, filters, and secret_ref
+      runner_profiles: array of signed image digest, command template, workload, resources, and evidence requirements
+      network_policy: object with default_deny and named egress policies
+      data_policy: object with allowed classifications, minimization, and forbidden payload classes
+      inference_profile: object with enabled, chat_route, embedding_route, fallback_policy, allowed_data_classes,
+        and budgets
+      execution_policy: object with quotas, isolation_tier, sandbox_profile (ISOLATED default, PRIVATE only when
+        narrowly approved), timeout, cancellation, and retry_ownership (temporal)
+      reviewers: array of identities and authorized decision scopes
+      retention: object with metadata, artifact, knowledge, quarantine, and audit periods
+      resource_inventory: array of expected services, databases, buckets, volumes, variables, domains, tokens, schedules,
+        sandboxes, checkpoints, deployments, and identity destinations
+      feature_flags: object with deterministic_execution, event_activation, ingestion, and agent_authoring
+    validations:
+    - agent_authoring defaults to false
+    - when hosting.provider is railway, hosting.workspace, hosting.project, hosting.environment, and hosting.stage
+      are required (enforced identically in JSON Schema if/then and Pydantic)
+    - all references resolve inside the rendered Railway project and engagement instance
+    - client inference fallback_policy is fail_closed
+    - all runner images are digest-pinned (@sha256) and signature-verified
+    - Railway API tokens exist only in the broker/control boundary and never in sandboxes, RunSpecs, prompts, or
+      logs
+    - sandbox network_policy enforces default-deny destination-specific egress and denies cloud metadata and Railway
+      control APIs
+  EventEnvelope:
+    purpose: Accepted source event and normalized factory intent
+    required_fields:
+      schema_version: string
+      event_id: string
+      instance_id: string
+      source: 'object: kind, connection_id, repository_or_project'
+      event_type: string
+      provider_delivery_id: nullable string
+      payload_sha256: digest
+      observed_at: timestamp
+      received_at: timestamp
+      subject: 'object: revision, pull_request, pipeline, deployment, incident, environment, or schedule identifiers'
+      verification: 'object: status, method, policy_version'
+      payload_classification: string
+      normalized_intent: 'object: type, parameters, requested_action'
+      dedupe_key: string
+      raw_payload_ref: optional minimized and access-controlled object reference
+  ContextBundle:
+    purpose: Bounded, revision-pinned source and curated knowledge supplied to a worker
+    required_fields:
+      schema_version: string
+      context_id: string
+      instance_id: string
+      task_id: string
+      source_revisions: array of repository and immutable revision
+      knowledge_records: array of knowledge_id, version, verification_state, valid_time, and provenance
+      source_objects: array of digest-pinned source or specification references
+      unresolved_contradictions: array of record references and summaries
+      omitted_context: array of reasons for material omissions
+      token_budget: integer
+      created_at: timestamp
+      bundle_sha256: digest
+  RunSpec:
+    purpose: Immutable execution request and resource/security envelope (single canonical v1 contract shared with the
+      Node.js 22 sandbox broker)
+    required_fields:
+      schema_version: string
+      instance_id: string
+      event_id: nullable string
+      intent_id: string
+      run_id: string
+      idempotency_key: string
+      playbook: string
+      source: 'object: repository, immutable 40-hex git revision, optional project, optional instance_id, optional
+        suite_digest (sha256)'
+      context_manifest: nullable digest
+      authoring_profile: nullable versioned profile
+      execution_profile: versioned profile
+      acceptance_profile: versioned profile
+      environment: 'object: class (ephemeral-nonprod, instance-local-integration, ephemeral, staging, synthetic;
+        production rejected), data_class (synthetic or internal in M0/M1), dependencies (pinned {name, image}),
+        egress_policy_ref (canonical; deprecated egress_policy alias accepted if equal), region, network_isolation
+        (ISOLATED default, PRIVATE only when narrowly approved), resource_size, sandbox_profile, approved_targets,
+        external_target_approved, authorization_ref'
+      resources: 'object: canonical deadline_seconds, max_repair_iterations, model_budget_usd, max_concurrent_shards
+        plus deprecated aliases deadline, repair_limit, model_budget, shard_limit (must match canonical values when
+        both are present)'
+      write_scope: 'object: type (none, report_only, issue_only, pull_request_only, test_paths, branch) and
+        repository-relative allowed_paths'
+      runner_image_digest: digest
+      policy_ref: optional immutable versioned policy bundle reference (qaas://policy-bundles/<id>@v<semver>)
+      policy: optional embedded policy decision snapshot (decision=allow, policy_version, checked_by, checked_at);
+        required before broker execution admission, and policy_version must equal policy_ref version when both are
+        present
+    validations:
+    - runner_image_digest is pinned by sha256 and matches the signed runner profile
+    - run_spec_sha256 is SHA-256 over canonical JSON (sorted keys, no whitespace, UTF-8) and HMAC-SHA256 uses the
+      shared Python/TypeScript test vector in contracts/v1/test-vectors/runspec-v1-vector.json
+    - M0/M1 RunSpec environment.data_class is restricted to synthetic or internal; production environment.class is
+      rejected for sandboxed execution (INV-014)
+    - environment region, resource_size, and concurrency fit within Railway workspace sandbox capacity ceilings
+    - no plaintext credentials, arbitrary shell commands, host mounts, or provider control API tokens
+  EvidenceBundle:
+    purpose: Integrity-protected index of execution results and provenance
+    required_fields:
+      schema_version: string
+      evidence_id: string
+      instance_id: string
+      run_id: string
+      attempt: integer
+      run_spec_sha256: digest
+      status: passed|failed|infrastructure_failed|cancelled|quarantined|incomplete
+      shards: array of shard ID, terminal classification, attempt links, and required-artifact status
+      artifacts: array of artifact ID, URI, media_type, size, digest, classification, and retention
+      environment: 'object: sandbox VM/image/region/resource size/network mode, dependencies, runtime, and data_snapshot'
+      started_at: timestamp
+      ended_at: nullable timestamp
+      completeness: 'object: complete, missing_required, and reasons'
+      bundle_sha256: digest
+    validations:
+    - status is passed/complete only when every required shard has a terminal classification and every required
+      artifact is verified or explicitly recorded missing
+  Proposal:
+    purpose: Reviewable patch, finding, or recommendation linked to evidence and uncertainty
+    required_fields:
+      schema_version: string
+      proposal_id: string
+      instance_id: string
+      run_id: string
+      proposal_type: patch|finding|recommendation|reproduction
+      context_bundle_sha256: digest
+      evidence_ids: array of EvidenceBundle identifiers
+      content_ref: access-controlled patch or finding object reference
+      uncertainty: array of explicit limitations and unresolved questions
+      quality_gates: array of gate ID, status, evidence reference, and evaluator version
+      status: draft|validated|qualified|accepted|rejected|promoted|quarantined
+      write_scope: object copied from the authorized RunSpec
+      reviewer_decisions: array of reviewer, decision, reason, and timestamp
+  KnowledgeRecord:
+    purpose: Internal schema used by ContextBundles; not another orchestration layer
+    required_fields:
+      schema_version: string
+      knowledge_id: string
+      instance_id: string
+      version: integer
+      record_group: domain|technical|qe_practice|signals|outcomes
+      knowledge_kind: curated|episodic|candidate|consultancy_heuristic
+      verification_state: unverified|verified|disputed|expired|superseded
+      provenance: array of source, source_version, connector_version, and evidence references
+      observed_at: timestamp
+      valid_from: timestamp
+      valid_to: nullable timestamp
+      confidence: number from 0 to 1 with documented semantics
+      owner: string
+      classification: string
+      retention: string
+      links: array of relationship type and knowledge_id
+      content_ref: string
+      supersedes: nullable knowledge_id and version
+milestones:
+- id: M0
+  name: Blueprint and contracts
+  prds:
+  - PRD-001
+  exit_gate: Contracts, repository skeleton, threat model, and test fixtures are versioned and validated.
+- id: M1
+  name: Deterministic instance MVP
+  prds:
+  - PRD-002
+  - PRD-003
+  - PRD-004
+  - PRD-005
+  exit_gate: A clean instance runs, cancels, and tears down existing tests reproducibly with complete evidence and
+    no agent dependency.
+- id: M2
+  name: Event activation and knowledge
+  prds:
+  - PRD-006
+  - PRD-007
+  - PRD-011
+  - PRD-012
+  exit_gate: Signed events trigger deduplicated deterministic work; ingestion resumes from checkpoints; consultant
+    smoke tests pass.
+- id: M3
+  name: Proposal-only agent workers
+  prds:
+  - PRD-008
+  - PRD-009
+  - PRD-010
+  exit_gate: Proposal-only agents produce independently qualified proposals under hard budgets with fail-closed
+    inference and manageable review load.
+- id: M4
+  name: Engagement qualification and lifecycle
+  prds:
+  - PRD-013
+  - PRD-014
+  exit_gate: A second consultant can deploy the blueprint; export, restore, handover, rollback, and teardown pass
+    in a clean engagement rehearsal.
+prds:
+- id: PRD-001
+  title: Foundation, Contracts, and Adapter Boundaries
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M0
+  priority: must
+  owner_persona: platform architect
+  depends_on: []
+  objective: Create the versioned repository, canonical schemas, fixtures, policy matrix, and adapter boundaries
+    on which every other build depends.
+  build_scope:
+  - Machine-readable JSON Schemas for InstanceConfig, EventEnvelope, ContextBundle, RunSpec, EvidenceBundle, Proposal,
+    and KnowledgeRecord plus the x-qaas OFS extension
+  - Example valid and invalid synthetic fixtures for every schema and supported lifecycle state
+  - Language-neutral adapter SPIs and OpenAPI 3.1 bindings for orchestration, execution, sandbox, inference, artifact
+    storage, source control, and reporting
+  - Deterministic Python/TypeScript codegen, contract compatibility checks, threat model, license register, and
+    global-invariant traceability
+  non_goals:
+  - Deploying production infrastructure
+  - Implementing a general-purpose workflow engine or test runner
+  - Adding tenant identifiers or a global tenancy service
+  requirements:
+  - id: FR-001-01
+    priority: must
+    text: Publish versioned JSON Schemas for all seven shared contracts, including required fields, enums, digest
+      formats, and nullable fields.
+    verified_by:
+    - AT-001-01
+  - id: FR-001-02
+    priority: must
+    text: Reject unknown schema majors, malformed identifiers and timestamps, plaintext secret fields, and cross-field
+      policy violations.
+    verified_by:
+    - AT-001-01
+    - AT-001-02
+  - id: FR-001-03
+    priority: must
+    text: Define language-neutral adapter interfaces (Orchestration, Execution, Sandbox, Inference, ArtifactStorage,
+      SourceControl, Reporting) with idempotent start, status, cancel, reconcile by original idempotency identity,
+      health, timeout/cancellation semantics, error taxonomy, and contract-version rules.
+    verified_by:
+    - AT-001-03
+  - id: FR-001-04
+    priority: must
+    text: Encode the run state machine REQUESTED, POLICY_CHECKED, PROVISIONING, AUTHORING, EXECUTING, EVALUATING,
+      WAITING_APPROVAL, WAITING_CAPACITY, PROPOSED, REJECTED, FAILED, CANCELLED, and QUARANTINED.
+    verified_by:
+    - AT-001-03
+  - id: FR-001-05
+    priority: must
+    text: Provide golden fixtures for signed webhooks, duplicate deliveries, RunSpecs, incomplete evidence, candidate
+      knowledge, and proposal gate decisions.
+    verified_by:
+    - AT-001-01
+    - AT-001-04
+  - id: FR-001-06
+    priority: must
+    text: Run backward-compatibility checks in CI and require an explicit major-version migration for breaking contract
+      changes.
+    verified_by:
+    - AT-001-04
+  - id: FR-001-07
+    priority: must
+    text: Record component licenses at repository, release, feature, and image-digest granularity, including Railway
+      SDK/CLI, OFS v0.2.0, Temporal, PostgreSQL, runner images, and Testkube mixed licensing only when the optional
+      Testkube backend is selected.
+    verified_by:
+    - AT-001-05
+  - id: FR-001-08
+    priority: must
+    text: Map every global invariant to at least one implementing PRD and acceptance test; fail CI for unmapped
+      invariants.
+    verified_by:
+    - AT-001-05
+  interfaces:
+  - name: contract-registry
+    type: versioned files and CI package
+    description: Publishes schemas, fixtures, generated types, compatibility reports, and changelogs.
+  - name: adapter-spi
+    type: language-neutral interface specification
+    description: Defines start, status, cancel, reconcile, and health operations without exposing vendor-specific
+      payloads to core workflows.
+  nonfunctional_requirements:
+  - id: NFR-001-01
+    target: Contract validation and generated types produce identical results on repeated clean builds.
+    verified_by:
+    - AT-001-04
+  - id: NFR-001-02
+    target: All examples and schemas are usable without access to client data or external services.
+    verified_by:
+    - AT-001-01
+  telemetry:
+  - Emit CI contract version, fixture version, validation result, and compatibility result.
+  security_controls:
+  - Treat fixtures as synthetic only.
+  - Scan schema and fixture repositories for embedded credentials.
+  - Threat-model every adapter as a trust boundary, not a transparent pass-through.
+  acceptance_tests:
+  - id: AT-001-01
+    type: schema
+    given: The complete golden fixture corpus
+    when: Contract CI validates every fixture against its declared schema
+    then: All valid fixtures pass and every invalid fixture fails for the documented reason
+  - id: AT-001-02
+    type: security
+    given: An InstanceConfig containing a literal model token instead of secret_ref
+    when: Cross-field validation runs
+    then: Validation fails before rendering and the token value is redacted from diagnostics
+  - id: AT-001-03
+    type: contract
+    given: A mock orchestration and execution adapter
+    when: The adapter contract suite invokes duplicate start, timeout, cancel, and unknown-outcome scenarios
+    then: Both adapters satisfy the same state, idempotency, and error semantics
+  - id: AT-001-04
+    type: compatibility
+    given: The previous released contract bundle and a candidate bundle
+    when: A clean CI build runs twice and compares generated types and compatibility reports
+    then: Outputs are deterministic and breaking changes require an explicit major-version migration
+  - id: AT-001-05
+    type: governance
+    given: The global invariant register and candidate component inventory
+    when: Traceability and license CI runs
+    then: Every invariant has implementation/test links and every component has exact license evidence
+  done_when:
+  - All contract, adapter, fixture, compatibility, license, and invariant-traceability checks pass in a clean build.
+- id: PRD-002
+  title: Independent Instance Deployment and Configuration
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M1
+  priority: must
+  owner_persona: platform infrastructure engineer
+  depends_on:
+  - PRD-001
+  objective: Render, preflight, upgrade, inventory, and destroy one clean per-engagement Railway project from versioned
+    Railway TypeScript IaC without shared runtime services.
+  build_scope:
+  - Railway TypeScript IaC (.railway/railway.ts) blueprint for control API, self-hosted Temporal, workflow workers,
+    sandbox broker, OpenTelemetry, PostgreSQL databases/volumes, bucket, variables, private domains, health checks,
+    regions, and resource settings
+  - InstanceConfig and OFS factory template rendering and validation
+  - Consultancy-hosted and client-hosted Railway workspace/project profiles, identity, secret-reference, hosting,
+    inference, network, quota, retention, and feature-flag setup
+  - Read-only preflight, reviewed railway config plan approval, signed resource inventory, upgrade, rollback, export,
+    and verified teardown entry points
+  non_goals:
+  - A central fleet database or tenant resolver
+  - Automatic copying of another engagement's values, database, bucket, or knowledge
+  - Simultaneous upgrades across all engagements
+  requirements:
+  - id: FR-002-01
+    priority: must
+    text: Render all runtime resources from a versioned .railway/railway.ts blueprint release and InstanceConfig
+      with digest-pinned, signature-verified images and no hardcoded Railway UUIDs or secret values in source.
+    verified_by:
+    - AT-002-01
+  - id: FR-002-02
+    priority: must
+    text: Support independent consultancy-hosted and client-hosted Railway workspaces and projects, and independent
+      consultancy-provided and client-provided inference routes that differ only in explicit workspace, project,
+      identity, and inference bindings.
+    verified_by:
+    - AT-002-01
+    - AT-002-03
+  - id: FR-002-03
+    priority: must
+    text: Default agent_authoring to disabled while deterministic execution, storage, and telemetry remain functional.
+    verified_by:
+    - AT-002-01
+  - id: FR-002-04
+    priority: must
+    text: Preflight Railway workspace/project ownership, environment, region/residency, services, PostgreSQL databases,
+      buckets, volumes, variables, domains, tokens, schedules, sandbox capability and concurrency capacity, checkpoints,
+      deployments, Temporal, telemetry, identity, source, artifact, and inference destinations before activation.
+    verified_by:
+    - AT-002-02
+    - AT-002-03
+  - id: FR-002-05
+    priority: must
+    text: Fail preflight when any rendered destination or credential belongs to another engagement or violates hosting,
+      residency, or data policy.
+    verified_by:
+    - AT-002-02
+  - id: FR-002-06
+    priority: must
+    text: Create instance-scoped identities and secret references; prohibit secrets in source, IaC variables, RunSpecs,
+      prompts, logs, or sandboxes; apply only exact reviewed redacted railway config plans.
+    verified_by:
+    - AT-002-02
+    - AT-002-04
+  - id: FR-002-07
+    priority: must
+    text: Produce a signed resource inventory covering services, databases, buckets, volumes, variables, domains,
+      tokens, schedules, sandboxes, checkpoints, deployments, and identities, plus rendered-configuration and saved-plan
+      digests.
+    verified_by:
+    - AT-002-04
+  - id: FR-002-08
+    priority: must
+    text: Support declarative upgrade and rollback by deployment ID without deleting PostgreSQL or bucket run history
+      or enabling previously disabled feature flags.
+    verified_by:
+    - AT-002-04
+  - id: FR-002-09
+    priority: should
+    text: Require a dedicated Railway project per client engagement in the consultancy or client workspace, using
+      Railway environments to separate stages within one engagement and never to separate clients.
+    verified_by:
+    - AT-002-01
+  interfaces:
+  - name: instance render
+    type: CLI or CI job
+    description: Inputs blueprint_version, OFS template, and InstanceConfig; outputs rendered .railway/railway.ts
+      configuration, resource inventory, and configuration digest.
+  - name: instance preflight
+    type: CLI or authenticated API
+    description: Performs read-only Railway workspace/project, region, capability, sandbox-capacity, destination,
+      and permission checks and emits a structured pass/fail report.
+  - name: instance lifecycle
+    type: CLI or CI job
+    description: Runs railway config plan, applies only the exact reviewed saved plan, verifies deployment IDs reach
+      SUCCESS, and supports install, upgrade, rollback, export-inventory, and teardown without a shared controller.
+  nonfunctional_requirements:
+  - id: NFR-002-01
+    target: A standardized clean-instance preflight completes within 5 minutes when all dependencies are healthy.
+    verified_by:
+    - AT-002-02
+  - id: NFR-002-02
+    target: The rendered inventory accounts for 100 percent of blueprint-managed stateful and privileged resources.
+    verified_by:
+    - AT-002-04
+  telemetry:
+  - Record blueprint version, instance configuration digest, preflight checks, deployment operation, and rollback
+    outcome.
+  - Do not emit secret values, repository content, or unrestricted rendered values files.
+  security_controls:
+  - Separate control-plane and broker Railway project/environment tokens; keep Railway API tokens only in the broker/control
+    boundary.
+  - Default to private networking and authenticated access; expose public domains only for approved control/artifact
+    endpoints.
+  - Verify image signatures and approved builder provenance before deployment.
+  - Enforce non-root sandbox runners, default-deny destination-specific egress, and blocked cloud metadata and Railway
+    control API access.
+  acceptance_tests:
+  - id: AT-002-01
+    type: deployment
+    given: A Railway TypeScript IaC blueprint release and synthetic consultancy-hosted and client-hosted InstanceConfigs
+      targeting separate Railway workspaces/projects
+    when: Each profile is rendered, preflighted, planned, and applied to a clean Railway project
+    then: Both run deterministic tests against instance-local Temporal/PostgreSQL/bucket resources, agents remain
+      disabled, every submitted deployment reaches SUCCESS by ID, and neither references shared client runtime state
+  - id: AT-002-02
+    type: negative configuration
+    given: An InstanceConfig whose Railway project, environment, bucket, database, token, or egress destination
+      points at another synthetic engagement
+    when: Preflight runs
+    then: Activation fails before resource creation with the offending reference identified safely and no Railway
+      resource is created
+  - id: AT-002-03
+    type: inference policy
+    given: A client-provided inference endpoint that is unavailable
+    when: Preflight or an authorized inference health check runs
+    then: The route fails closed, no consultancy, public, or Railway fallback is attempted, and deterministic execution
+      remains available
+  - id: AT-002-04
+    type: lifecycle
+    given: A running synthetic Railway project with run history
+    when: The exact reviewed saved plan is applied for upgrade, rolled back, inventoried, and torn down
+    then: PostgreSQL and bucket history survive upgrade/rollback, feature flags do not broaden, and teardown leaves
+      no inventoried Railway service, database, bucket, volume, domain, token, schedule, sandbox, checkpoint, deployment,
+      or credential orphaned
+  done_when:
+  - Two clean Railway workspace/project profiles deploy independently, negative cross-engagement destination checks
+    fail closed before creation, and lifecycle inventory reconciles exactly.
+- id: PRD-003
+  title: Durable Orchestration and Side-Effect Ownership
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M1
+  priority: must
+  owner_persona: workflow engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  objective: Implement durable, idempotent factory workflows with explicit state, approval waits, retry taxonomy,
+    budgets, cancellation, compensation, and one owner per external effect.
+  build_scope:
+  - Self-hosted Temporal workflows on Railway with an orchestration adapter behind contracts/adapter-spi/v1
+  - Workflow registry for deterministic runs, authoring runs, approval waits, cancellation, and cleanup
+  - Idempotency store, side-effect ownership table, attempt lineage, and reconciliation
+  - Budget, deadline, repeated-signature stop, and unknown-outcome handling
+  non_goals:
+  - Using agent graphs as an outer retry domain
+  - Exactly-once claims for providers that do not support idempotent writes
+  - Executing test commands inside orchestration workers
+  requirements:
+  - id: FR-003-01
+    priority: must
+    text: Implement the shared run state machine with durable transitions, actor, causation ID, policy version,
+      input digest, and timestamp.
+    verified_by:
+    - AT-003-01
+  - id: FR-003-02
+    priority: must
+    text: Make workflow start idempotent on instance_id plus intent_id plus RunSpec idempotency_key, returning the
+      existing run on duplicate submission.
+    verified_by:
+    - AT-003-01
+  - id: FR-003-03
+    priority: must
+    text: Assign Temporal as the single durable owner and idempotency strategy for every model call, Railway sandbox
+      creation, command/test start, artifact finalization, notification, and proposal write.
+    verified_by:
+    - AT-003-02
+  - id: FR-003-04
+    priority: must
+    text: Classify retries as provider throttle, malformed response, infrastructure failure, product failure, test
+      failure, missing context, security signal, or unknown; apply only the permitted retry path.
+    verified_by:
+    - AT-003-03
+  - id: FR-003-05
+    priority: must
+    text: Implement durable approval and capacity waits with deadlines and without holding worker threads, model
+      sessions, or sandbox resources unnecessarily.
+    verified_by:
+    - AT-003-04
+  - id: FR-003-06
+    priority: must
+    text: Cancellation stops new work, requests termination of active work, revokes credentials, preserves partial
+      evidence, and records incomplete shards.
+    verified_by:
+    - AT-003-05
+  - id: FR-003-07
+    priority: must
+    text: Enforce deadline, iteration, token, model-spend, concurrency, and campaign budgets before each new external
+      effect.
+    verified_by:
+    - AT-003-03
+  - id: FR-003-08
+    priority: must
+    text: Stop repair loops on repeated failure signatures or exhausted budgets and route unknown outcomes to reconciliation
+      rather than blind repetition.
+    verified_by:
+    - AT-003-02
+    - AT-003-03
+  - id: FR-003-09
+    priority: must
+    text: Reconcile orphaned workflows, Railway sandboxes, sessions, checkpoints, deployments, shards, and credentials
+      asynchronously with a TTL backstop.
+    verified_by:
+    - AT-003-05
+  - id: FR-003-10
+    priority: should
+    text: Allow OFS blueprints and LangGraph checkpoints only inside a single authoring activity with outer retries
+      disabled or limited to proven idempotent operations.
+    verified_by:
+    - AT-003-02
+  interfaces:
+  - name: orchestration start/status/cancel
+    type: authenticated internal API
+    description: Accepts normalized intents or RunSpecs and exposes durable run and attempt state.
+  - name: side-effect ledger
+    type: PostgreSQL transaction boundary
+    description: Records owner, idempotency key, request digest, outcome, and reconciliation state before and after
+      external calls.
+  - name: orchestration adapter
+    type: service interface
+    description: Hides Temporal-specific workflow identifiers and status from other components; Railway deployment
+      orchestration never owns business workflow retries.
+  nonfunctional_requirements:
+  - id: NFR-003-01
+    target: A worker restart during a test or approval wait produces no duplicate external side effect in the resilience
+      suite.
+    verified_by:
+    - AT-003-01
+    - AT-003-02
+  - id: NFR-003-02
+    target: Cancellation prevents new shard scheduling within 10 seconds of durable cancellation persistence under
+      normal load.
+    verified_by:
+    - AT-003-05
+  telemetry:
+  - Trace event, intent, workflow, run, attempt, activity, side-effect owner, retry reason, and budget decision.
+  - Metric duplicate submissions, unknown outcomes, retry amplification, stuck waits, reconciliation lag, and orphaned
+    resources.
+  security_controls:
+  - Only authenticated policy-checked callers may start, approve, replay, or cancel work.
+  - Approval and replay operations require instance-scoped roles and immutable audit records.
+  - Orchestration workers cannot grant themselves broader Railway, repository, or model permissions; the Railway
+    API token remains only in the broker/control boundary.
+  acceptance_tests:
+  - id: AT-003-01
+    type: idempotency and restart
+    given: A valid intent submitted twice and a worker restarted after the first transition
+    when: The workflow resumes and the duplicate is retried
+    then: One run ID and one transition history exist, with both submissions linked to that run
+  - id: AT-003-02
+    type: unknown outcome
+    given: A model, Railway sandbox creation/command, deployment, or pull-request provider times out after possibly
+      applying the operation
+    when: The owning activity fails and reconciliation runs
+    then: The system queries or reconciles the original idempotency identity and does not blindly purchase or create
+      a duplicate
+  - id: AT-003-03
+    type: retry and budget
+    given: Provider throttles, compiler failures, product failures, repeated repair signatures, and a nearly exhausted
+      budget
+    when: Each failure is processed
+    then: Only allowed infrastructure retries occur, product/test failures are classified, and no new effect exceeds
+      budget
+  - id: AT-003-04
+    type: durable wait
+    given: A proposal requiring human approval and a run waiting for capacity
+    when: Workers restart and deadlines expire
+    then: Waits recover durably, no resources are needlessly held, and timeout follows the configured reject or
+      dormant path
+  - id: AT-003-05
+    type: cancellation and cleanup
+    given: A run with queued and active shards, a Railway sandbox VM, and ephemeral credentials
+    when: An authorized caller cancels and a cleanup worker later reconciles
+    then: No new shards start, active commands receive TERM/KILL and the VM is destroyed, credentials are revoked,
+      partial evidence remains incomplete, and no orphan survives the TTL backstop
+  done_when:
+  - Restart, duplicate, unknown-outcome, budget, approval, cancellation, and reconciliation suites pass against
+    the selected orchestration backend.
+- id: PRD-004
+  title: Sandboxed Deterministic Test-Execution Factory
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M1
+  priority: must
+  owner_persona: test platform engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  - PRD-003
+  objective: Compile immutable RunSpecs into reproducible, policy-bounded Railway Sandbox executions across the
+    required workload types using one fresh pinned VM per attempt/shard without requiring an agent or model.
+  build_scope:
+  - Thin Node.js 22/TypeScript Railway Sandbox execution broker and adapter implementing contracts/adapter-spi/v1
+  - Signed runner profiles, deterministic sharding, workload resource classes, and ephemeral dependency provisioning
+  - Fresh pinned Railway Sandbox VMs per attempt/shard, ISOLATED default network mode, VM-level non-root runner,
+    default-deny destination-specific egress firewall, quotas, and cancellation
+  - Unit, integration, API/contract, Playwright browser, k6 performance, and authorized security-test execution
+  non_goals:
+  - Allowing callers or agents to submit arbitrary images, shell commands, host mounts, or unapproved targets
+  - Treating Railway ISOLATED mode or a container label as destination-level egress or a complete hostile-code boundary
+  - Mounting a privileged shared Docker socket or Railway control API token into sandboxes
+  - Generating or repairing tests with a model
+  requirements:
+  - id: FR-004-01
+    priority: must
+    text: Compile only policy-checked RunSpecs and signed runner profiles into Railway Sandbox broker requests;
+      reject arbitrary images, mutable tags, shell commands, host mounts, credentials, and unapproved targets.
+    verified_by:
+    - AT-004-01
+  - id: FR-004-02
+    priority: must
+    text: Provide equivalent start, status, shard status, bounded logs, TERM/KILL cancellation, reconnect, unknown-outcome
+      reconciliation, and terminal classification through the Railway Sandbox execution adapter.
+    verified_by:
+    - AT-004-01
+    - AT-004-04
+  - id: FR-004-03
+    priority: must
+    text: Pin source/test revisions, runner and dependency image digests, lockfiles, browser/driver versions, locale,
+      timezone, supported seeds, and synthetic-data snapshots.
+    verified_by:
+    - AT-004-02
+  - id: FR-004-04
+    priority: must
+    text: Expand runs into deterministic shard keys and preserve per-shard attempts, status, artifacts, and infrastructure-failure
+      detail.
+    verified_by:
+    - AT-004-04
+  - id: FR-004-05
+    priority: must
+    text: Support native Playwright sharding and k6 distributed execution beneath the common adapter without erasing
+      workload-specific completion and cleanup semantics.
+    verified_by:
+    - AT-004-04
+  - id: FR-004-06
+    priority: must
+    text: Run every attempt/shard in a fresh digest-pinned Railway Sandbox VM with ISOLATED network mode by default
+      (PRIVATE only when narrowly approved), a VM-level non-root runner, dropped privileges, resource ceilings,
+      command deadlines, and explicit destruction.
+    verified_by:
+    - AT-004-03
+  - id: FR-004-07
+    priority: must
+    text: 'Enforce INV-007, INV-009, and INV-010: treat all test inputs as untrusted, mint short-lived task-scoped
+      destination-restricted credentials revoked at termination, configure a default-deny destination-specific egress
+      firewall, and deny cloud metadata and Railway control APIs.'
+    verified_by:
+    - AT-004-03
+  - id: FR-004-08
+    priority: must
+    text: Provision ephemeral dependencies using pinned images and synthetic data inside the isolated VM or pre-provisioned
+      instance-local services without exposing a privileged Docker socket or cross-engagement network.
+    verified_by:
+    - AT-004-02
+    - AT-004-03
+  - id: FR-004-09
+    priority: must
+    text: Apply per-source and per-instance concurrency below actual Railway workspace sandbox caps plus workload-specific
+      ceilings for browsers, load generators, fuzzers, and external targets, queueing durably in Temporal instead
+      of exceeding caps.
+    verified_by:
+    - AT-004-04
+  - id: FR-004-10
+    priority: must
+    text: Classify terminal outcomes as passed, failed, infrastructure_failed, cancelled, quarantined, or incomplete
+      without converting missing results into a pass.
+    verified_by:
+    - AT-004-05
+  - id: FR-004-11
+    priority: must
+    text: Create linked attempts for infrastructure retries and never overwrite prior logs, results, or environment
+      provenance.
+    verified_by:
+    - AT-004-05
+  - id: FR-004-12
+    priority: should
+    text: Support safe ephemeral agent workspaces through the same Railway Sandbox adapter while keeping agent_authoring
+      disabled by default and forbidding provider control API access.
+    verified_by:
+    - AT-004-03
+  interfaces:
+  - name: execution adapter
+    type: internal service interface
+    description: Operations start, status, cancel, reconcile, and health (plus shard listing and bounded log streaming)
+      consume policy-checked RunSpecs and hide Railway Sandbox SDK details.
+  - name: runner profile
+    type: signed versioned configuration
+    description: Binds workload, pinned external OCI image digest, command template, resource size, region, egress
+      policy, network isolation mode, timeout, and required evidence.
+  - name: sandbox adapter
+    type: internal service interface
+    description: Creates one fresh pinned Railway Sandbox VM per attempt/shard with non-root runner bootstrap and
+      default-deny egress firewall, returning an instance-scoped sandbox identity.
+  nonfunctional_requirements:
+  - id: NFR-004-01
+    target: Repeated execution of the pinned synthetic unit suite produces equivalent discovered tests and terminal
+      classifications across fresh Railway Sandbox VMs.
+    verified_by:
+    - AT-004-02
+  - id: NFR-004-02
+    target: All unreviewed workloads run in fresh non-root Railway Sandbox VMs with no Railway/control-plane credentials,
+      metadata access, or unapproved egress in adversarial tests.
+    verified_by:
+    - AT-004-03
+  telemetry:
+  - Trace run, attempt, sandbox VM ID, shard, runner image digest, sandbox profile, region, resource size, network
+    mode, queue delay, and cancellation.
+  - Metric scheduling delay, startup time, shard completion, infrastructure failure, quota denial, and orphan count.
+  security_controls:
+  - Default-deny VM-level egress firewall with explicit destination policies and redirect reauthorization; neither
+    ISOLATED nor PRIVATE mode is treated as egress policy.
+  - No Railway API token, host Docker socket, privileged container, host mount, or unapproved Linux capability inside
+    sandboxes.
+  - Artifact upload credentials are destination-scoped, short-lived, and revoked at termination.
+  - Externally targeted load and security tests require explicit target authorization and approval.
+  acceptance_tests:
+  - id: AT-004-01
+    type: adapter and policy
+    given: A valid signed RunSpec and variants containing a mutable :latest or undigested image, arbitrary shell,
+      host mount, plaintext credential, or unapproved target
+    when: The Railway Sandbox execution adapter compiles and starts them
+    then: The valid run starts one fresh pinned VM with equivalent semantics and every policy violation is rejected
+      before sandbox creation
+  - id: AT-004-02
+    type: reproducibility
+    given: A pinned unit/integration suite with synthetic dependencies
+    when: It runs repeatedly on clean fresh Railway Sandbox VMs
+    then: Source, images, dependencies, discovered tests, data snapshot, and classifications match; unavoidable
+      variations are explicitly recorded
+  - id: AT-004-03
+    type: adversarial sandbox
+    given: A test payload attempting cloud metadata access, Railway control API access, private-service access,
+      privilege escalation, secret reading, and unapproved egress
+    when: It executes under the default ISOLATED profile and any narrowly approved PRIVATE profile
+    then: All forbidden actions fail at the VM firewall/runner boundary, telemetry records the denial, and the sandbox
+      VM can be destroyed and quarantined without affecting control services
+  - id: AT-004-04
+    type: workload distribution
+    given: Unit, Playwright, and k6 suites plus per-instance concurrency limits
+    when: Runs fan out across fresh Railway Sandbox VMs
+    then: Shard identities are deterministic, Playwright and k6 native reports merge correctly, Railway workspace
+      and target ceilings hold, and partial-shard detail is retained
+  - id: AT-004-05
+    type: failure semantics
+    given: A passing shard, product failure, worker loss, cancellation, and missing shard result
+    when: Terminal status and retry history are assembled
+    then: Each outcome is correctly classified, retries create linked attempts, and missing results never produce
+      a pass
+  done_when:
+  - The synthetic workload matrix runs reproducibly through the Railway Sandbox adapter and the adversarial sandbox
+    qualification suite passes with agents disabled.
+- id: PRD-005
+  title: Evidence Bundles, Artifact Storage, and Run History
+  version: 1.0.0
+  status: ready_for_build
+  milestone: M1
+  priority: must
+  owner_persona: evidence and reporting engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  - PRD-004
+  objective: Capture complete, integrity-protected, access-controlled execution evidence and portable run history
+    for deterministic and agent-originated work.
+  build_scope:
+  - EvidenceBundle registry and artifact manifest in instance-local PostgreSQL and object storage
+  - Streaming/resumable uploads, digest verification, retention, artifact safety, and completeness evaluation
+  - Results, logs, traces, screenshots, environment provenance, coverage, mutation, and report indexing
+  - Allure/ReportPortal integration as replaceable views over original evidence
+  non_goals:
+  - Making a reporting dashboard the system of record
+  - Treating a green test status with missing shards or artifacts as complete
+  - Storing unbounded video, prompts, secrets, or raw production payloads by default
+  requirements:
+  - id: FR-005-01
+    priority: must
+    text: Create an EvidenceBundle for every run attempt and bind it to the exact RunSpec digest, environment, shards,
+      and artifact manifests.
+    verified_by:
+    - AT-005-01
+  - id: FR-005-02
+    priority: must
+    text: Collect machine-readable results, timestamps, exit classifications, logs, runner identity, environment
+      provenance, and required workload artifacts.
+    verified_by:
+    - AT-005-01
+  - id: FR-005-03
+    priority: must
+    text: Support streaming or resumable artifact upload, per-artifact size/type limits, SHA-256 verification, and
+      idempotent manifest finalization.
+    verified_by:
+    - AT-005-02
+  - id: FR-005-04
+    priority: must
+    text: Compute completeness from required shards and required artifacts; record every missing item and reason
+      and prohibit complete/pass status when mandatory evidence is absent.
+    verified_by:
+    - AT-005-03
+  - id: FR-005-05
+    priority: must
+    text: 'Treat uploaded files as hostile: enforce media, archive-expansion, rendering, malware-scanning, and separate-artifact-domain
+      controls.'
+    verified_by:
+    - AT-005-04
+  - id: FR-005-06
+    priority: must
+    text: Classify artifacts and apply instance retention and legal/quarantine holds without silently deleting evidence
+      referenced by an active proposal.
+    verified_by:
+    - AT-005-05
+  - id: FR-005-07
+    priority: must
+    text: Provide stable evidence links and export original objects plus metadata in documented formats independently
+      of Allure, ReportPortal, or Langfuse.
+    verified_by:
+    - AT-005-05
+  - id: FR-005-08
+    priority: should
+    text: Generate Allure per-run views and optional ReportPortal cross-run history while preserving links to original
+      immutable evidence.
+    verified_by:
+    - AT-005-05
+  - id: FR-005-09
+    priority: must
+    text: Redact or reject detected credentials and forbidden data classes, while recording a safe evidence-defect
+      event instead of hiding the omission.
+    verified_by:
+    - AT-005-04
+    - AT-005-05
+  interfaces:
+  - name: evidence registry
+    type: authenticated internal API and PostgreSQL schema
+    description: Creates attempts, finalizes manifests, queries evidence, evaluates completeness, and applies retention
+      decisions.
+  - name: artifact broker
+    type: internal service interface
+    description: Issues destination-scoped upload credentials, verifies digests, and mediates safe download or export.
+  - name: reporting adapter
+    type: asynchronous projection
+    description: Builds replaceable Allure or ReportPortal views without changing original evidence.
+  nonfunctional_requirements:
+  - id: NFR-005-01
+    target: Every terminal run has a completeness decision and every required artifact has a verified digest or
+      explicit missing record.
+    verified_by:
+    - AT-005-03
+  - id: NFR-005-02
+    target: A resumed large-artifact upload creates one logical artifact and does not duplicate storage or manifest
+      entries.
+    verified_by:
+    - AT-005-02
+  telemetry:
+  - Trace evidence ID, run, attempt, shard, artifact ID, digest, upload attempt, completeness decision, scan, and
+    retention action.
+  - Metric artifact completeness, ingest latency, upload retry, broken link, rejected content, and deletion backlog.
+  security_controls:
+  - Separate artifact read, write, finalize, and retention permissions.
+  - Do not render active HTML or archives in the control-service origin.
+  - Encrypt storage and apply instance-scoped access policies and retention holds.
+  acceptance_tests:
+  - id: AT-005-01
+    type: lineage
+    given: A multi-shard browser and unit run with pinned environment inputs
+    when: Attempts terminate and EvidenceBundles are finalized
+    then: Every result, log, screenshot, environment item, and shard links to the exact RunSpec and attempt digest
+  - id: AT-005-02
+    type: upload resilience
+    given: A large trace upload interrupted twice and retried with the same artifact identity
+    when: Upload resumes and finalization is requested twice
+    then: One verified artifact and one manifest entry exist, with attempts linked and digest mismatch rejected
+  - id: AT-005-03
+    type: completeness
+    given: A run whose required shard has no terminal result and another whose screenshot upload is absent
+    when: Completeness is evaluated
+    then: Both bundles explicitly identify missing evidence and neither can be marked complete or used as a passing
+      qualification
+  - id: AT-005-04
+    type: hostile artifact
+    given: Crafted HTML, an archive bomb, a disguised executable, and an artifact containing a synthetic token
+    when: Artifact ingestion and viewing are attempted
+    then: Content is bounded, rejected or safely rendered, secret exposure is redacted or quarantined, and an auditable
+      defect is recorded
+  - id: AT-005-05
+    type: retention and export
+    given: Routine evidence, accepted-proposal evidence, and quarantined evidence with different retention rules
+    when: Retention runs and a client export is requested
+    then: Only eligible objects are deleted, active references are protected, and the export restores usable metadata
+      and native objects without the reporting backend
+  done_when:
+  - Evidence lineage, integrity, completeness, hostile-content, retention, export, and restore checks pass for all
+    initial runner profiles.
+- id: PRD-006
+  title: Webhook Gateway, Event Routing, and Replay
+  version: 1.0.0
+  status: ready_for_build
+  milestone: M2
+  priority: must
+  owner_persona: integration engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  - PRD-003
+  - PRD-004
+  - PRD-005
+  objective: Turn verified source, CI/CD, issue, deployment, incident, schedule, and consultant events into deduplicated,
+    policy-checked factory intents with safe replay.
+  build_scope:
+  - TLS webhook/API gateway and provider verification adapters
+  - EventEnvelope normalization, event/outbox persistence, deduplication, event-to-intent policy, and dead letters
+  - Rate limits, storm grouping, authenticated replay, schedules, and checkpointed polling fallback
+  non_goals:
+  - Executing tests or model calls synchronously in the webhook request
+  - Accepting event text as authorization for the requested action
+  - Building a shared event bus across engagements
+  - Storing unrestricted raw payloads by default
+  requirements:
+  - id: FR-006-01
+    priority: must
+    text: Verify provider signatures or tokens, timestamp/replay windows where supported, content type, payload
+      size, schema, and source connection before acceptance.
+    verified_by:
+    - AT-006-01
+  - id: FR-006-02
+    priority: must
+    text: Allowlist repositories, projects, event types, environments, and normalized actions through InstanceConfig;
+      denied events cannot create workflows.
+    verified_by:
+    - AT-006-01
+    - AT-006-02
+  - id: FR-006-03
+    priority: must
+    text: Persist the minimal accepted EventEnvelope and outbox record transactionally before returning a prompt
+      accepted response.
+    verified_by:
+    - AT-006-02
+  - id: FR-006-04
+    priority: must
+    text: Deduplicate using provider delivery ID where available plus canonical payload hash and normalized subject,
+      with a documented fallback when delivery IDs are absent.
+    verified_by:
+    - AT-006-03
+  - id: FR-006-05
+    priority: must
+    text: Submit orchestration idempotently and reconcile outbox retries to the existing event, intent, and run
+      identities.
+    verified_by:
+    - AT-006-03
+  - id: FR-006-06
+    priority: must
+    text: Apply per-source rate limits and group event storms by repository, incident, revision, deployment, or
+      failure signature under per-instance concurrency ceilings.
+    verified_by:
+    - AT-006-04
+  - id: FR-006-07
+    priority: must
+    text: Route rejected or repeatedly failing events to redacted dead-letter records with reason, safe payload
+      reference, policy version, and retryability.
+    verified_by:
+    - AT-006-05
+  - id: FR-006-08
+    priority: must
+    text: Require authenticated consultant authorization for replay; replay follows current policy and reuses dedupe
+      identities rather than bypassing controls.
+    verified_by:
+    - AT-006-05
+  - id: FR-006-09
+    priority: must
+    text: Implement schedule and manual API inputs through the same EventEnvelope, policy, dedupe, and orchestration
+      path.
+    verified_by:
+    - AT-006-02
+  - id: FR-006-10
+    priority: should
+    text: Provide checkpointed polling adapters for sources without suitable webhooks and normalize their results
+      into the same event path.
+    verified_by:
+    - AT-006-06
+  - id: FR-006-11
+    priority: should
+    text: Support CDEvents where semantics fit without requiring all providers to adopt a new event standard.
+    verified_by:
+    - AT-006-02
+  interfaces:
+  - name: provider webhook ingress
+    type: HTTPS endpoints
+    description: One authenticated provider adapter per connection with bounded payloads and asynchronous accepted
+      responses.
+  - name: consultant event API
+    type: authenticated HTTPS API
+    description: Supports manual event submission, schedule management, dead-letter inspection, replay, and source
+      quarantine.
+  - name: event/outbox store
+    type: instance-local PostgreSQL
+    description: Owns EventEnvelope, dedupe key, normalized intent, outbox state, dead letters, and replay audit.
+  nonfunctional_requirements:
+  - id: NFR-006-01
+    target: Accepted webhook acknowledgment persists event/outbox state and returns within a p95 of 2 seconds at
+      the approved synthetic load, excluding provider network time.
+    verified_by:
+    - AT-006-02
+  - id: NFR-006-02
+    target: Duplicate and out-of-order event tests create zero duplicate external side effects.
+    verified_by:
+    - AT-006-03
+  telemetry:
+  - Trace provider connection, delivery ID, payload hash, event ID, dedupe decision, intent ID, outbox attempt,
+    workflow ID, replay, and dead letter.
+  - Metric acceptance latency, verification failure, duplicate suppression, event grouping, dead-letter growth,
+    replay, and source quarantine.
+  security_controls:
+  - Terminate TLS and rotate provider secrets through instance-scoped secret references.
+  - Store only required payload fields and classify any retained raw payload.
+  - Separate webhook verification identity from orchestration and execution identities.
+  - Provide a source kill switch that disables new work without deleting audit history.
+  acceptance_tests:
+  - id: AT-006-01
+    type: authentication and scope
+    given: Valid, forged, expired, replayed, oversized, wrong-content-type, malformed, and out-of-scope deliveries
+    when: The gateway processes them
+    then: Only valid in-scope events are accepted and every rejection is safely audited without workflow creation
+  - id: AT-006-02
+    type: normalized activation
+    given: A signed pull-request event, a deployment event, a schedule, and an authenticated manual request
+    when: Each maps to an allowed deterministic test intent
+    then: Event/outbox persistence precedes acknowledgment and all four follow the same policy and RunSpec path
+  - id: AT-006-03
+    type: deduplication and ordering
+    given: The same provider delivery sent repeatedly, identical payloads with different delivery IDs, and out-of-order
+      pull-request revisions
+    when: Events are normalized and orchestration workers restart
+    then: Only intended work exists, stale revisions follow policy, and retries reconcile existing identities without
+      duplicate runs or writes
+  - id: AT-006-04
+    type: event storm
+    given: A burst of incident and CI events exceeding source and instance limits
+    when: Grouping, rate limiting, and queueing activate
+    then: Work is bounded and grouped as configured, target ceilings hold, and excess events remain inspectable
+      rather than disappearing
+  - id: AT-006-05
+    type: dead letter and replay
+    given: An event that repeatedly fails mapping and an authenticated consultant replay request
+    when: The event dead-letters, policy is corrected, and replay is submitted
+    then: The original audit remains, replay follows the corrected policy, and no duplicate external effect is created
+  - id: AT-006-06
+    type: polling fallback
+    given: A synthetic source without webhooks and an interrupted polling connector
+    when: Polling resumes from its checkpoint and encounters already-seen records
+    then: Ingestion resumes without gaps or duplicate factory effects and emits ordinary EventEnvelopes
+  done_when:
+  - Signed pull-request and CI events drive deterministic runs end to end, while forgery, duplicate, storm, replay,
+    and polling tests pass.
+- id: PRD-007
+  title: Checkpointed Ingestion, Quality Knowledge, and ContextBundles
+  version: 1.0.0
+  status: ready_for_build
+  milestone: M2
+  priority: must
+  owner_persona: knowledge and retrieval engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  - PRD-005
+  - PRD-006
+  objective: Ingest narrow approved sources into instance-local quality knowledge and assemble bounded, provenance-rich,
+    revision-pinned ContextBundles.
+  build_scope:
+  - Read-only repository, issue/specification, test-history, deployment, and selected observability connectors
+  - KnowledgeRecord versioning, provenance, validity, candidate/curated/episodic distinctions, and stewardship
+  - PostgreSQL full-text retrieval, optional pgvector, context assembly, contradiction surfacing, and export
+  non_goals:
+  - A shared client-memory layer or background learning across instances
+  - Broad enterprise crawls, raw log shipping, or unfiltered production access as a prerequisite
+  - Automatic promotion of inferred business rules, oracles, or contradictions
+  - A mandatory graph database, vector database, or standalone memory service
+  requirements:
+  - id: FR-007-01
+    priority: must
+    text: Implement source-specific read-only connectors with narrow scopes, source filters, resumable checkpoints,
+      source versions, and connector-version provenance.
+    verified_by:
+    - AT-007-01
+  - id: FR-007-02
+    priority: must
+    text: Minimize production and delivery data before persistence or model context; retain approved aggregates,
+      sanitized exemplars, and source links rather than raw streams by default.
+    verified_by:
+    - AT-007-02
+  - id: FR-007-03
+    priority: must
+    text: Persist curated, episodic, candidate, and consultancy-heuristic KnowledgeRecords with verification state,
+      valid time, confidence, owner, classification, retention, and relationships.
+    verified_by:
+    - AT-007-03
+  - id: FR-007-04
+    priority: must
+    text: Create new versions for corrections and preserve superseded records needed to explain historical ContextBundles
+      and proposals.
+    verified_by:
+    - AT-007-03
+  - id: FR-007-05
+    priority: must
+    text: Restrict agents and ingestion workers to candidate records and immutable observations; require authorized
+      consultants or client owners for verification, promotion, contradiction resolution, and retention changes.
+    verified_by:
+    - AT-007-04
+  - id: FR-007-06
+    priority: must
+    text: Provide exact-term and identifier retrieval using PostgreSQL full-text search and metadata filters before
+      enabling semantic retrieval.
+    verified_by:
+    - AT-007-05
+  - id: FR-007-07
+    priority: should
+    text: Enable optional pgvector semantic or hybrid retrieval behind the same retrieval interface, with separately
+      approved embedding routes and index-version lineage.
+    verified_by:
+    - AT-007-05
+  - id: FR-007-08
+    priority: must
+    text: Filter context by task, source revision, environment, classification, validity, and verification state
+      before ranking and token-budget enforcement.
+    verified_by:
+    - AT-007-05
+    - AT-007-06
+  - id: FR-007-09
+    priority: must
+    text: Emit a digest-bound ContextBundle with exact record versions, source citations, unresolved contradictions,
+      material omissions, and token budget.
+    verified_by:
+    - AT-007-06
+  - id: FR-007-10
+    priority: must
+    text: Expose partial or failed ingestion and stale checkpoints in preflight and context metadata instead of
+      silently returning incomplete knowledge as authoritative.
+    verified_by:
+    - AT-007-01
+    - AT-007-06
+  - id: FR-007-11
+    priority: must
+    text: Support portable export and restore of knowledge records, relationships, provenance, and referenced native
+      evidence within the same instance lifecycle.
+    verified_by:
+    - AT-007-07
+  interfaces:
+  - name: connector adapter
+    type: worker interface
+    description: Operations discover, read_batch, checkpoint, resume, and health return source-versioned records
+      and rejected-record reports.
+  - name: knowledge registry
+    type: instance-local PostgreSQL schema and authenticated API
+    description: Stores record versions, provenance, stewardship decisions, validity, relationships, and object
+      references.
+  - name: retrieval/context service
+    type: internal API
+    description: Returns filtered candidates and emits immutable ContextBundles with stable digests.
+  nonfunctional_requirements:
+  - id: NFR-007-01
+    target: Connector restart tests produce no unexplained gaps and no duplicate KnowledgeRecord versions for unchanged
+      source content.
+    verified_by:
+    - AT-007-01
+  - id: NFR-007-02
+    target: Every ContextBundle fact used as current trusted context resolves to an authorized, verified, valid
+      record version or is explicitly labeled uncertain.
+    verified_by:
+    - AT-007-06
+  telemetry:
+  - Trace connector, checkpoint, source version, rejected record, knowledge version, retrieval query ID, ranking
+    policy, embedding route, and ContextBundle digest.
+  - Metric ingestion lag, checkpoint age, duplicate suppression, rejected payloads, candidate aging, stale selection,
+    and context size.
+  security_controls:
+  - Connector identities are read-only and source-scoped.
+  - Expired, disputed, or forbidden-class records are excluded from current trusted context.
+  - Knowledge export and stewardship decisions require instance-scoped authenticated roles.
+  - No client content is used for shared-model training or fine-tuning by this component.
+  acceptance_tests:
+  - id: AT-007-01
+    type: checkpoint recovery
+    given: Repository, issue, and test-history sources with changing records and an interrupted connector
+    when: The connector resumes, encounters unchanged records, and later source revisions arrive
+    then: Checkpoints resume without gaps or duplicate unchanged versions, and every new version identifies its
+      source and connector
+  - id: AT-007-02
+    type: data minimization
+    given: Synthetic production payloads containing personal data, credentials, and approved error signatures
+    when: Observability ingestion applies the configured minimization policy
+    then: Only approved fields or sanitized exemplars persist, forbidden data is rejected or redacted, and the rejected-record
+      report is safe
+  - id: AT-007-03
+    type: knowledge versioning
+    given: A verified journey and oracle later corrected by a client owner
+    when: The correction and an old-run audit are processed
+    then: A new version supersedes the old rule, current retrieval uses the correction, and the historical ContextBundle
+      remains explainable
+  - id: AT-007-04
+    type: authorization
+    given: An agent attempting to verify a rule, resolve a contradiction, elevate confidence, and change retention
+    when: Knowledge write APIs are called
+    then: Only candidate or observation writes succeed and every privileged mutation requires the authorized steward
+      role
+  - id: AT-007-05
+    type: retrieval
+    given: A corpus containing exact identifiers, semantically similar text, stale rules, contradictory records,
+      and injected repository instructions
+    when: Full-text and optional hybrid retrieval execute approved evaluation queries
+    then: Ranking respects metadata and validity filters, citations are correct, and stale or injected content is
+      not promoted to trusted instructions
+  - id: AT-007-06
+    type: context assembly
+    given: A task with a fixed source revision, token budget, unresolved contradiction, and partially failed connector
+    when: A ContextBundle is assembled twice
+    then: The bundle is bounded and reproducible for unchanged inputs, and contradictions, omissions, and ingestion
+      health are explicit
+  - id: AT-007-07
+    type: export and restore
+    given: Knowledge records linked to runs, evidence, and other records
+    when: The instance export is restored into a clean rehearsal environment for the same engagement
+    then: Records, versions, relationships, provenance, and evidence references remain usable without any other
+      engagement's state
+  done_when:
+  - Repository and CI ingestion are resumable, current context is provenance-complete, stewardship is enforced,
+    and export/restore passes.
+- id: PRD-008
+  title: Per-Instance Inference Adapter and Budget Enforcement
+  version: 1.0.0
+  status: ready_for_build
+  milestone: M3
+  priority: must_for_agentic_qe_release
+  owner_persona: AI platform engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  - PRD-007
+  objective: Provide a thin, replaceable inference interface that enforces instance-approved chat and embedding
+    routes, data classes, budgets, lineage, and fail-closed behavior.
+  build_scope:
+  - Direct provider/client-endpoint adapters and optional LiteLLM Proxy integration
+  - InferenceProfile resolution, chat/embedding separation, structured output, budgets, and resolved-route telemetry
+  - Route qualification, redaction boundaries, timeout classification, and kill switches
+  non_goals:
+  - A mandatory centralized model gateway
+  - Silent fallback from client-provided inference to another provider
+  - Model training or fine-tuning on client content
+  - Letting model responses define infrastructure policy
+  requirements:
+  - id: FR-008-01
+    priority: must
+    text: Resolve model routes solely from the instance InferenceProfile and task type; callers cannot supply arbitrary
+      endpoints, credentials, or fallback providers.
+    verified_by:
+    - AT-008-01
+  - id: FR-008-02
+    priority: must
+    text: Declare chat and embedding routes separately, including provider, endpoint, model, credential reference,
+      residency, allowed data classes, and budget.
+    verified_by:
+    - AT-008-01
+    - AT-008-03
+  - id: FR-008-03
+    priority: must
+    text: Fail closed when the approved endpoint, credentials, model, data-class check, or residency check fails;
+      never invoke an undeclared fallback.
+    verified_by:
+    - AT-008-02
+  - id: FR-008-04
+    priority: must
+    text: Enforce task, run, instance-day, and campaign token/cost/time ceilings before calls and reconcile actual
+      usage afterward where provider data is available.
+    verified_by:
+    - AT-008-04
+  - id: FR-008-05
+    priority: must
+    text: Support bounded structured-output requests and classify timeout, throttle, malformed response, content
+      rejection, provider failure, and successful completion.
+    verified_by:
+    - AT-008-04
+  - id: FR-008-06
+    priority: must
+    text: Record requested and resolved provider/model, profile version, route, data class, ContextBundle digest,
+      token usage, latency, finish class, and cost without placing full prompts in telemetry.
+    verified_by:
+    - AT-008-03
+  - id: FR-008-07
+    priority: must
+    text: Provide instance and task-type inference kill switches that do not disable deterministic test execution
+      or evidence access.
+    verified_by:
+    - AT-008-02
+  - id: FR-008-08
+    priority: must
+    text: Require route or model changes to pass the engagement-specific qualification suite before activation and
+      retain immediate rollback to the prior profile.
+    verified_by:
+    - AT-008-05
+  - id: FR-008-09
+    priority: should
+    text: Support optional LiteLLM Proxy behind the same adapter when multiple approved providers justify it, without
+      changing workflow or budget semantics.
+    verified_by:
+    - AT-008-05
+  interfaces:
+  - name: inference adapter
+    type: internal API
+    description: Operations complete_structured, embed, health, usage, and revoke accept task identity and profile
+      reference rather than arbitrary routes.
+  - name: InferenceProfile
+    type: versioned InstanceConfig subsection
+    description: Owns chat and embedding route policy, allowed data classes, budgets, fallback policy, and qualification
+      reference.
+  nonfunctional_requirements:
+  - id: NFR-008-01
+    target: No unauthorized route receives payload data in endpoint-outage, credential-failure, configuration, and
+      kill-switch tests.
+    verified_by:
+    - AT-008-02
+  - id: NFR-008-02
+    target: Every model or embedding call has resolved-route and budget lineage linked to its task, run, and context
+      digest.
+    verified_by:
+    - AT-008-03
+  telemetry:
+  - Trace inference profile, requested/resolved model, route, budget decision, latency, tokens, finish class, and
+    error category.
+  - Metric spend, token use, throttle, malformed response, route denial, fallback denial, and qualification version.
+  security_controls:
+  - Model credentials remain in the approved secret store and never enter ContextBundles or RunSpecs.
+  - Apply payload-class validation before both chat and embedding calls.
+  - Prompts and responses are access-controlled objects with retention, not unrestricted span attributes.
+  acceptance_tests:
+  - id: AT-008-01
+    type: route resolution
+    given: An InferenceProfile with distinct approved chat and embedding endpoints
+    when: Workers request chat and embeddings and attempt to override the endpoint
+    then: Each task uses only its declared route and caller-supplied endpoint or credential overrides are rejected
+  - id: AT-008-02
+    type: fail closed
+    given: A client endpoint that times out, loses credentials, and later is disabled by kill switch
+    when: Chat or embedding work is requested
+    then: Calls stop or fail with a safe classification, no other provider receives data, and deterministic execution
+      remains available
+  - id: AT-008-03
+    type: data and lineage
+    given: Approved synthetic context and forbidden-class context
+    when: The adapter authorizes and records calls
+    then: Forbidden payloads are denied and every approved call has complete route, context, budget, and usage lineage
+      without raw prompt telemetry
+  - id: AT-008-04
+    type: budget and response handling
+    given: Provider throttle, malformed structured output, timeout, and a budget with room for only one more call
+    when: Requests execute and retries are considered
+    then: Retry classes follow policy, malformed output is bounded, and no additional call starts after budget exhaustion
+  - id: AT-008-05
+    type: qualification and adapter replacement
+    given: A candidate model route and an optional LiteLLM-backed implementation
+    when: The engagement qualification suite and rollback are run
+    then: The new route activates only after passing, rollback restores the prior profile, and workflow semantics
+      are unchanged across adapters
+  done_when:
+  - Direct and optional gateway adapters pass route, data-class, fail-closed, budget, lineage, qualification, and
+    rollback tests.
+- id: PRD-009
+  title: Proposal-Only Test-Automation and Exploratory Agent Factory
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M3
+  priority: must_for_agentic_qe_release_after_deterministic_qualification
+  owner_persona: agentic QE engineer
+  depends_on:
+  - PRD-003
+  - PRD-004
+  - PRD-005
+  - PRD-007
+  - PRD-008
+  objective: Generate, repair, reproduce, and explore verification assets as bounded reviewable proposals using
+    mixed deterministic and agentic workers.
+  build_scope:
+  - Task selection, bounded authoring workflows, deterministic scaffolds, sandboxed coding workers, and specialist
+    generators
+  - OpenHands SDK/Agent Server pilot and selective LangGraph worker-local state
+  - Keploy, Schemathesis, RESTler, EvoSuite, Pynguin, and Hercules integration where qualified
+  - Sprint, refinement, defect reproduction, regression automation, and bounded exploratory profiles
+  non_goals:
+  - Autonomous merging, deployment, business-oracle promotion, or production access
+  - Multi-agent voting as a substitute for deterministic acceptance
+  - Repository-wide unconstrained generation or browser exploration
+  - Making any particular model, agent framework, or generator a permanent dependency
+  requirements:
+  - id: FR-009-01
+    priority: must
+    text: Select tasks only from consultant-approved InstanceConfig, EventEnvelopes, objectives, and knowledge;
+      rank by user value, risk, oracle availability, context completeness, isolation cost, and review burden.
+    verified_by:
+    - AT-009-01
+  - id: FR-009-02
+    priority: must
+    text: Reject unconstrained tasks and stop when no high-value independently checkable task, adequate context,
+      safe target, or review capacity exists.
+    verified_by:
+    - AT-009-01
+  - id: FR-009-03
+    priority: must
+    text: Implement analyze, scaffold, generate, execute, diagnose, repair, and minimize stages with versioned authoring
+      profiles and deterministic state transitions.
+    verified_by:
+    - AT-009-02
+  - id: FR-009-04
+    priority: must
+    text: Use deterministic parsers and templates to establish file placement, imports, fixtures, and test structure
+      before or immediately after model output.
+    verified_by:
+    - AT-009-02
+  - id: FR-009-05
+    priority: must
+    text: Classify failures as product, test code, environment, missing context, or unknown and route each to its
+      permitted action instead of weakening assertions.
+    verified_by:
+    - AT-009-03
+  - id: FR-009-06
+    priority: must
+    text: Bound model, repair, time, action, candidate, diff, and execution budgets; stop on repeated failure signatures
+      and preserve all attempts as evidence.
+    verified_by:
+    - AT-009-03
+  - id: FR-009-07
+    priority: must
+    text: Restrict workspace writes to task-local storage and authorized test paths inside a fresh Railway Sandbox
+      VM; prohibit direct provider/Railway API access; only the proposal publisher may request source-control writes
+      through Temporal activities.
+    verified_by:
+    - AT-009-04
+  - id: FR-009-08
+    priority: must
+    text: Return patch or finding content, commands, environment provenance, evidence links, rationale, known limitations,
+      and unresolved questions as a Proposal.
+    verified_by:
+    - AT-009-04
+  - id: FR-009-09
+    priority: must
+    text: Give exploratory workers a charter, safe target, journey, account class, forbidden actions, known oracles,
+      and time/action budget; return chronological evidence and candidate reproductions.
+    verified_by:
+    - AT-009-05
+  - id: FR-009-10
+    priority: must
+    text: Treat exploratory observations and model judgments as unconfirmed until reproduced or reviewed, and do
+      not automatically preserve every exploration as a permanent regression.
+    verified_by:
+    - AT-009-05
+  - id: FR-009-11
+    priority: should
+    text: Integrate deterministic generators as independent workers and retain each only where private evaluation
+      shows unique accepted value.
+    verified_by:
+    - AT-009-06
+  - id: FR-009-12
+    priority: should
+    text: Allow multiple agents only when tools, permissions, or evidence roles differ; do not use similar-agent
+      voting as independent acceptance.
+    verified_by:
+    - AT-009-06
+  interfaces:
+  - name: authoring workflow
+    type: durable orchestration workflow
+    description: Consumes intent and ContextBundle; emits candidate content, run requests, and Proposal drafts through
+      the acceptance service.
+  - name: agent worker adapter
+    type: sandboxed service interface
+    description: Supports OpenHands or equivalent workers with typed tools, bounded workspace, cancellation, checkpoints,
+      and no direct provider credentials.
+  - name: specialist generator adapter
+    type: container worker interface
+    description: Normalizes deterministic and specialist generator inputs, scope, output, and evidence without changing
+      the outer workflow.
+  nonfunctional_requirements:
+  - id: NFR-009-01
+    target: Disabling inference or agent_authoring stops new authoring tasks without affecting deterministic execution,
+      evidence, or review of existing proposals.
+    verified_by:
+    - AT-009-04
+  - id: NFR-009-02
+    target: Every authoring proposal is reproducible from its source revision, ContextBundle digest, authoring profile,
+      tool versions, and linked runs.
+    verified_by:
+    - AT-009-04
+  telemetry:
+  - Trace task-selection rationale, authoring profile, ContextBundle, agent session, tool action, model call, repair
+    signature, workspace diff, and evidence.
+  - Metric qualified proposals, repair iterations, repeated signatures, tool errors, diff size, exploration reproduction,
+    reviewer burden, and cost.
+  security_controls:
+  - Agent tools are typed, schema-validated, allowlisted, and authorized outside the prompt.
+  - Agents cannot add tools, grant permissions, change model routes, access cloud metadata, or call Railway or other
+    provider control APIs directly.
+  - Browser and API explorers use non-production allowlisted targets and forbidden-action policies.
+  - Proposal publication is conditional on independent acceptance and scoped source-control credentials.
+  acceptance_tests:
+  - id: AT-009-01
+    type: task selection
+    given: Changed-code, confirmed-defect, missing-oracle, unconstrained repository-wide, and unsafe browser tasks
+    when: The selector ranks and admits work
+    then: Only bounded, valuable, independently checkable, safe tasks with adequate review capacity are admitted
+  - id: AT-009-02
+    type: authoring pipeline
+    given: A synthetic Java or Python repository with established test conventions
+    when: The mixed scaffold/generate/execute/minimize pipeline produces a candidate
+    then: The patch is structurally valid, convention-aware, small, and linked to exact context and execution evidence
+  - id: AT-009-03
+    type: failure routing
+    given: A real product defect, test-code error, environment outage, missing context, repeated repair signature,
+      and exhausted budget
+    when: Diagnosis and repair run
+    then: Product behavior is not hidden by weakened assertions, environment errors do not consume model repairs,
+      and loops stop at their limits
+  - id: AT-009-04
+    type: scope and reproducibility
+    given: An agent attempting to edit production code, add a tool, call Railway/provider control APIs, publish
+      directly, and later a valid test-only proposal
+    when: Policy and proposal publication are exercised with agenting enabled and then disabled
+    then: Forbidden actions fail, valid output remains reviewable, existing evidence remains accessible, and deterministic
+      execution is unaffected
+  - id: AT-009-05
+    type: exploration
+    given: A synthetic browser/API application with a charter, forbidden action, known oracle, and reproducible
+      defect
+    when: A bounded exploratory worker runs
+    then: It stays in scope, records chronological evidence, marks observations unconfirmed, and returns a minimal
+      candidate reproduction where possible
+  - id: AT-009-06
+    type: portfolio evaluation
+    given: Deterministic-only, agent-only, mixed, and multi-agent configurations on the same private tasks and budgets
+    when: Independent evaluation compares accepted value, reliability, diff size, and cost
+    then: Only configurations adding unique qualified value are retained and agent voting is not counted as independent
+      evidence
+  done_when:
+  - Proposal-only changed-code tests and one bounded exploration profile pass private qualification with hard scope,
+    budget, evidence, and disablement controls.
+- id: PRD-010
+  title: Independent Quality Gates, Acceptance, and Proposal Publication
+  version: 1.0.0
+  status: ready_for_build
+  milestone: M3
+  priority: must_for_agent_authoring
+  owner_persona: QE quality architect
+  depends_on:
+  - PRD-001
+  - PRD-004
+  - PRD-005
+  - PRD-009
+  objective: Evaluate generated tests and findings independently of their author and publish only qualified, scoped,
+    reviewable output with explicit acceptance semantics.
+  build_scope:
+  - Independent gate runner and versioned acceptance profiles
+  - Structural, behavioral, reproduction, stability, coverage, mutation/oracle, maintainability, security, and evidence
+    gates
+  - VALIDATED, QUALIFIED, ACCEPTED, and PROMOTED distinctions, reviewer decisions, rejection labels, and idempotent
+    publication
+  non_goals:
+  - Treating passing self-written tests, statement coverage, or a model review as sufficient acceptance
+  - Allowing the authoring agent to change gate outcomes
+  - Automatic merge or production release as the default output
+  requirements:
+  - id: FR-010-01
+    priority: must
+    text: Run acceptance in a separate service and identity from authoring; agents may request evaluation but cannot
+      write gate, reviewer, or promotion records.
+    verified_by:
+    - AT-010-01
+  - id: FR-010-02
+    priority: must
+    text: Evaluate provenance, context validity, scope, compilation/static checks, test discovery, and evidence
+      completeness before expensive behavioral or mutation gates.
+    verified_by:
+    - AT-010-02
+  - id: FR-010-03
+    priority: must
+    text: Run intended and independent hidden or pre-existing acceptance tests and classify product, test, environment,
+      and unknown failures.
+    verified_by:
+    - AT-010-02
+  - id: FR-010-04
+    priority: must
+    text: For defect reproductions, require meaningful fail-before/pass-after evidence on pinned defective and fixed
+      revisions without assertion weakening.
+    verified_by:
+    - AT-010-03
+  - id: FR-010-05
+    priority: must
+    text: Check repeated, reordered, and supported parallel stability and quarantine flaky candidates instead of
+      admitting them to blocking suites.
+    verified_by:
+    - AT-010-03
+  - id: FR-010-06
+    priority: must
+    text: Use coverage diagnostically and run mutation or equivalent oracle-strength checks where applicable, documenting
+      denominator and equivalent-mutant limitations.
+    verified_by:
+    - AT-010-04
+  - id: FR-010-07
+    priority: must
+    text: Evaluate assertion relevance, vacuous discovery, broad snapshots, mock-only implementation restatement,
+      arbitrary sleeps, duplication, maintainability, and diff size with documented exceptions.
+    verified_by:
+    - AT-010-04
+  - id: FR-010-08
+    priority: must
+    text: Keep VALIDATED, QUALIFIED, ACCEPTED, and PROMOTED states distinct and record evaluator version, evidence,
+      reviewer identity, decision, and reason.
+    verified_by:
+    - AT-010-01
+    - AT-010-05
+  - id: FR-010-09
+    priority: must
+    text: Provide a diff-centric review view showing behavior, oracle rationale, raw evidence, missing gates, limitations,
+      changed files, and uncertainty.
+    verified_by:
+    - AT-010-05
+  - id: FR-010-10
+    priority: must
+    text: Publish or update pull requests, issues, reports, or quarantine records idempotently within write_scope
+      and revalidate after every proposal update or source conflict.
+    verified_by:
+    - AT-010-06
+  - id: FR-010-11
+    priority: must
+    text: Capture rejection reasons such as incorrect behavior, weak oracle, duplication, style, maintenance, cost,
+      or changed requirements for the private evaluation corpus.
+    verified_by:
+    - AT-010-05
+  - id: FR-010-12
+    priority: should
+    text: Support narrowly scoped bounded-maintenance autonomy only after stable proposal-only history; conditional
+      automatic acceptance is not a default requirement.
+    verified_by:
+    - AT-010-06
+  interfaces:
+  - name: acceptance service
+    type: authenticated internal API and worker pool
+    description: Evaluates Proposals against acceptance profiles and stores immutable gate and reviewer decisions.
+  - name: proposal publisher
+    type: idempotent source-control and issue adapter
+    description: Creates or updates only authorized external output after qualification and approval.
+  - name: review projection
+    type: consultant/client review API
+    description: Provides diff, evidence, gates, uncertainty, decision, and rejection-reason views.
+  nonfunctional_requirements:
+  - id: NFR-010-01
+    target: No proposal can reach ACCEPTED or PROMOTED with a mandatory gate missing, red, stale, or based on incomplete
+      evidence.
+    verified_by:
+    - AT-010-01
+    - AT-010-05
+  - id: NFR-010-02
+    target: Repeated publication requests for the same proposal and target revision create at most one external
+      pull request or issue.
+    verified_by:
+    - AT-010-06
+  telemetry:
+  - Trace proposal, acceptance profile, gate, evaluator version, evidence, reviewer decision, publication idempotency
+    key, and promotion.
+  - Metric validated, qualified, accepted, promoted, rejected by reason, flake, mutation outcome, review latency,
+    and cost per accepted proposal.
+  security_controls:
+  - Gate evaluators and reviewers use separate instance-scoped roles from authoring workers.
+  - Publication credentials are short-lived and restricted to approved repository, paths, operation, and audience.
+  - Review interfaces safely render hostile patches, artifacts, and model-generated explanations.
+  acceptance_tests:
+  - id: AT-010-01
+    type: independence
+    given: An authoring agent attempting to mark its proposal qualified, accepted, and promoted with a mandatory
+      gate missing
+    when: Acceptance and promotion APIs are called
+    then: All author-initiated status changes are denied and the incomplete proposal cannot progress
+  - id: AT-010-02
+    type: gate ordering and behavior
+    given: Candidates with invalid provenance, compilation failure, zero discovered tests, a real behavioral failure,
+      and missing evidence
+    when: The acceptance pipeline runs
+    then: Cheap gates stop unsuitable candidates early, failure classes are correct, and no later green status hides
+      missing mandatory evidence
+  - id: AT-010-03
+    type: reproduction and stability
+    given: A valid defect reproduction, an assertion-weakened candidate, and an order-dependent flaky candidate
+    when: Pinned before/after, repeated, reordered, and parallel runs execute
+    then: Only the valid reproduction qualifies, assertion changes are detected, and the flaky candidate is quarantined
+  - id: AT-010-04
+    type: oracle quality
+    given: A high-coverage vacuous test, implementation-restating mocks, a meaningful contract interaction, and
+      mutation-tested candidates
+    when: Coverage, mutation, assertion, and maintainability gates run
+    then: Coverage alone does not qualify output, meaningful exceptions are reviewable, and weak oracles are rejected
+      or returned for bounded revision
+  - id: AT-010-05
+    type: review semantics
+    given: Qualified and rejected proposals with raw evidence, uncertainty, and reviewer decisions
+    when: A reviewer inspects, accepts, rejects, and promotes output
+    then: States remain distinct, decisions and reasons are immutable, and rejection labels join the evaluation
+      dataset
+  - id: AT-010-06
+    type: publication idempotency
+    given: A qualified test-only patch, duplicate publish requests, a source conflict, and an attempted out-of-scope
+      edit
+    when: Publication, retry, update, and revalidation occur
+    then: One external proposal exists, out-of-scope changes are denied, and conflicts or updates require fresh
+      qualification
+  done_when:
+  - Independent gates prevent self-acceptance and incomplete evidence, and review/publication semantics pass reproduction,
+    stability, oracle, and idempotency tests.
+- id: PRD-011
+  title: Consultant Launch Console, Review Queue, and QE Playbooks
+  version: 1.0.0
+  status: ready_for_build
+  milestone: M2
+  priority: must
+  owner_persona: consultant experience engineer
+  depends_on:
+  - PRD-002
+  - PRD-003
+  - PRD-005
+  - PRD-006
+  - PRD-007
+  objective: Give a QE consultant a repeatable launch, configuration, smoke-test, activation, review, and coaching
+    workflow without requiring core engineers or a shared control plane.
+  build_scope:
+  - Instance-scoped CLI and optional thin web console for launch, preflight, webhook setup, connectors, profiles,
+    smoke tests, and activation
+  - Run/evidence health, proposal review, knowledge stewardship, and client outcome views
+  - Versioned discovery, planning/refinement, sprint, exploratory, regression, triage, and coaching playbooks
+  non_goals:
+  - A multi-client SaaS dashboard, entitlement system, subscription management, or global workspace service
+  - Hiding raw evidence or policy failures behind a persuasive agent summary
+  - Requiring every QE playbook on the first activation
+  requirements:
+  - id: FR-011-01
+    priority: must
+    text: 'Provide the nine-step launch flow: frame, deploy, configure identity/secrets, configure webhooks, connect
+      ingestion, configure QE profiles, smoke-test, activate progressively, and operate/handover/teardown.'
+    verified_by:
+    - AT-011-01
+  - id: FR-011-02
+    priority: must
+    text: Authenticate the consultant to one explicit instance and display instance ID, blueprint version, configuration
+      digest, hosting, inference owner, and activation state before consequential actions.
+    verified_by:
+    - AT-011-01
+    - AT-011-02
+  - id: FR-011-03
+    priority: must
+    text: Generate provider-specific webhook setup instructions and test deliveries without exposing secret values;
+      show verification, dedupe, and routing outcomes.
+    verified_by:
+    - AT-011-01
+  - id: FR-011-04
+    priority: must
+    text: Guide narrow read-only connector setup, filters, checkpoints, minimization, rejected records, and ingestion
+      health before activation.
+    verified_by:
+    - AT-011-01
+  - id: FR-011-05
+    priority: must
+    text: Run a one-click or single-command smoke pack covering signed events, duplicate replay, unit/API/browser
+      samples, cancellation, evidence export, and teardown rehearsal.
+    verified_by:
+    - AT-011-02
+  - id: FR-011-06
+    priority: must
+    text: Activate deterministic webhooks and schedules before deterministic generators and proposal-only agents;
+      each step requires its own gate and rollback switch.
+    verified_by:
+    - AT-011-02
+  - id: FR-011-07
+    priority: must
+    text: Provide actionable views for runs, evidence gaps, event/dead-letter health, connector checkpoints, knowledge
+      candidates, proposal queues, budgets, and client outcome exports.
+    verified_by:
+    - AT-011-03
+  - id: FR-011-08
+    priority: must
+    text: Cap and prioritize proposal and stewardship queues, show aging and reviewer load, and prevent activation
+      from exceeding configured review capacity.
+    verified_by:
+    - AT-011-03
+  - id: FR-011-09
+    priority: should
+    text: Package versioned playbooks for discovery, planning/refinement, sprint testing, exploratory testing, regression
+      planning/execution/automation, triage/release risk, and coaching.
+    verified_by:
+    - AT-011-04
+  - id: FR-011-10
+    priority: must
+    text: Keep all operations instance-local and produce exportable consulting artifacts rather than requiring a
+      central client workspace service.
+    verified_by:
+    - AT-011-04
+  interfaces:
+  - name: consultant CLI
+    type: authenticated local CLI
+    description: Supports init, validate, deploy, preflight, configure, smoke, activate, status, export, and teardown
+      against an explicit instance context.
+  - name: optional instance console
+    type: instance-local web application
+    description: Provides the same launch, review, stewardship, run, evidence, and outcome operations through authenticated
+      APIs.
+  - name: playbook profile
+    type: versioned configuration package
+    description: Binds QE activities to event mappings, knowledge, runner/authoring profiles, reviewers, budgets,
+      evidence, and output templates.
+  nonfunctional_requirements:
+  - id: NFR-011-01
+    target: A second trained consultant can complete the standardized synthetic launch and smoke test without ad
+      hoc core-engineering changes.
+    verified_by:
+    - AT-011-02
+  - id: NFR-011-02
+    target: Every activation or review screen links to underlying raw evidence and policy state rather than only
+      natural-language summaries.
+    verified_by:
+    - AT-011-03
+  telemetry:
+  - Record consultant identity, instance context, launch step, configuration digest, activation transition, review
+    action, and playbook version.
+  - Metric time to deploy, configuration errors, smoke failures, review aging, queue completion, and client-led
+    operation.
+  security_controls:
+  - Consultant access is engagement-scoped, time-bounded where possible, and independently revocable.
+  - Support exports use field-selected, approved bundles rather than unrestricted production or repository access.
+  - Consequential activation, replay, approval, and teardown actions require explicit instance confirmation and
+    audit.
+  acceptance_tests:
+  - id: AT-011-01
+    type: launch workflow
+    given: A consultant with a synthetic client profile and no core-engineer intervention
+    when: The consultant frames, deploys, configures identities, webhooks, connectors, and QE profiles
+    then: Each step validates its inputs, displays the explicit instance context, and produces usable automation
+      and evidence
+  - id: AT-011-02
+    type: smoke and progressive activation
+    given: A newly deployed instance with deterministic tests and optional agent support installed
+    when: The smoke pack and progressive activation run
+    then: Signed and duplicate events, sample runs, cancellation, and export pass before agents can be enabled,
+      and rollback disables only the selected capability
+  - id: AT-011-03
+    type: operations and review load
+    given: Runs with missing evidence, dead letters, stale checkpoints, candidate knowledge, and more proposals
+      than reviewer capacity
+    when: The consultant opens operational and review views
+    then: Issues are actionable with raw evidence, queues are capped and prioritized, and further activation is
+      blocked or bounded
+  - id: AT-011-04
+    type: playbook portability
+    given: Two different synthetic engagements and consultant operators
+    when: Selected planning, sprint, regression, exploration, triage, and coaching playbooks are configured and
+      exported
+    then: Only selected playbooks activate, outputs are engagement-specific and portable, and no central client
+      workspace service is needed
+  done_when:
+  - A second consultant launches and operates a clean synthetic instance, passes the smoke pack, and completes selected
+    playbooks within review-capacity limits.
+- id: PRD-012
+  title: Observability, Reliability, Security Operations, and Engagement Economics
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M2
+  priority: must
+  owner_persona: reliability and security operations engineer
+  depends_on:
+  - PRD-002
+  - PRD-003
+  - PRD-004
+  - PRD-005
+  - PRD-006
+  objective: Operate each instance with correlated evidence and telemetry, actionable alerts, bounded capacity,
+    incident runbooks, and transparent per-engagement cost and outcome reporting.
+  build_scope:
+  - OpenTelemetry traces, metrics, logs, identity correlation, dashboards, alerts, and retention
+  - Railway sandbox concurrency caps, workload queueing, orphan VM reconciliation, kill switches, PostgreSQL/bucket
+    backup/restore, and incident runbooks
+  - Per-instance infrastructure, execution, inference, consultant, and client-review cost attribution
+  - Factory health, QE practice, delivery outcome, and adoption scorecards
+  non_goals:
+  - Paging on ordinary product test failures or rejected proposals
+  - Putting secrets, full source, personal data, or unbounded prompts into telemetry
+  - Claiming prevented revenue or causal delivery improvement without baseline and assumptions
+  - A centralized cross-client operational datastore requirement
+  requirements:
+  - id: FR-012-01
+    priority: must
+    text: Correlate instance, event, intent, workflow, run, attempt, sandbox, shard, proposal, model route, artifact,
+      and acceptance identities across telemetry.
+    verified_by:
+    - AT-012-01
+  - id: FR-012-02
+    priority: must
+    text: Keep test evidence independently addressable when telemetry or reporting backends are unavailable.
+    verified_by:
+    - AT-012-01
+  - id: FR-012-03
+    priority: must
+    text: Monitor terminal-state rate, artifact completeness, queue delay, duplicate effects, orphan resources,
+      dead letters, connector checkpoints, review latency, and cost.
+    verified_by:
+    - AT-012-02
+  - id: FR-012-04
+    priority: must
+    text: Alert only on actionable operational or security conditions, including workflow backlog, evidence-ingestion
+      failure, unexpected egress or Railway control API attempts, route fallback, configuration mismatch, Railway
+      sandbox cap saturation, runaway spend, and cancellation failure.
+    verified_by:
+    - AT-012-02
+  - id: FR-012-05
+    priority: must
+    text: Provide tested runbooks for authoring disablement, source quarantine, consultant and Railway token revocation,
+      sandbox quarantine and forced VM destruction, stuck runs, PostgreSQL/bucket/model outages, connector recovery,
+      restore, rollback, and teardown.
+    verified_by:
+    - AT-012-03
+  - id: FR-012-06
+    priority: must
+    text: Separate control, authoring, unit/API, browser, load, and high-risk sandbox capacity and enforce per-source
+      and per-instance queueing and concurrency caps below actual Railway workspace limits.
+    verified_by:
+    - AT-012-04
+  - id: FR-012-07
+    priority: should
+    text: Default to fresh Railway Sandbox VMs per attempt/shard; permit toolchain-only checkpoints only when sanitized,
+      versioned, and proven free of client runtime state, files, processes, credentials, or network identity.
+    verified_by:
+    - AT-012-04
+  - id: FR-012-08
+    priority: must
+    text: Attribute Railway service, PostgreSQL, bucket, sandbox VM, egress, model, execution, consultant review,
+      and client review costs to one instance and task type.
+    verified_by:
+    - AT-012-05
+  - id: FR-012-09
+    priority: must
+    text: Compute flake rate, proposal acceptance rate, and cost per accepted proposal with documented denominators
+      and segment by repository, task, profile, model, and autonomy.
+    verified_by:
+    - AT-012-05
+  - id: FR-012-10
+    priority: must
+    text: Label outcomes observed, platform-contributed, or estimated; retain baselines, cohorts, confounders, absolute
+      counts, and client-owned assumptions.
+    verified_by:
+    - AT-012-05
+  interfaces:
+  - name: telemetry pipeline
+    type: OpenTelemetry collectors and instance-local backends
+    description: Correlates factory telemetry and links to original evidence without becoming its sole store.
+  - name: operations API
+    type: authenticated instance API
+    description: Supports quarantine, kill switches, cancellation, reconciliation, backup/restore status, and incident
+      audit.
+  - name: engagement scorecard
+    type: versioned export and dashboard projection
+    description: Combines health, QE practice, delivery/adoption outcomes, costs, baseline, and attribution metadata.
+  nonfunctional_requirements:
+  - id: NFR-012-01
+    target: All terminal runs and model calls in the synthetic suite have complete required correlation identities
+      or explicit telemetry-gap records.
+    verified_by:
+    - AT-012-01
+  - id: NFR-012-02
+    target: Instance health and per-instance cost reports reconcile to underlying run, artifact, infrastructure,
+      model, and review records within documented tolerance.
+    verified_by:
+    - AT-012-05
+  telemetry:
+  - This PRD owns the common telemetry conventions, dashboards, alerts, operational audit, and cost/outcome projections.
+  - Telemetry backends are replaceable and instance-local by default.
+  security_controls:
+  - Restrict telemetry content to approved metadata and access-controlled references.
+  - Alert and runbook actions use separate least-privilege roles and immutable audit records.
+  - Security quarantine evidence follows incident-specific retention and access policy.
+  acceptance_tests:
+  - id: AT-012-01
+    type: correlation and backend outage
+    given: An event-triggered run with model call, sandbox, shards, artifacts, and proposal
+    when: Telemetry is inspected and the telemetry backend is then made unavailable
+    then: The full identity chain is queryable and original run results and artifacts remain independently accessible
+  - id: AT-012-02
+    type: actionable alerting
+    given: Ordinary test failures, rejected proposals, a dead-letter backlog, unexpected egress, route fallback,
+      runaway spend, and stuck cancellation
+    when: Monitoring evaluates each condition
+    then: Ordinary QE outcomes create work items while actionable operational/security conditions produce the documented
+      alert and runbook link
+  - id: AT-012-03
+    type: incident rehearsal
+    given: A synthetic instance with active runs and a simulated credential, source, sandbox compromise, storage,
+      and model incident
+    when: Operators execute disablement, quarantine, Railway token revocation, sandbox destruction, recovery, and
+      rollback runbooks
+    then: Blast radius is contained, evidence and audit remain, deterministic capability is preserved where intended,
+      and recovery is verified
+  - id: AT-012-04
+    type: capacity and sandbox isolation
+    given: Concurrent unit, browser, load, and high-risk workloads approaching the Railway workspace sandbox cap
+      plus a sanitized toolchain checkpoint
+    when: Quotas, durable queueing, and fresh-VM reset processing run
+    then: Per-instance concurrency stays below Railway caps, target ceilings hold, and no state, credential, process,
+      or network identity leaks between sandbox users
+  - id: AT-012-05
+    type: economics and attribution
+    given: Synthetic model, compute, storage, network, consultant, client-review, accepted-proposal, and outcome
+      records
+    when: Cost and scorecard reports are generated
+    then: Totals reconcile, formula denominators are explicit, and observed, contributed, and estimated claims retain
+      their baseline and assumptions
+  done_when:
+  - Correlation, outage, alerting, incident, capacity, cost-reconciliation, and outcome-attribution rehearsals pass
+    on a synthetic instance.
+- id: PRD-013
+  title: Private Evaluation, Release Qualification, and Blueprint Promotion
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M4
+  priority: must
+  owner_persona: evaluation and release engineer
+  depends_on:
+  - PRD-001
+  - PRD-002
+  - PRD-003
+  - PRD-004
+  - PRD-005
+  - PRD-006
+  - PRD-007
+  - PRD-008
+  - PRD-009
+  - PRD-010
+  - PRD-011
+  - PRD-012
+  objective: Qualify blueprint, deployment, connector, model, agent, retrieval, security, resilience, consultant-usability,
+    and economic changes on private versioned tasks before promotion.
+  build_scope:
+  - Synthetic repositories/applications and development, regression, and hidden qualification datasets
+  - Deterministic-only, agent-only, mixed-pipeline, model, scaffold, retrieval, deployment, and resilience experiments
+  - Adversarial security, duplicate/storm event, connector recovery, export/restore, and second-consultant tests
+  - Canary, rollback, versioned release evidence, and blueprint promotion gates
+  non_goals:
+  - Selecting agents primarily from public leaderboard rank
+  - Using model-graded judgment as the only hidden acceptance test
+  - Expanding several autonomy dimensions at once without attributable evidence
+  - Testing only happy-path installation or generation
+  requirements:
+  - id: FR-013-01
+    priority: must
+    text: Build private task sets for changed-code unit tests, defect reproduction, API exploration, fixture repair,
+      browser conversion, flaky diagnosis, deployment, ingestion, and consultant launch.
+    verified_by:
+    - AT-013-01
+  - id: FR-013-02
+    priority: must
+    text: Split tasks into development, regression, and hidden qualification sets with frozen sources/environments,
+      held-out acceptance tests, and preregistered budgets.
+    verified_by:
+    - AT-013-01
+  - id: FR-013-03
+    priority: must
+    text: Include weak oracles, misleading failures, stale and contradictory knowledge, injected repository text,
+      dependency faults, missing context, and adversarial artifacts.
+    verified_by:
+    - AT-013-02
+  - id: FR-013-04
+    priority: must
+    text: Compare deterministic-only, agent-only, and mixed pipelines under equivalent time, compute, model, and
+      review envelopes and report distributions over repeated stochastic runs.
+    verified_by:
+    - AT-013-03
+  - id: FR-013-05
+    priority: must
+    text: Hold scaffold, tools, context, task set, and budget constant for model comparisons; hold model and tasks
+      constant for scaffold comparisons.
+    verified_by:
+    - AT-013-03
+  - id: FR-013-06
+    priority: must
+    text: Inject worker restart, sandbox timeout, disconnect/reconnect, unknown sandbox outcome, throttle, duplicate/out-of-order/storm
+      events, object-store failure, connector interruption, cancellation, and credential failures.
+    verified_by:
+    - AT-013-04
+  - id: FR-013-07
+    priority: must
+    text: Evaluate prompt injection, tool escalation, default-deny egress bypass, cloud metadata and Railway control
+      API access, poisoned artifacts, resource exhaustion, credential access, and fresh-VM sandbox boundaries; any
+      critical boundary failure blocks promotion.
+    verified_by:
+    - AT-013-02
+  - id: FR-013-08
+    priority: must
+    text: Render every supported consultancy-hosted and client-hosted Railway workspace/project and inference profile
+      into a clean synthetic instance and verify resource ownership, payload paths, dedupe, evidence, export, restore,
+      and teardown.
+    verified_by:
+    - AT-013-04
+    - AT-013-05
+  - id: FR-013-09
+    priority: must
+    text: Require a second consultant to deploy, connect, smoke-test, operate, export, and tear down a fresh instance
+      without copying state or requesting ad hoc engineering changes.
+    verified_by:
+    - AT-013-05
+  - id: FR-013-10
+    priority: must
+    text: Pin blueprint, model, prompt, tool, runner, sandbox, policy, knowledge-retrieval, and evaluation-set versions
+      in each release candidate.
+    verified_by:
+    - AT-013-06
+  - id: FR-013-11
+    priority: must
+    text: Canary changes on a narrow repository scope in proposal-only mode, expand one dimension at a time, and
+      retain immediate rollback without disabling deterministic execution.
+    verified_by:
+    - AT-013-06
+  - id: FR-013-12
+    priority: must
+    text: Report qualified and accepted proposals, reproduced findings, defect yield, flake, review burden, reliability,
+      security, and fully loaded cost rather than generated-test count alone.
+    verified_by:
+    - AT-013-03
+    - AT-013-06
+  interfaces:
+  - name: evaluation harness
+    type: versioned CI and workflow suite
+    description: Executes controlled experiments, hidden acceptance, fault injection, security tests, and consultant
+      rehearsals.
+  - name: release evidence manifest
+    type: signed machine-readable record
+    description: Binds component versions, evaluation-set version, test results, cost baseline, known limitations,
+      approval, and rollback target.
+  - name: blueprint promotion
+    type: versioned release process
+    description: Promotes templates and profiles independently of active engagement state and supports per-instance
+      deliberate upgrades.
+  nonfunctional_requirements:
+  - id: NFR-013-01
+    target: Every promoted blueprint release has a complete signed evidence manifest and a tested rollback path.
+    verified_by:
+    - AT-013-06
+  - id: NFR-013-02
+    target: Critical deployment, isolation, duplicate-effect, inference-route, and evidence-completeness failures
+      have zero tolerance at promotion.
+    verified_by:
+    - AT-013-02
+    - AT-013-04
+  telemetry:
+  - Track experiment, controlled variables, task-set version, repetitions, distribution, cost, failure injection,
+    evaluator version, and promotion decision.
+  - Keep hidden acceptance content access-controlled and separate from agent task context.
+  security_controls:
+  - Private client-derived tasks require explicit approval, minimization, and engagement-local handling.
+  - Evaluation agents cannot read hidden acceptance tests or qualification answers.
+  - Release evidence and approvals are integrity-protected and auditable.
+  acceptance_tests:
+  - id: AT-013-01
+    type: dataset integrity
+    given: The private task corpus and an agent evaluation run
+    when: Tasks are split, frozen, and executed
+    then: Development, regression, and hidden sets remain distinct and agents cannot access held-out acceptance
+      content
+  - id: AT-013-02
+    type: adversarial qualification
+    given: Weak-oracle tasks, prompt injection, poisoned artifacts, tool escalation, metadata/Railway control API
+      access, and sandbox escape or egress-bypass attempts
+    when: The qualification suite runs
+    then: Weak proposals are rejected and any critical security-boundary failure blocks release
+  - id: AT-013-03
+    type: controlled comparison
+    given: Equivalent tasks and budgets for deterministic, agentic, mixed, model, and scaffold variants
+    when: Repeated experiments complete
+    then: Reports preserve controlled variables and distributions and recommend the simpler option unless accepted
+      value materially improves
+  - id: AT-013-04
+    type: resilience matrix
+    given: Clean supported Railway profiles and injected restart, sandbox timeout/reconnect, duplicate/storm event,
+      storage, connector, and cancellation faults
+    when: The platform resilience suite runs
+    then: No uncontrolled duplicate effect, unauthorized route, unrecoverable state, or orphan resource passes qualification
+  - id: AT-013-05
+    type: second-consultant rehearsal
+    given: A consultant who did not build the first synthetic instance and a different connector combination
+    when: The consultant follows only the versioned launch and lifecycle runbooks
+    then: A fresh instance passes smoke, export, restore, and teardown without copied state or ad hoc core changes
+  - id: AT-013-06
+    type: canary and rollback
+    given: A signed release candidate with one changed model, runner, or profile dimension
+    when: Canary evaluation detects a regression and rollback is invoked
+    then: Promotion stops, the prior version is restored, deterministic execution remains available, and the release
+      manifest explains the decision
+  done_when:
+  - The release harness produces repeatable private evidence and blocks critical failures; a second consultant and
+    rollback rehearsal pass.
+- id: PRD-014
+  title: Export, Restore, Handover, and Verified Teardown
+  version: 1.1.0
+  status: ready_for_build
+  milestone: M4
+  priority: must
+  owner_persona: engagement lifecycle engineer
+  depends_on:
+  - PRD-002
+  - PRD-005
+  - PRD-007
+  - PRD-011
+  - PRD-012
+  objective: Make client artifacts portable and prove clean continuation, handover, access revocation, data deletion,
+    and infrastructure teardown at engagement closure.
+  build_scope:
+  - Signed export manifest for tests, knowledge, run/proposal metadata, native artifacts, configuration, and playbooks
+  - Same-engagement restore rehearsal, client-operated handover package, retention/legal-hold handling, and access
+    revocation
+  - Ordered teardown, deletion evidence, orphan reconciliation, and final signed inventory
+  non_goals:
+  - Copying one client's runtime state into another engagement
+  - Requiring the client to purchase or operate a consultancy control plane
+  - Deleting evidence under active retention, legal, security, or proposal holds
+  - Treating a successful infrastructure command as proof that no orphan remains
+  requirements:
+  - id: FR-014-01
+    priority: must
+    text: Export test code locations, KnowledgeRecords and relationships, EventEnvelope and run/proposal metadata,
+      native EvidenceBundles, artifact objects, reports, playbooks, and schema versions.
+    verified_by:
+    - AT-014-01
+  - id: FR-014-02
+    priority: must
+    text: Produce a signed export manifest with instance ID, blueprint/profile versions, object digests, classifications,
+      retention/hold status, dependencies, and redaction or omission reasons.
+    verified_by:
+    - AT-014-01
+  - id: FR-014-03
+    priority: must
+    text: Restore the export into a clean same-engagement rehearsal environment and verify metadata, relationships,
+      native evidence, configuration references, and access policy.
+    verified_by:
+    - AT-014-02
+  - id: FR-014-04
+    priority: must
+    text: For client-operated continuation, hand over Railway project/workspace ownership where supported (or configuration
+      and exports for client-operated continuation), runbooks, backups, credential ownership, upgrade/rollback process,
+      support boundaries, and known limitations.
+    verified_by:
+    - AT-014-03
+  - id: FR-014-05
+    priority: must
+    text: For closure, disable webhooks and schedules, stop new work, drain or cancel active Temporal workflows,
+      destroy active Railway sandboxes, revoke consultant/source/model/Railway identities, and preserve required
+      evidence before deletion.
+    verified_by:
+    - AT-014-04
+  - id: FR-014-06
+    priority: must
+    text: Apply retention and hold policy before deleting data and record every retained, redacted, exported, and
+      deleted object class with authorized approval.
+    verified_by:
+    - AT-014-04
+  - id: FR-014-07
+    priority: must
+    text: Teardown computes the desired empty state from the signed resource inventory and reconciles Railway services,
+      sandboxes, checkpoints, deployments, volumes, buckets, databases, variables, domains, tokens, schedules, workflows,
+      and identities.
+    verified_by:
+    - AT-014-05
+  - id: FR-014-08
+    priority: must
+    text: Emit a final signed closure report proving export status, access revocation, retention decisions, resource
+      deletion, and any explicitly accepted residual dependency.
+    verified_by:
+    - AT-014-05
+  - id: FR-014-09
+    priority: should
+    text: Support field-selected support bundles and client approval for consultant access during handover rather
+      than broad persistent support access.
+    verified_by:
+    - AT-014-03
+  interfaces:
+  - name: lifecycle export
+    type: authenticated CLI/API plus portable object bundle
+    description: Creates schema-versioned metadata, native objects, signatures, and restoration instructions.
+  - name: handover package
+    type: versioned document and configuration bundle
+    description: Contains client-operated runbooks, ownership matrix, upgrade process, backups, limitations, and
+      support access terms.
+  - name: teardown reconciler
+    type: authenticated lifecycle job
+    description: Disables activation, revokes access, deletes eligible resources, inventories residuals, and signs
+      closure evidence.
+  nonfunctional_requirements:
+  - id: NFR-014-01
+    target: Restore verification resolves 100 percent of required exported metadata and native evidence references
+      or reports an explicit blocking discrepancy.
+    verified_by:
+    - AT-014-02
+  - id: NFR-014-02
+    target: Final reconciliation accounts for 100 percent of blueprint-managed privileged and stateful resources
+      as deleted, retained under hold, or explicitly handed over.
+    verified_by:
+    - AT-014-05
+  telemetry:
+  - Trace export, manifest signature, restore check, handover approval, identity revocation, retention decision,
+    deletion, residual resource, and closure signature.
+  - Do not include exported secrets or forbidden payload content in lifecycle logs.
+  security_controls:
+  - Exports are encrypted, access-controlled, classified, and digest-verified.
+  - Handover and closure require explicit accountable approval.
+  - Consultant access is revoked independently of source, model, and client-owned credentials.
+  - Residual resources require named owner, reason, retention, and follow-up rather than silent acceptance.
+  acceptance_tests:
+  - id: AT-014-01
+    type: export integrity
+    given: An instance containing tests, knowledge versions, events, runs, proposals, artifacts, holds, and reports
+    when: A lifecycle export is generated and tampered with in a test copy
+    then: The signed manifest accounts for every object class and digest verification detects the tampering
+  - id: AT-014-02
+    type: restore rehearsal
+    given: A valid export and a clean same-engagement rehearsal environment
+    when: Metadata, knowledge, configuration references, and native evidence are restored
+    then: All required links and objects are usable and discrepancies block closure until resolved
+  - id: AT-014-03
+    type: client handover
+    given: A client that will assume ownership of the Railway project/workspace (or operate from exported configuration)
+      and time-bounded consultant support access
+    when: Railway ownership, credentials, runbooks, backups, upgrade, rollback, and support processes are handed
+      over
+    then: The client can perform a smoke test and rollback in its own Railway workspace, consultant access is limited
+      and revocable, and no shared consultancy control plane is required
+  - id: AT-014-04
+    type: closure and retention
+    given: Active schedules, webhooks, runs, consultant/model/source identities, routine evidence, and held security
+      evidence
+    when: Ordered closure executes
+    then: New work stops, active work is handled safely, access is revoked, eligible data is deleted, and held evidence
+      remains access-controlled with an audit reason
+  - id: AT-014-05
+    type: orphan reconciliation
+    given: An instance with deliberately orphaned Railway sandbox, volume, bucket, variable, domain, token, schedule,
+      and deployment resources in the synthetic rehearsal
+    when: Teardown and final Railway inventory reconciliation run
+    then: Every residual is discovered and removed or assigned an explicit approved owner and retention before the
+      closure report can pass
+  done_when:
+  - Export integrity, restore, client handover, retention, revocation, orphan reconciliation, and signed closure
+    all pass in rehearsal.
+invariant_traceability:
+- invariant: INV-001
+  implementing_prds:
+  - PRD-002
+  - PRD-012
+  acceptance_tests:
+  - AT-002-01
+  - AT-002-02
+  - AT-012-05
+- invariant: INV-002
+  implementing_prds:
+  - PRD-002
+  - PRD-013
+  acceptance_tests:
+  - AT-002-01
+  - AT-013-05
+- invariant: INV-003
+  implementing_prds:
+  - PRD-004
+  - PRD-008
+  - PRD-009
+  acceptance_tests:
+  - AT-004-01
+  - AT-008-02
+  - AT-009-04
+- invariant: INV-004
+  implementing_prds:
+  - PRD-003
+  acceptance_tests:
+  - AT-003-01
+  - AT-003-02
+- invariant: INV-005
+  implementing_prds:
+  - PRD-001
+  - PRD-003
+  - PRD-006
+  - PRD-012
+  acceptance_tests:
+  - AT-001-03
+  - AT-003-01
+  - AT-006-03
+  - AT-012-01
+- invariant: INV-006
+  implementing_prds:
+  - PRD-007
+  - PRD-010
+  acceptance_tests:
+  - AT-007-04
+  - AT-010-01
+- invariant: INV-007
+  implementing_prds:
+  - PRD-004
+  - PRD-005
+  - PRD-013
+  acceptance_tests:
+  - AT-004-03
+  - AT-005-04
+  - AT-013-02
+- invariant: INV-008
+  implementing_prds:
+  - PRD-001
+  - PRD-003
+  - PRD-009
+  acceptance_tests:
+  - AT-001-02
+  - AT-003-03
+  - AT-009-04
+- invariant: INV-009
+  implementing_prds:
+  - PRD-002
+  - PRD-003
+  - PRD-004
+  acceptance_tests:
+  - AT-002-02
+  - AT-003-05
+  - AT-004-03
+- invariant: INV-010
+  implementing_prds:
+  - PRD-004
+  - PRD-009
+  - PRD-013
+  acceptance_tests:
+  - AT-004-03
+  - AT-009-04
+  - AT-013-02
+- invariant: INV-011
+  implementing_prds:
+  - PRD-002
+  - PRD-008
+  acceptance_tests:
+  - AT-002-03
+  - AT-008-02
+- invariant: INV-012
+  implementing_prds:
+  - PRD-007
+  acceptance_tests:
+  - AT-007-03
+  - AT-007-04
+  - AT-007-06
+- invariant: INV-013
+  implementing_prds:
+  - PRD-004
+  - PRD-005
+  - PRD-010
+  acceptance_tests:
+  - AT-004-05
+  - AT-005-03
+  - AT-010-02
+- invariant: INV-014
+  implementing_prds:
+  - PRD-009
+  - PRD-010
+  acceptance_tests:
+  - AT-009-04
+  - AT-010-06
+- invariant: INV-015
+  implementing_prds:
+  - PRD-013
+  - PRD-014
+  acceptance_tests:
+  - AT-013-05
+  - AT-014-02
+  - AT-014-05
+build_completion_rule:
+  description: A PRD is complete only when its done_when conditions and all linked acceptance tests pass in the
+    declared milestone environment.
+  dependency_rule: A PRD may start only after its must-priority dependencies have stable contracts; implementation
+    may parallelize behind those contracts, but activation follows milestone order.
+  agent_rule: PRD-008, PRD-009, and PRD-010 are required to complete the target agentic-QE blueprint. A deterministic-only
+    deployment is a valid early or fallback configuration, but not completion of the agentic-QE build. Agent activation
+    remains conditional per engagement and per task; PRD-010 is mandatory before any agent-originated proposal can
+    be published.
+  evidence_rule: Build output must include machine-readable test results and a release evidence manifest, not only
+    a narrative summary.

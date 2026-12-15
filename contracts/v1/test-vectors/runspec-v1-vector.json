@@ -1,0 +1,129 @@
+{
+  "canonicalization": {
+    "canonical_json": "{\"acceptance_profile\":{\"profile_id\":\"unit-deterministic-gate\",\"version\":\"1.0.0\"},\"authoring_profile\":null,\"context_manifest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"environment\":{\"approved_targets\":[],\"class\":\"ephemeral-nonprod\",\"data_class\":\"synthetic\",\"dependencies\":[{\"image\":\"docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"postgres\"}],\"egress_policy_ref\":\"netpol-unit-python-v1\",\"external_target_approved\":false,\"network_isolation\":\"ISOLATED\",\"region\":\"us-west1\",\"resource_size\":\"small\",\"sandbox_profile\":\"ISOLATED\"},\"event_id\":\"33333333-3333-4333-8333-333333333333\",\"execution_profile\":{\"profile_id\":\"unit-python\",\"sha256\":\"sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5\",\"version\":\"1.0.0\"},\"idempotency_key\":\"11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1\",\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"intent_id\":\"44444444-4444-4444-8444-444444444444\",\"playbook\":\"deterministic-unit\",\"policy\":{\"checked_at\":\"2026-12-15T00:00:00Z\",\"checked_by\":\"policy-service\",\"decision\":\"allow\",\"policy_version\":\"1.1.0\"},\"policy_ref\":\"qaas://policy-bundles/m0-m1-deterministic@v1.1.0\",\"resources\":{\"deadline_seconds\":1800,\"max_concurrent_shards\":4,\"max_repair_iterations\":0,\"model_budget_usd\":0},\"run_id\":\"55555555-5555-4555-8555-555555555555\",\"runner_image_digest\":\"sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1\",\"schema_version\":\"1.1.0\",\"source\":{\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"project\":\"synthetic-engagement-alpha\",\"repository\":\"synthetic-org/ledger-service\",\"revision\":\"9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c\",\"suite_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"write_scope\":{\"allowed_paths\":[],\"type\":\"report_only\"}}",
+    "canonical_json_utf8_bytes": 1866,
+    "rule": "RFC 8785-style JCS subset matching PRD-004 canonical.ts: object keys sorted by UTF-16 code unit, no whitespace, UTF-8, explicit null preserved, unset optional fields omitted, Zod defaults materialized, ECMAScript shortest round-trip number formatting (fixed notation for 1e-6 <= |x| < 1e21, -0 -> 0, no leading zero in exponent)."
+  },
+  "description": "Shared Python/TypeScript canonicalization, SHA-256, HMAC-SHA256, and shard-key test vector for the canonical RunSpec v1 golden fixture.",
+  "fractional_runspec_vectors": [
+    {
+      "canonical_json": "{\"acceptance_profile\":{\"profile_id\":\"unit-deterministic-gate\",\"version\":\"1.0.0\"},\"authoring_profile\":null,\"context_manifest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"environment\":{\"approved_targets\":[],\"class\":\"ephemeral-nonprod\",\"data_class\":\"synthetic\",\"dependencies\":[{\"image\":\"docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"postgres\"}],\"egress_policy_ref\":\"netpol-unit-python-v1\",\"external_target_approved\":false,\"network_isolation\":\"ISOLATED\",\"region\":\"us-west1\",\"resource_size\":\"small\",\"sandbox_profile\":\"ISOLATED\"},\"event_id\":\"33333333-3333-4333-8333-333333333333\",\"execution_profile\":{\"profile_id\":\"unit-python\",\"sha256\":\"sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5\",\"version\":\"1.0.0\"},\"idempotency_key\":\"11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1\",\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"intent_id\":\"44444444-4444-4444-8444-444444444444\",\"playbook\":\"deterministic-unit\",\"policy\":{\"checked_at\":\"2026-12-15T00:00:00Z\",\"checked_by\":\"policy-service\",\"decision\":\"allow\",\"policy_version\":\"1.1.0\"},\"policy_ref\":\"qaas://policy-bundles/m0-m1-deterministic@v1.1.0\",\"resources\":{\"deadline_seconds\":1800,\"max_concurrent_shards\":4,\"max_repair_iterations\":0,\"model_budget_usd\":0.00001},\"run_id\":\"55555555-5555-4555-8555-555555555555\",\"runner_image_digest\":\"sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1\",\"schema_version\":\"1.1.0\",\"source\":{\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"project\":\"synthetic-engagement-alpha\",\"repository\":\"synthetic-org/ledger-service\",\"revision\":\"9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c\",\"suite_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"write_scope\":{\"allowed_paths\":[],\"type\":\"report_only\"}}",
+      "mac_hex": "19e4300367851cbcf63a7d6168a62f5245c253a1c1a156e16d61f384c3e4b4c8",
+      "model_budget_usd": 1e-05,
+      "run_spec_sha256": "sha256:b5f3b077a017e8aec4d8347ef3ecfb925c3e33f7a573ac9be30f1f4c45c5974d"
+    },
+    {
+      "canonical_json": "{\"acceptance_profile\":{\"profile_id\":\"unit-deterministic-gate\",\"version\":\"1.0.0\"},\"authoring_profile\":null,\"context_manifest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"environment\":{\"approved_targets\":[],\"class\":\"ephemeral-nonprod\",\"data_class\":\"synthetic\",\"dependencies\":[{\"image\":\"docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"postgres\"}],\"egress_policy_ref\":\"netpol-unit-python-v1\",\"external_target_approved\":false,\"network_isolation\":\"ISOLATED\",\"region\":\"us-west1\",\"resource_size\":\"small\",\"sandbox_profile\":\"ISOLATED\"},\"event_id\":\"33333333-3333-4333-8333-333333333333\",\"execution_profile\":{\"profile_id\":\"unit-python\",\"sha256\":\"sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5\",\"version\":\"1.0.0\"},\"idempotency_key\":\"11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1\",\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"intent_id\":\"44444444-4444-4444-8444-444444444444\",\"playbook\":\"deterministic-unit\",\"policy\":{\"checked_at\":\"2026-12-15T00:00:00Z\",\"checked_by\":\"policy-service\",\"decision\":\"allow\",\"policy_version\":\"1.1.0\"},\"policy_ref\":\"qaas://policy-bundles/m0-m1-deterministic@v1.1.0\",\"resources\":{\"deadline_seconds\":1800,\"max_concurrent_shards\":4,\"max_repair_iterations\":0,\"model_budget_usd\":0.000001},\"run_id\":\"55555555-5555-4555-8555-555555555555\",\"runner_image_digest\":\"sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1\",\"schema_version\":\"1.1.0\",\"source\":{\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"project\":\"synthetic-engagement-alpha\",\"repository\":\"synthetic-org/ledger-service\",\"revision\":\"9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c\",\"suite_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"write_scope\":{\"allowed_paths\":[],\"type\":\"report_only\"}}",
+      "mac_hex": "f80384010b72f56163dee839ad05d05ed0b0c6dc28a45192ec4b4ca61ed5a9bf",
+      "model_budget_usd": 1e-06,
+      "run_spec_sha256": "sha256:db74940fb09972014714e77e290a815d14f191a995efd018ac9b48c6c1b9ddba"
+    },
+    {
+      "canonical_json": "{\"acceptance_profile\":{\"profile_id\":\"unit-deterministic-gate\",\"version\":\"1.0.0\"},\"authoring_profile\":null,\"context_manifest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"environment\":{\"approved_targets\":[],\"class\":\"ephemeral-nonprod\",\"data_class\":\"synthetic\",\"dependencies\":[{\"image\":\"docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"postgres\"}],\"egress_policy_ref\":\"netpol-unit-python-v1\",\"external_target_approved\":false,\"network_isolation\":\"ISOLATED\",\"region\":\"us-west1\",\"resource_size\":\"small\",\"sandbox_profile\":\"ISOLATED\"},\"event_id\":\"33333333-3333-4333-8333-333333333333\",\"execution_profile\":{\"profile_id\":\"unit-python\",\"sha256\":\"sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5\",\"version\":\"1.0.0\"},\"idempotency_key\":\"11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1\",\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"intent_id\":\"44444444-4444-4444-8444-444444444444\",\"playbook\":\"deterministic-unit\",\"policy\":{\"checked_at\":\"2026-12-15T00:00:00Z\",\"checked_by\":\"policy-service\",\"decision\":\"allow\",\"policy_version\":\"1.1.0\"},\"policy_ref\":\"qaas://policy-bundles/m0-m1-deterministic@v1.1.0\",\"resources\":{\"deadline_seconds\":1800,\"max_concurrent_shards\":4,\"max_repair_iterations\":0,\"model_budget_usd\":1e-7},\"run_id\":\"55555555-5555-4555-8555-555555555555\",\"runner_image_digest\":\"sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1\",\"schema_version\":\"1.1.0\",\"source\":{\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"project\":\"synthetic-engagement-alpha\",\"repository\":\"synthetic-org/ledger-service\",\"revision\":\"9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c\",\"suite_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"write_scope\":{\"allowed_paths\":[],\"type\":\"report_only\"}}",
+      "mac_hex": "d4c45c77c4064158a1c40b3e3cd694b468dfe41184b1ccd18dfb7b762f8c6a76",
+      "model_budget_usd": 1e-07,
+      "run_spec_sha256": "sha256:5316153bc188d96537978007efdac3945339acaa85e58f3e6b91ae20ac24bd1e"
+    },
+    {
+      "canonical_json": "{\"acceptance_profile\":{\"profile_id\":\"unit-deterministic-gate\",\"version\":\"1.0.0\"},\"authoring_profile\":null,\"context_manifest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"environment\":{\"approved_targets\":[],\"class\":\"ephemeral-nonprod\",\"data_class\":\"synthetic\",\"dependencies\":[{\"image\":\"docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"postgres\"}],\"egress_policy_ref\":\"netpol-unit-python-v1\",\"external_target_approved\":false,\"network_isolation\":\"ISOLATED\",\"region\":\"us-west1\",\"resource_size\":\"small\",\"sandbox_profile\":\"ISOLATED\"},\"event_id\":\"33333333-3333-4333-8333-333333333333\",\"execution_profile\":{\"profile_id\":\"unit-python\",\"sha256\":\"sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5\",\"version\":\"1.0.0\"},\"idempotency_key\":\"11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1\",\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"intent_id\":\"44444444-4444-4444-8444-444444444444\",\"playbook\":\"deterministic-unit\",\"policy\":{\"checked_at\":\"2026-12-15T00:00:00Z\",\"checked_by\":\"policy-service\",\"decision\":\"allow\",\"policy_version\":\"1.1.0\"},\"policy_ref\":\"qaas://policy-bundles/m0-m1-deterministic@v1.1.0\",\"resources\":{\"deadline_seconds\":1800,\"max_concurrent_shards\":4,\"max_repair_iterations\":0,\"model_budget_usd\":1.5},\"run_id\":\"55555555-5555-4555-8555-555555555555\",\"runner_image_digest\":\"sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1\",\"schema_version\":\"1.1.0\",\"source\":{\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"project\":\"synthetic-engagement-alpha\",\"repository\":\"synthetic-org/ledger-service\",\"revision\":\"9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c\",\"suite_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"write_scope\":{\"allowed_paths\":[],\"type\":\"report_only\"}}",
+      "mac_hex": "ee5680ad549512056650767d209f4842c38184a711a8140aecee2da20171fb38",
+      "model_budget_usd": 1.5,
+      "run_spec_sha256": "sha256:b4686ca66f6b325cc8d8b31bd6d6e8249557d4e27d15d5389a336c220057ac57"
+    },
+    {
+      "canonical_json": "{\"acceptance_profile\":{\"profile_id\":\"unit-deterministic-gate\",\"version\":\"1.0.0\"},\"authoring_profile\":null,\"context_manifest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"environment\":{\"approved_targets\":[],\"class\":\"ephemeral-nonprod\",\"data_class\":\"synthetic\",\"dependencies\":[{\"image\":\"docker.io/library/postgres@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"name\":\"postgres\"}],\"egress_policy_ref\":\"netpol-unit-python-v1\",\"external_target_approved\":false,\"network_isolation\":\"ISOLATED\",\"region\":\"us-west1\",\"resource_size\":\"small\",\"sandbox_profile\":\"ISOLATED\"},\"event_id\":\"33333333-3333-4333-8333-333333333333\",\"execution_profile\":{\"profile_id\":\"unit-python\",\"sha256\":\"sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5\",\"version\":\"1.0.0\"},\"idempotency_key\":\"11111111-1111-4111-8111-111111111111:44444444-4444-4444-8444-444444444444:unit-v1\",\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"intent_id\":\"44444444-4444-4444-8444-444444444444\",\"playbook\":\"deterministic-unit\",\"policy\":{\"checked_at\":\"2026-12-15T00:00:00Z\",\"checked_by\":\"policy-service\",\"decision\":\"allow\",\"policy_version\":\"1.1.0\"},\"policy_ref\":\"qaas://policy-bundles/m0-m1-deterministic@v1.1.0\",\"resources\":{\"deadline_seconds\":1800,\"max_concurrent_shards\":4,\"max_repair_iterations\":0,\"model_budget_usd\":2.5},\"run_id\":\"55555555-5555-4555-8555-555555555555\",\"runner_image_digest\":\"sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1\",\"schema_version\":\"1.1.0\",\"source\":{\"instance_id\":\"11111111-1111-4111-8111-111111111111\",\"project\":\"synthetic-engagement-alpha\",\"repository\":\"synthetic-org/ledger-service\",\"revision\":\"9f3c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c\",\"suite_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"write_scope\":{\"allowed_paths\":[],\"type\":\"report_only\"}}",
+      "mac_hex": "15c79d2a9e1f657fadcc932d72ac6c1ab1317877c70add0ed53c3be6ad95cb40",
+      "model_budget_usd": 2.5,
+      "run_spec_sha256": "sha256:43bc969c49873ba9ccbde3b17a04e992012e683061b6e2562054ec0cb3c7549b"
+    }
+  ],
+  "hmac": {
+    "algorithm": "HMAC-SHA256",
+    "key_id": "qaas-synthetic-runspec-vector-v1",
+    "mac_hex": "8550f077f0a6a0880dae8f6fd44dcd76ddf9f4fb091914290a57ebb29585818c",
+    "secret_hex": "02d63f9849504d53b04ac1d040ca91950773fa98844f43bd310cb44a760227d5",
+    "test_only": true,
+    "warning": "SYNTHETIC TEST-ONLY KEY. Never use to sign or accept production RunSpecs or profiles."
+  },
+  "number_vectors": [
+    {
+      "expected": "0",
+      "input_json": "0.0"
+    },
+    {
+      "expected": "0",
+      "input_json": "-0.0"
+    },
+    {
+      "expected": "1",
+      "input_json": "1.0"
+    },
+    {
+      "expected": "-1",
+      "input_json": "-1.0"
+    },
+    {
+      "expected": "1.5",
+      "input_json": "1.5"
+    },
+    {
+      "expected": "2.5",
+      "input_json": "2.5"
+    },
+    {
+      "expected": "0.30000000000000004",
+      "input_json": "0.30000000000000004"
+    },
+    {
+      "expected": "0.00001",
+      "input_json": "1e-05"
+    },
+    {
+      "expected": "0.000001",
+      "input_json": "1e-06"
+    },
+    {
+      "expected": "1e-7",
+      "input_json": "1e-07"
+    },
+    {
+      "expected": "1.23e-7",
+      "input_json": "1.23e-07"
+    },
+    {
+      "expected": "0.00123",
+      "input_json": "0.00123"
+    },
+    {
+      "expected": "100000000000000000000",
+      "input_json": "1e+20"
+    },
+    {
+      "expected": "1e+21",
+      "input_json": "1e+21"
+    },
+    {
+      "expected": "5e-324",
+      "input_json": "5e-324"
+    },
+    {
+      "expected": "100",
+      "input_json": "100.0"
+    }
+  ],
+  "run_spec_sha256": "sha256:707e2b350583ba1de0e7ad466b399287baa234991a81a956750c3c493933f7b5",
+  "schema_version": "1.1.0",
+  "shard_vectors": [
+    {
+      "attempt": 1,
+      "idempotency_key": "idem:c3afbc134200ce49992773f06c821b6fca4001375fe9e1e5f2d420580b84ea4d",
+      "ordinal": 1,
+      "profile_digest": "sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5",
+      "shard_key": "sha256:b2f5a987e24dd1c1fd774efa10cc206f943166eb172883df3abd25647a65b5e5",
+      "suite_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "total": 4
+    }
+  ],
+  "test_only": true,
+  "vector_id": "runspec-v1-unit-python-golden"
+}

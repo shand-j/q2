@@ -1,0 +1,614 @@
+{
+  "invalid": [
+    {
+      "contract": "InstanceConfig",
+      "description": "AT-001-02 literal model token in place of secret_ref",
+      "expected_codes": [
+        "plaintext_secret_forbidden"
+      ],
+      "file": "invalid/instance-config-plaintext-token.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Unknown schema major 2.0.0",
+      "expected_codes": [
+        "unsupported_schema_major"
+      ],
+      "file": "invalid/instance-config-unknown-major.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Malformed instance identifier",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/instance-config-malformed-id.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Cross-project resource_inventory reference",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-cross-project-inventory.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Cross-engagement resource_inventory instance_id",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-cross-instance-inventory.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Cross-engagement egress destination",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-cross-instance-egress.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Cross-project source reference",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-cross-project-source.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "agent_authoring enabled in M0/M1",
+      "expected_codes": [
+        "cross_field_violation",
+        "schema_const"
+      ],
+      "file": "invalid/instance-config-agent-authoring-enabled.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Inference fallback_policy not fail_closed",
+      "expected_codes": [
+        "schema_const"
+      ],
+      "file": "invalid/instance-config-non-fail-closed.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Mutable :latest runner image tag",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/instance-config-mutable-latest-image.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Runner image missing @sha256 digest",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/instance-config-undigested-image.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Railway hosting missing workspace/project/environment/stage",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-missing-railway-fields.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Network egress not default-deny",
+      "expected_codes": [
+        "schema_const"
+      ],
+      "file": "invalid/instance-config-egress-open.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Provider control APIs not denied",
+      "expected_codes": [
+        "schema_const"
+      ],
+      "file": "invalid/instance-config-provider-api-allowed.json"
+    },
+    {
+      "contract": "EventEnvelope",
+      "description": "Invalid RFC 3339 calendar timestamp",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/event-envelope-invalid-calendar-timestamp.json"
+    },
+    {
+      "contract": "EventEnvelope",
+      "description": "Non-UTC timestamp offset",
+      "expected_codes": [
+        "schema_pattern",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/event-envelope-non-utc-timestamp.json"
+    },
+    {
+      "contract": "EventEnvelope",
+      "description": "Malformed uppercase/short digest",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/event-envelope-malformed-digest.json"
+    },
+    {
+      "contract": "EventEnvelope",
+      "description": "received_at precedes observed_at",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/event-envelope-received-before-observed.json"
+    },
+    {
+      "contract": "EventEnvelope",
+      "description": "Verified HMAC event missing signature",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/event-envelope-missing-signature.json"
+    },
+    {
+      "contract": "ContextBundle",
+      "description": "Short mutable git revision",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/context-bundle-short-revision.json"
+    },
+    {
+      "contract": "ContextBundle",
+      "description": "Cross-engagement source revision",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/context-bundle-cross-instance-source.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "Cross-engagement RunSpec source",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-cross-instance-source.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "RunSpec network_isolation/sandbox_profile mismatch",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-isolation-mismatch.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "Arbitrary shell field rejected by closed schema",
+      "expected_codes": [
+        "schema_additionalProperties"
+      ],
+      "file": "invalid/run-spec-arbitrary-shell.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "RunSpec runner_image_digest not sha256 pinned",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/run-spec-mutable-digest.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Missing shard result must never become a pass",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/evidence-bundle-pass-with-incomplete-shard.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Passed status with missing required artifact",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/evidence-bundle-pass-with-missing-artifact.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "complete=true with non-empty missing_required",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/evidence-bundle-complete-with-missing-required.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Evidence environment mutable image tag",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/evidence-bundle-mutable-image.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Accepted proposal without approving reviewer",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/proposal-accepted-without-reviewer.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Qualified proposal with pending mandatory gate",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/proposal-qualified-with-pending-gate.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Proposal without supporting EvidenceBundle",
+      "expected_codes": [
+        "schema_minItems"
+      ],
+      "file": "invalid/proposal-without-evidence.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Candidate knowledge marked verified without steward promotion",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/knowledge-record-candidate-verified.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Confidence outside [0, 1]",
+      "expected_codes": [
+        "schema_maximum",
+        "pydantic_greater_than_equal",
+        "pydantic_less_than_equal"
+      ],
+      "file": "invalid/knowledge-record-confidence-out-of-range.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "KnowledgeRecord superseding itself",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/knowledge-record-self-supersede.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "valid_to before valid_from",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/knowledge-record-inverted-validity.json"
+    },
+    {
+      "contract": "x-qaas",
+      "description": "x-qaas agentsEnabled must be false",
+      "expected_codes": [
+        "schema_const"
+      ],
+      "file": "invalid/x-qaas-agents-enabled.json"
+    },
+    {
+      "contract": "x-qaas",
+      "description": "x-qaas outerRetryOwner must be temporal",
+      "expected_codes": [
+        "schema_const"
+      ],
+      "file": "invalid/x-qaas-langgraph-retry-owner.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Railway hosting missing stage rejected by JSON Schema if/then and Pydantic",
+      "expected_codes": [
+        "schema_required",
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-railway-missing-stage.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "M0/M1 RunSpec data_class restricted to synthetic or internal",
+      "expected_codes": [
+        "schema_not",
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-data-class-confidential.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "production environment.class forbidden for sandboxed runs (INV-014)",
+      "expected_codes": [
+        "schema_enum"
+      ],
+      "file": "invalid/run-spec-production-class.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "policy_ref version must match embedded policy.policy_version",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-policy-version-mismatch.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "deprecated egress_policy alias must match egress_policy_ref when both set",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-egress-alias-mismatch.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "ephemeral dependency images must be pinned by @sha256 digest",
+      "expected_codes": [
+        "schema_pattern"
+      ],
+      "file": "invalid/run-spec-unpinned-dependency.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "external_target_approved requires authorization_ref",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-external-target-unapproved.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "branch write_scope requires non-empty repository-relative allowed_paths",
+      "expected_codes": [
+        "schema_minItems",
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-branch-without-paths.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "approved_targets entries must be valid URIs in JSON Schema and Pydantic",
+      "expected_codes": [
+        "schema_format",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/run-spec-invalid-target-uri.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "non-empty approved_targets requires authorization_ref",
+      "expected_codes": [
+        "schema_required",
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-approved-targets-without-authorization.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "boolean max_concurrent_shards rejected without coercion",
+      "expected_codes": [
+        "schema_type",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/run-spec-bool-shard-limit.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "string deadline_seconds rejected without coercion",
+      "expected_codes": [
+        "schema_type",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/run-spec-string-deadline.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "approved_targets cannot target cloud metadata endpoints",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-metadata-approved-target.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "egress destination cannot target cloud metadata IP",
+      "expected_codes": [
+        "schema_not",
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-metadata-egress.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "egress destination cannot target Railway control API",
+      "expected_codes": [
+        "schema_not",
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-railway-control-egress.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "egress port 0 rejected by JSON Schema and direct Pydantic",
+      "expected_codes": [
+        "schema_minimum",
+        "pydantic_greater_than_equal"
+      ],
+      "file": "invalid/instance-config-port-out-of-range.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "empty secret:// reference rejected in both layers",
+      "expected_codes": [
+        "schema_pattern",
+        "pydantic_string_pattern_mismatch"
+      ],
+      "file": "invalid/instance-config-empty-secret-ref.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "whitespace in secret_ref rejected in both layers",
+      "expected_codes": [
+        "schema_pattern",
+        "pydantic_string_pattern_mismatch"
+      ],
+      "file": "invalid/instance-config-whitespace-secret-ref.json"
+    }
+  ],
+  "scenarios": [
+    {
+      "description": "Signed webhook, duplicate delivery, out-of-order delivery, and forged signature scenarios",
+      "file": "scenarios/webhooks.json"
+    },
+    {
+      "description": "AT-001-03 duplicate start, conflict, timeout/unknown reconcile, cancel, and major rejection",
+      "file": "scenarios/adapter-lifecycle.json"
+    },
+    {
+      "description": "AT-001-03 all 13 run states, valid transition table, and forbidden transitions",
+      "file": "scenarios/run-state-machine.json"
+    }
+  ],
+  "valid": [
+    {
+      "contract": "InstanceConfig",
+      "description": "Consultancy-hosted Railway InstanceConfig with agents disabled",
+      "file": "valid/instance-config.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "Client-hosted Railway workspace with narrowly approved PRIVATE sandbox profile",
+      "file": "valid/instance-config-client-hosted-private.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "v1.0.0 payload remains wire-compatible under v1 schemas",
+      "file": "valid/instance-config-v1.0.0-legacy.json"
+    },
+    {
+      "contract": "EventEnvelope",
+      "description": "Verified signed pull-request EventEnvelope",
+      "file": "valid/event-envelope.json"
+    },
+    {
+      "contract": "ContextBundle",
+      "description": "Bounded ContextBundle with contradiction and omission records",
+      "file": "valid/context-bundle.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "Immutable deterministic unit RunSpec for Railway Sandbox",
+      "file": "valid/run-spec.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "Sharded Playwright RunSpec on medium Railway Sandbox VM",
+      "file": "valid/run-spec-playwright.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Complete passed EvidenceBundle",
+      "file": "valid/evidence-bundle-passed.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Complete product/test failed EvidenceBundle",
+      "file": "valid/evidence-bundle-failed.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Infrastructure-failed EvidenceBundle with missing artifact",
+      "file": "valid/evidence-bundle-infrastructure-failed.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Cancelled EvidenceBundle preserving partial evidence",
+      "file": "valid/evidence-bundle-cancelled.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Quarantined EvidenceBundle on security signal",
+      "file": "valid/evidence-bundle-quarantined.json"
+    },
+    {
+      "contract": "EvidenceBundle",
+      "description": "Incomplete EvidenceBundle with absent terminal result",
+      "file": "valid/evidence-bundle-incomplete.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Draft proposal awaiting gates",
+      "file": "valid/proposal-draft.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Validated proposal executed successfully",
+      "file": "valid/proposal-validated.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Qualified proposal pending human review",
+      "file": "valid/proposal-qualified.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Accepted proposal with approving reviewer",
+      "file": "valid/proposal-accepted.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Rejected proposal with failed oracle gate",
+      "file": "valid/proposal-rejected.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Promoted proposal admitted to suite",
+      "file": "valid/proposal-promoted.json"
+    },
+    {
+      "contract": "Proposal",
+      "description": "Quarantined proposal on security signal",
+      "file": "valid/proposal-quarantined.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Unverified candidate KnowledgeRecord (INV-012)",
+      "file": "valid/knowledge-record-candidate.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Steward-promoted verified KnowledgeRecord",
+      "file": "valid/knowledge-record-verified.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Disputed episodic KnowledgeRecord",
+      "file": "valid/knowledge-record-disputed.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Expired consultancy heuristic KnowledgeRecord",
+      "file": "valid/knowledge-record-expired.json"
+    },
+    {
+      "contract": "KnowledgeRecord",
+      "description": "Superseded KnowledgeRecord linked to predecessor",
+      "file": "valid/knowledge-record-superseded.json"
+    },
+    {
+      "contract": "x-qaas",
+      "description": "Valid OFS x-qaas extension",
+      "file": "valid/x-qaas.json"
+    }
+  ]
+}

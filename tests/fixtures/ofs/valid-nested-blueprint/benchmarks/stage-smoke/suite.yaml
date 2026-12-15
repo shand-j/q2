@@ -1,0 +1,7 @@
+name: stage-smoke
+stage: unit-tests
+tasks:
+- unit-smoke
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

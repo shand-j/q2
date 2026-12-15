@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/source-control-adapter.json",
+  "title": "SourceControlAdapter SPI v1",
+  "description": "Idempotent proposal publication within authorized write_scope; never merges or deploys.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "start",
+    "status",
+    "cancel",
+    "reconcile",
+    "health"
+  ],
+  "properties": {
+    "start": {
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/startRequest"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "proposal_id",
+                "repository",
+                "base_revision",
+                "write_scope",
+                "content_ref"
+              ],
+              "properties": {
+                "proposal_id": {
+                  "$ref": "../../v1/common.json#/$defs/identifier"
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "base_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "write_scope": {
+                  "$ref": "../../v1/common.json#/$defs/WriteScope"
+                },
+                "content_ref": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "$ref": "common.json#/$defs/statusRequest"
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/cancelRequest"
+    },
+    "reconcile": {
+      "$ref": "common.json#/$defs/reconcileRequest"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "common.json#/$defs/contractVersion"
+        }
+      }
+    }
+  }
+}

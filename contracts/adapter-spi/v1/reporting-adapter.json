@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/reporting-adapter.json",
+  "title": "ReportingAdapter SPI v1",
+  "description": "Replaceable asynchronous projection over immutable EvidenceBundles (Allure default).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "start",
+    "status",
+    "cancel",
+    "reconcile",
+    "health"
+  ],
+  "properties": {
+    "start": {
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/startRequest"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "evidence_id",
+                "projection_kind"
+              ],
+              "properties": {
+                "evidence_id": {
+                  "$ref": "../../v1/common.json#/$defs/identifier"
+                },
+                "projection_kind": {
+                  "type": "string",
+                  "enum": [
+                    "allure",
+                    "reportportal"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "$ref": "common.json#/$defs/statusRequest"
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/cancelRequest"
+    },
+    "reconcile": {
+      "$ref": "common.json#/$defs/reconcileRequest"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "common.json#/$defs/contractVersion"
+        }
+      }
+    }
+  }
+}

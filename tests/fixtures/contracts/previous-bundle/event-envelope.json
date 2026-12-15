@@ -1,0 +1,207 @@
+{
+  "$id": "https://factory.internal/schemas/qaas/v1/event-envelope.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Accepted source event and normalized factory intent.",
+  "properties": {
+    "dedupe_key": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "event_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "event_type": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "normalized_intent": {
+      "additionalProperties": false,
+      "properties": {
+        "intent_id": {
+          "$ref": "common.json#/$defs/identifier"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "array",
+              "null"
+            ]
+          },
+          "type": "object"
+        },
+        "requested_action": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent_id",
+        "type",
+        "parameters",
+        "requested_action"
+      ],
+      "type": "object"
+    },
+    "observed_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "payload_classification": {
+      "$ref": "common.json#/$defs/DataClassification"
+    },
+    "payload_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "provider_delivery_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "raw_payload_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "received_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "source": {
+      "additionalProperties": false,
+      "properties": {
+        "connection_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "instance_id": {
+          "$ref": "common.json#/$defs/identifier"
+        },
+        "kind": {
+          "enum": [
+            "source_control",
+            "ci",
+            "issue",
+            "deployment",
+            "incident",
+            "schedule",
+            "manual"
+          ],
+          "type": "string"
+        },
+        "repository_or_project": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "connection_id",
+        "repository_or_project"
+      ],
+      "type": "object"
+    },
+    "subject": {
+      "additionalProperties": false,
+      "properties": {
+        "deployment": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "environment": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "incident": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "pipeline": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "pull_request": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "revision": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "schedule": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "verification": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "hmac_sha256",
+            "bearer_token",
+            "oidc",
+            "manual"
+          ],
+          "type": "string"
+        },
+        "policy_version": {
+          "$ref": "common.json#/$defs/semver"
+        },
+        "signature": {
+          "$ref": "common.json#/$defs/digest"
+        },
+        "signed_at": {
+          "$ref": "common.json#/$defs/timestamp"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "failed",
+            "skipped"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "method",
+        "policy_version"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "event_id",
+    "instance_id",
+    "source",
+    "event_type",
+    "provider_delivery_id",
+    "payload_sha256",
+    "observed_at",
+    "received_at",
+    "subject",
+    "verification",
+    "payload_classification",
+    "normalized_intent",
+    "dedupe_key"
+  ],
+  "title": "EventEnvelope",
+  "type": "object"
+}

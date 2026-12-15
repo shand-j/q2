@@ -1,0 +1,183 @@
+{
+  "$id": "https://factory.internal/schemas/qaas/v1/run-spec.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Immutable execution request and resource/security envelope.",
+  "properties": {
+    "acceptance_profile": {
+      "$ref": "common.json#/$defs/ProfileRef"
+    },
+    "authoring_profile": {
+      "anyOf": [
+        {
+          "$ref": "common.json#/$defs/ProfileRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "context_manifest": {
+      "$ref": "common.json#/$defs/nullableDigest"
+    },
+    "environment": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "ephemeral-nonprod",
+            "instance-local-integration"
+          ],
+          "type": "string"
+        },
+        "data_class": {
+          "$ref": "common.json#/$defs/DataClassification"
+        },
+        "dependencies": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "image": {
+                "$ref": "common.json#/$defs/pinnedImage"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "image"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "egress_policy_ref": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "data_class",
+        "dependencies",
+        "egress_policy_ref"
+      ],
+      "type": "object"
+    },
+    "event_id": {
+      "anyOf": [
+        {
+          "$ref": "common.json#/$defs/identifier"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "execution_profile": {
+      "$ref": "common.json#/$defs/ProfileRef"
+    },
+    "idempotency_key": {
+      "maxLength": 256,
+      "minLength": 8,
+      "type": "string"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "intent_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "playbook": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "resources": {
+      "additionalProperties": false,
+      "properties": {
+        "deadline_seconds": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_concurrent_shards": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_repair_iterations": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_budget_usd": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "deadline_seconds",
+        "max_repair_iterations",
+        "model_budget_usd",
+        "max_concurrent_shards"
+      ],
+      "type": "object"
+    },
+    "run_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "runner_image_digest": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "source": {
+      "additionalProperties": false,
+      "properties": {
+        "instance_id": {
+          "$ref": "common.json#/$defs/identifier"
+        },
+        "project": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repository": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "write_scope": {
+      "$ref": "common.json#/$defs/WriteScope"
+    }
+  },
+  "required": [
+    "schema_version",
+    "instance_id",
+    "event_id",
+    "intent_id",
+    "run_id",
+    "idempotency_key",
+    "playbook",
+    "source",
+    "context_manifest",
+    "authoring_profile",
+    "execution_profile",
+    "acceptance_profile",
+    "environment",
+    "resources",
+    "write_scope",
+    "runner_image_digest"
+  ],
+  "title": "RunSpec",
+  "type": "object"
+}

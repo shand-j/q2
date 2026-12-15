@@ -1,0 +1,1 @@
+../valid-minimal/factory.yaml

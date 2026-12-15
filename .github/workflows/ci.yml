@@ -1,0 +1,110 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python 3.11 contracts, OFS, and quality gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Sync locked dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Setup Node.js 22 for cross-language contract tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: MyPy strict type check
+        run: uv run mypy
+
+      - name: Pytest with branch coverage and AT report
+        run: |
+          uv run pytest \
+            --cov=qaas \
+            --cov-fail-under=80 \
+            --cov-report=xml:.artifacts/coverage.xml \
+            --at-report=.artifacts/at-report.json
+
+      - name: Upload AT and coverage reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: prd-001-at-and-coverage
+          path: |
+            .artifacts/at-report.json
+            .artifacts/coverage.xml
+          if-no-files-found: warn
+
+      - name: Validate PRD bundle schema and YAML/JSON parity
+        run: uv run python -m qaas.contracts.bundle
+
+      - name: Verify deterministic contract type generation
+        run: uv run python scripts/contracts/generate_contract_types.py --check
+
+      - name: Verify backward compatibility against previous bundle
+        run: uv run python scripts/contracts/check_contract_compat.py
+
+      - name: Verify shared RunSpec canonicalization and HMAC vector
+        run: uv run python scripts/contracts/generate_runspec_vector.py --check
+
+      - name: Validate golden fixtures, schema/Pydantic parity, and governance
+        run: uv run python scripts/contracts/validate_fixtures.py
+
+      - name: Validate OFS v0.2.0 provenance, templates, and x-qaas bindings
+        run: uv run python scripts/ofs/validate_ofs.py
+
+      - name: Verify clean working tree after generated checks
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  node:
+    name: Node 22 contract types and RunSpec vector
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install locked npm dependencies
+        run: npm ci
+
+      - name: Type-check generated contracts and verify RunSpec vector
+        run: npm test

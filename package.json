@@ -1,0 +1,23 @@
+{
+  "name": "qaas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Railway-first deterministic Agentic QE platform workspaces",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "services/*"
+  ],
+  "scripts": {
+    "typecheck:contracts": "tsc --noEmit --strict --skipLibCheck contracts/v1/generated/types.ts",
+    "validate:contracts": "node scripts/contracts/verify_runspec_vector.mjs",
+    "test": "npm run typecheck:contracts && npm run validate:contracts"
+  },
+  "devDependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "typescript": "~5.9"
+  }
+}

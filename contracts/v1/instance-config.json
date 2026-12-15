@@ -1,0 +1,791 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/v1/instance-config.json",
+  "title": "InstanceConfig",
+  "description": "Versioned deployment values and policy for one independent Railway-first engagement instance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "instance_id",
+    "profile_version",
+    "hosting",
+    "sources",
+    "connectors",
+    "runner_profiles",
+    "network_policy",
+    "data_policy",
+    "inference_profile",
+    "execution_policy",
+    "reviewers",
+    "retention",
+    "resource_inventory",
+    "feature_flags"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "profile_version": {
+      "$ref": "common.json#/$defs/semver"
+    },
+    "hosting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "region"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": [
+            "railway",
+            "kubernetes",
+            "aws",
+            "gcp",
+            "azure",
+            "on_prem"
+          ]
+        },
+        "workspace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "validation",
+            "development",
+            "staging",
+            "production"
+          ]
+        },
+        "workspace_owner": {
+          "type": "string",
+          "enum": [
+            "consultancy",
+            "client"
+          ]
+        },
+        "cluster_or_namespace": {
+          "type": "string",
+          "minLength": 1,
+          "deprecated": true
+        },
+        "node_pools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "deprecated": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "railway"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "workspace",
+              "project",
+              "environment",
+              "stage"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "kubernetes"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "cluster_or_namespace"
+            ]
+          }
+        }
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "kind",
+          "instance_id",
+          "repository_or_project"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "source_control",
+              "ci",
+              "issue",
+              "deployment",
+              "incident",
+              "schedule"
+            ]
+          },
+          "instance_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1
+          },
+          "repository_or_project": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endpoint": {
+            "type": "string",
+            "minLength": 1
+          },
+          "secret_ref": {
+            "$ref": "common.json#/$defs/SecretRef"
+          },
+          "allowed_events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "allowed_actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "connectors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "connector_id",
+          "type",
+          "source_id",
+          "scope",
+          "checkpoint_policy",
+          "secret_ref"
+        ],
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "instance_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "checkpoint_policy": {
+            "type": "string",
+            "minLength": 1
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "array",
+                "null"
+              ]
+            }
+          },
+          "secret_ref": {
+            "$ref": "common.json#/$defs/SecretRef"
+          }
+        }
+      }
+    },
+    "runner_profiles": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "profile_id",
+          "version",
+          "workload",
+          "image",
+          "image_digest",
+          "signature_ref",
+          "command_template",
+          "resource_size",
+          "timeout_seconds",
+          "egress_policy_ref",
+          "evidence_requirements"
+        ],
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "$ref": "common.json#/$defs/semver"
+          },
+          "workload": {
+            "type": "string",
+            "enum": [
+              "unit",
+              "integration",
+              "api_contract",
+              "browser_e2e",
+              "performance",
+              "security",
+              "exploratory"
+            ]
+          },
+          "image": {
+            "$ref": "common.json#/$defs/pinnedImage"
+          },
+          "image_digest": {
+            "$ref": "common.json#/$defs/digest"
+          },
+          "signature_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command_template": {
+            "type": "string",
+            "minLength": 1
+          },
+          "resource_size": {
+            "$ref": "common.json#/$defs/ResourceSize"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "egress_policy_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "network_isolation": {
+            "$ref": "common.json#/$defs/NetworkIsolation"
+          },
+          "evidence_requirements": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "network_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_deny",
+        "sandbox_profile",
+        "deny_metadata",
+        "deny_provider_control_apis",
+        "egress_policies"
+      ],
+      "properties": {
+        "default_deny": {
+          "type": "boolean",
+          "const": true
+        },
+        "sandbox_profile": {
+          "$ref": "common.json#/$defs/NetworkIsolation"
+        },
+        "deny_metadata": {
+          "type": "boolean",
+          "const": true
+        },
+        "deny_provider_control_apis": {
+          "type": "boolean",
+          "const": true
+        },
+        "egress_policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "policy_id",
+              "destinations"
+            ],
+            "properties": {
+              "policy_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "destinations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "host",
+                    "ports",
+                    "purpose"
+                  ],
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "not": {
+                        "enum": [
+                          "169.254.169.254",
+                          "169.254.170.2",
+                          "100.100.100.200",
+                          "168.63.129.16",
+                          "fd00:ec2::254",
+                          "metadata.google.internal",
+                          "metadata.google",
+                          "instance-data",
+                          "instance-data.ec2.internal",
+                          "metadata",
+                          "api.railway.app",
+                          "backboard.railway.app",
+                          "kubernetes.default",
+                          "kubernetes.default.svc",
+                          "kubernetes.default.svc.cluster.local"
+                        ]
+                      }
+                    },
+                    "ports": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      }
+                    },
+                    "purpose": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "instance_id": {
+                      "$ref": "common.json#/$defs/identifier"
+                    },
+                    "project": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "data_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed_classifications",
+        "minimization",
+        "forbidden_payload_classes"
+      ],
+      "properties": {
+        "allowed_classifications": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "common.json#/$defs/DataClassification"
+          }
+        },
+        "minimization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "redact_credentials",
+            "retain_raw_payloads"
+          ],
+          "properties": {
+            "redact_credentials": {
+              "type": "boolean",
+              "const": true
+            },
+            "retain_raw_payloads": {
+              "type": "boolean"
+            }
+          }
+        },
+        "forbidden_payload_classes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "inference_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "chat_route",
+        "embedding_route",
+        "fallback_policy",
+        "allowed_data_classes",
+        "budgets"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "chat_route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/inferenceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "embedding_route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/inferenceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback_policy": {
+          "type": "string",
+          "const": "fail_closed"
+        },
+        "allowed_data_classes": {
+          "type": "array",
+          "items": {
+            "$ref": "common.json#/$defs/DataClassification"
+          }
+        },
+        "budgets": {
+          "$ref": "#/$defs/budgets"
+        }
+      }
+    },
+    "execution_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "quotas",
+        "isolation_tier",
+        "sandbox_profile",
+        "timeout_seconds",
+        "cancellation",
+        "retry_owner"
+      ],
+      "properties": {
+        "quotas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_concurrent_sandboxes",
+            "max_concurrent_browsers",
+            "max_concurrent_load_generators"
+          ],
+          "properties": {
+            "max_concurrent_sandboxes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_concurrent_browsers": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_concurrent_load_generators": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "isolation_tier": {
+          "type": "string",
+          "enum": [
+            "railway_vm",
+            "gvisor",
+            "kata"
+          ]
+        },
+        "sandbox_profile": {
+          "$ref": "common.json#/$defs/NetworkIsolation"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cancellation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "term_grace_seconds",
+            "destroy_vm_on_cancel"
+          ],
+          "properties": {
+            "term_grace_seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "destroy_vm_on_cancel": {
+              "type": "boolean",
+              "const": true
+            }
+          }
+        },
+        "retry_owner": {
+          "type": "string",
+          "const": "temporal"
+        }
+      }
+    },
+    "reviewers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reviewer_id",
+          "identity",
+          "scopes"
+        ],
+        "properties": {
+          "reviewer_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "identity": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scopes": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metadata_days",
+        "artifact_days",
+        "knowledge_days",
+        "quarantine_days",
+        "audit_days"
+      ],
+      "properties": {
+        "metadata_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "artifact_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "knowledge_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quarantine_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "audit_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "resource_inventory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource_id",
+          "kind",
+          "instance_id",
+          "name"
+        ],
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "service",
+              "database",
+              "bucket",
+              "volume",
+              "variable",
+              "domain",
+              "token",
+              "schedule",
+              "sandbox",
+              "checkpoint",
+              "deployment",
+              "identity",
+              "queue",
+              "cache",
+              "kubernetes"
+            ]
+          },
+          "instance_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "digest": {
+            "$ref": "common.json#/$defs/digest"
+          }
+        }
+      }
+    },
+    "feature_flags": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deterministic_execution",
+        "event_activation",
+        "ingestion",
+        "agent_authoring"
+      ],
+      "properties": {
+        "deterministic_execution": {
+          "type": "boolean"
+        },
+        "event_activation": {
+          "type": "boolean"
+        },
+        "ingestion": {
+          "type": "boolean"
+        },
+        "agent_authoring": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  },
+  "$defs": {
+    "inferenceRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "endpoint",
+        "model",
+        "secret_ref",
+        "residency"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secret_ref": {
+          "$ref": "common.json#/$defs/SecretRef"
+        },
+        "residency": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_tokens_per_run",
+        "max_spend_usd_per_day"
+      ],
+      "properties": {
+        "max_tokens_per_run": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_spend_usd_per_day": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

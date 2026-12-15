@@ -1,0 +1,7 @@
+name: qe-smoke
+worker: qe-runner
+tasks:
+- declared-only
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

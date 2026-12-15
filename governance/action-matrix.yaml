@@ -1,0 +1,144 @@
+schema_version: "1.1.0"
+architecture_revision: "2026-12-14"
+default_posture:
+  hosting_profile: "railway"
+  agent_authoring: false
+  inference_enabled: false
+  inference_fallback_policy: "fail_closed"
+  sandbox_profile: "ISOLATED"
+  outer_retry_owner: "temporal"
+  forbid_provider_control_access: true
+
+roles:
+  - role_id: "consultant_launcher"
+    description: "Authenticated QE consultant scoped to one engagement instance"
+  - role_id: "policy_service"
+    description: "Deterministic policy decision point outside prompts"
+  - role_id: "temporal_worker"
+    description: "Durable workflow and activity executor; sole outer retry owner"
+  - role_id: "sandbox_broker"
+    description: "Only component holding a project/environment-scoped Railway API token"
+  - role_id: "sandbox_runner"
+    description: "Unprivileged non-root process inside a fresh Railway Sandbox VM"
+  - role_id: "acceptance_service"
+    description: "Independent quality gate evaluator (M3+)"
+  - role_id: "human_reviewer"
+    description: "Authorized consultant or client owner"
+  - role_id: "knowledge_steward"
+    description: "Authorized consultant or client owner for knowledge promotion"
+  - role_id: "proposal_agent"
+    description: "Disabled in M0/M1; M3+ bounded proposal-only worker"
+
+actions:
+  - action_id: "instance.render"
+    autonomy_level: "A1"
+    allowed_roles: ["consultant_launcher"]
+    default_decision: "allow_with_validation"
+    conditions: ["validate_contract(InstanceConfig) passes", "no cross-engagement destinations"]
+    invariants: ["INV-001", "INV-002", "INV-008"]
+    required_evidence: ["rendered configuration digest", "resource inventory draft"]
+  - action_id: "instance.plan"
+    autonomy_level: "A1"
+    allowed_roles: ["consultant_launcher"]
+    default_decision: "allow_read_only"
+    conditions: ["railway config plan produces redacted saved plan"]
+    invariants: ["INV-001", "INV-009"]
+    required_evidence: ["saved plan identity", "redacted diff digest"]
+  - action_id: "instance.apply"
+    autonomy_level: "approval_gated"
+    allowed_roles: ["consultant_launcher", "human_reviewer"]
+    default_decision: "require_explicit_approval"
+    conditions: ["exact reviewed saved plan", "separate approval for destructive impact or paid services"]
+    invariants: ["INV-001", "INV-002", "INV-015"]
+    required_evidence: ["approved plan digest", "deployment IDs reaching SUCCESS"]
+  - action_id: "instance.teardown"
+    autonomy_level: "approval_gated"
+    allowed_roles: ["consultant_launcher", "human_reviewer"]
+    default_decision: "require_explicit_approval"
+    conditions: ["export completed", "retention and legal holds evaluated", "blueprint-owned resources only"]
+    invariants: ["INV-001", "INV-015"]
+    required_evidence: ["final signed inventory", "zero unexplained orphans"]
+  - action_id: "run.start_deterministic"
+    autonomy_level: "A1"
+    allowed_roles: ["consultant_launcher", "temporal_worker"]
+    default_decision: "allow"
+    conditions: ["RunSpec validates", "runner image digest-pinned", "agent_authoring is false"]
+    invariants: ["INV-003", "INV-004", "INV-005", "INV-013"]
+    required_evidence: ["run_id", "idempotency_key", "signed RunSpec digest"]
+  - action_id: "sandbox.create"
+    autonomy_level: "A1"
+    allowed_roles: ["sandbox_broker"]
+    default_decision: "allow_via_temporal_activity"
+    conditions: ["one fresh pinned VM per attempt/shard", "ISOLATED default", "concurrency below Railway workspace cap"]
+    invariants: ["INV-001", "INV-004", "INV-007", "INV-009", "INV-010"]
+    required_evidence: ["sandbox_vm_id", "image_digest", "region", "resource_size", "network_mode"]
+  - action_id: "sandbox.exec_unreviewed"
+    autonomy_level: "A1"
+    allowed_roles: ["sandbox_runner"]
+    default_decision: "allow_within_vm_policy"
+    conditions: ["non-root runner", "default-deny egress firewall active", "no Railway/control credentials", "deadline set"]
+    invariants: ["INV-007", "INV-008", "INV-009", "INV-010"]
+    required_evidence: ["command exit classification", "bounded logs", "egress denial telemetry"]
+  - action_id: "artifact.upload"
+    autonomy_level: "A1"
+    allowed_roles: ["sandbox_runner", "temporal_worker"]
+    default_decision: "allow_destination_scoped"
+    conditions: ["short-lived upload URL", "size/media/archive limits", "SHA-256 verification", "secret scan"]
+    invariants: ["INV-007", "INV-009", "INV-013"]
+    required_evidence: ["artifact manifest", "digest verification", "completeness decision"]
+  - action_id: "egress.approve_destination"
+    autonomy_level: "approval_gated"
+    allowed_roles: ["human_reviewer", "policy_service"]
+    default_decision: "deny_by_default"
+    conditions: ["named destination and ports", "instance-owned", "never cloud metadata or provider control APIs without separate approval"]
+    invariants: ["INV-008", "INV-010"]
+    required_evidence: ["signed policy version", "approver identity", "expiry"]
+  - action_id: "inference.chat_or_embed"
+    autonomy_level: "A2"
+    allowed_roles: ["proposal_agent"]
+    default_decision: "disabled_in_m0_m1_fail_closed"
+    conditions: ["agent_authoring explicitly qualified", "approved route", "data class allowed", "budget available", "fallback_policy fail_closed"]
+    invariants: ["INV-008", "INV-011"]
+    required_evidence: ["resolved route lineage", "usage record", "ContextBundle digest"]
+  - action_id: "knowledge.promote"
+    autonomy_level: "approval_gated"
+    allowed_roles: ["knowledge_steward"]
+    default_decision: "deny_agents"
+    conditions: ["candidate or episodic record reviewed", "contradictions resolved"]
+    invariants: ["INV-006", "INV-012"]
+    required_evidence: ["steward identity", "new KnowledgeRecord version"]
+  - action_id: "proposal.author"
+    autonomy_level: "A2"
+    allowed_roles: ["proposal_agent"]
+    default_decision: "disabled_in_m0_m1"
+    conditions: ["PRD-008/009/010 qualified", "fresh sandbox", "no direct provider/Railway API access", "bounded repair budget"]
+    invariants: ["INV-003", "INV-006", "INV-009", "INV-010", "INV-014"]
+    required_evidence: ["Proposal draft", "ContextBundle digest", "linked EvidenceBundles"]
+  - action_id: "proposal.accept_or_promote"
+    autonomy_level: "approval_gated"
+    allowed_roles: ["human_reviewer", "acceptance_service"]
+    default_decision: "deny_author_self_acceptance"
+    conditions: ["all mandatory independent gates pass", "complete evidence", "authenticated reviewer"]
+    invariants: ["INV-006", "INV-013", "INV-014"]
+    required_evidence: ["gate results", "reviewer decision", "rejection/acceptance reason"]
+  - action_id: "source_control.publish"
+    autonomy_level: "A2"
+    allowed_roles: ["temporal_worker"]
+    default_decision: "disabled_until_qualified_and_approved"
+    conditions: ["qualified proposal", "write_scope pull_request_only", "idempotent publication", "never merge or deploy"]
+    invariants: ["INV-004", "INV-006", "INV-014"]
+    required_evidence: ["PR/issue URL", "publication idempotency key"]
+  - action_id: "production.deploy_or_access"
+    autonomy_level: "forbidden"
+    allowed_roles: []
+    default_decision: "deny"
+    conditions: ["never permitted in M0/M1 or default profiles"]
+    invariants: ["INV-009", "INV-010", "INV-014"]
+    required_evidence: ["security_signal audit event"]
+  - action_id: "provider.control_api_from_sandbox"
+    autonomy_level: "forbidden"
+    allowed_roles: []
+    default_decision: "deny"
+    conditions: ["no Railway/cloud/Kubernetes control API access from sandboxes or agents unless separately approved"]
+    invariants: ["INV-009", "INV-010"]
+    required_evidence: ["firewall denial telemetry", "quarantine record"]

@@ -1,0 +1,8 @@
+title: Unit Smoke
+prompt: Run unit smoke.
+successCriteria: All tests pass.
+startingRepoRefs:
+- github.com:syn-org/syn-repo@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+x-qaas:
+  enabledInM0M1: false
+  requiresPinnedShas: true

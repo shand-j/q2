@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/sandbox-adapter.json",
+  "title": "SandboxAdapter SPI v1",
+  "description": "Lifecycle of one fresh pinned VM per attempt/shard with non-root runner and default-deny egress.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "start",
+    "status",
+    "cancel",
+    "reconcile",
+    "health"
+  ],
+  "properties": {
+    "start": {
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/startRequest"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "runner_profile_ref",
+                "runner_image_digest",
+                "region",
+                "resource_size",
+                "network_isolation",
+                "egress_policy_ref"
+              ],
+              "properties": {
+                "runner_profile_ref": {
+                  "$ref": "../../v1/common.json#/$defs/ProfileRef"
+                },
+                "runner_image_digest": {
+                  "$ref": "../../v1/common.json#/$defs/pinnedImage"
+                },
+                "region": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "resource_size": {
+                  "$ref": "../../v1/common.json#/$defs/ResourceSize"
+                },
+                "network_isolation": {
+                  "$ref": "../../v1/common.json#/$defs/NetworkIsolation"
+                },
+                "egress_policy_ref": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "$ref": "common.json#/$defs/statusRequest"
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/cancelRequest"
+    },
+    "reconcile": {
+      "$ref": "common.json#/$defs/reconcileRequest"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "common.json#/$defs/contractVersion"
+        }
+      }
+    }
+  }
+}
