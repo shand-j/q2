@@ -1,5 +1,5 @@
 {
-  "validated_at": "2026-12-15T21:26:25+00:00",
+  "validated_at": "2026-12-15T22:08:10+00:00",
   "validator": "scripts/delivery/validate_backlog.py",
   "python_version": "3.14.11",
   "repository": "shand-j/q2",
@@ -171,10 +171,10 @@
       "errors": [],
       "details": {
         "Status": [
-          "Todo",
-          "In progress",
           "Done",
-          "Ready"
+          "In progress",
+          "Ready",
+          "Todo"
         ],
         "Priority": [
           "P0",
@@ -182,11 +182,11 @@
           "P2"
         ],
         "Size": [
-          "XS",
-          "S",
-          "M",
           "L",
-          "XL"
+          "M",
+          "S",
+          "XL",
+          "XS"
         ]
       }
     },
@@ -196,7 +196,12 @@
       "errors": [],
       "details": {
         "project_items_total": 15,
-        "expected_items": 15
+        "expected_items": 15,
+        "status_counts": {
+          "In progress": 1,
+          "Todo": 13,
+          "Ready": 1
+        }
       }
     }
   ]

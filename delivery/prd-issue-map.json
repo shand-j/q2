@@ -37,7 +37,8 @@
           "Done",
           "Ready"
         ],
-        "assignment_rule": "Ready = PRD-001 and RAILWAY-SPIKE (Wave 1, unblocked); Todo = PRD-002..PRD-014 (gated on depends_on)."
+        "assignment_rule": "Lifecycle: Todo -> Ready -> In progress -> Done. Ready = unblocked and authorized for assignment; In progress = actively implemented (Wave 1 authorized by Technical Lead: PRD-001 #2 In progress under PR #20; RAILWAY-SPIKE #16 Ready under PR #19); Todo = gated on depends_on.",
+        "sync_rule": "project_status mirrors the live Project 5 Status at validation time. validate_backlog.py verifies map == live and that live Status, Priority, and Size are valid Project 5 field options (never hardcoded to Ready)."
       },
       "Priority": {
         "field_id": "PVTSSF_lAHOAecCm84Bv_UPzht9ZrM",
@@ -64,7 +65,7 @@
     {
       "id": "M0",
       "number": 1,
-      "title": "M0 \u2014 Blueprint and contracts",
+      "title": "M0 — Blueprint and contracts",
       "prds": [
         "PRD-001"
       ],
@@ -73,7 +74,7 @@
     {
       "id": "M1",
       "number": 2,
-      "title": "M1 \u2014 Deterministic instance MVP",
+      "title": "M1 — Deterministic instance MVP",
       "prds": [
         "PRD-002",
         "PRD-003",
@@ -85,7 +86,7 @@
     {
       "id": "M2",
       "number": 3,
-      "title": "M2 \u2014 Event activation and knowledge",
+      "title": "M2 — Event activation and knowledge",
       "prds": [
         "PRD-006",
         "PRD-007",
@@ -97,7 +98,7 @@
     {
       "id": "M3",
       "number": 4,
-      "title": "M3 \u2014 Proposal-only agent factories",
+      "title": "M3 — Proposal-only agent factories",
       "prds": [
         "PRD-008",
         "PRD-009",
@@ -108,7 +109,7 @@
     {
       "id": "M4",
       "number": 5,
-      "title": "M4 \u2014 Engagement qualification and lifecycle",
+      "title": "M4 — Engagement qualification and lifecycle",
       "prds": [
         "PRD-013",
         "PRD-014"
@@ -236,7 +237,7 @@
       "issue_number": 2,
       "issue_url": "https://github.com/shand-j/q2/issues/2",
       "milestone": "M0",
-      "milestone_title": "M0 \u2014 Blueprint and contracts",
+      "milestone_title": "M0 — Blueprint and contracts",
       "delivery_wave": 1,
       "sequence": 1,
       "dependency_depth": 0,
@@ -250,7 +251,7 @@
         "needs-independent-qa",
         "railway"
       ],
-      "project_status": "Ready",
+      "project_status": "In progress",
       "project_priority": "P0",
       "project_size": "L",
       "depends_on": [],
@@ -300,7 +301,24 @@
       "independent_qa_required": true,
       "done_when": [
         "All contract, adapter, fixture, compatibility, license, and invariant-traceability checks pass in a clean build."
-      ]
+      ],
+      "assigned_role": "platform architect",
+      "github_assignees": [],
+      "development": {
+        "branch": "feat/prd-001-foundation",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [
+          {
+            "number": 20,
+            "url": "https://github.com/shand-j/q2/pull/20",
+            "state": "OPEN",
+            "head_ref": "feat/prd-001-foundation",
+            "relationship": "Closes #2",
+            "title": "feat(prd-001): Foundation, Contracts, Adapter Boundaries, and Wave 0 Guardrails"
+          }
+        ],
+        "note": "Wave 1 start authorized in parallel with backlog PR #17; assigned to Platform Architect role (owner_role). Candidate v1.1.0 remains proposed until PR #20 merges."
+      }
     },
     {
       "prd_id": "PRD-002",
@@ -308,7 +326,7 @@
       "issue_number": 3,
       "issue_url": "https://github.com/shand-j/q2/issues/3",
       "milestone": "M1",
-      "milestone_title": "M1 \u2014 Deterministic instance MVP",
+      "milestone_title": "M1 — Deterministic instance MVP",
       "delivery_wave": 2,
       "sequence": 2,
       "dependency_depth": 1,
@@ -385,7 +403,7 @@
       "issue_number": 4,
       "issue_url": "https://github.com/shand-j/q2/issues/4",
       "milestone": "M1",
-      "milestone_title": "M1 \u2014 Deterministic instance MVP",
+      "milestone_title": "M1 — Deterministic instance MVP",
       "delivery_wave": 3,
       "sequence": 3,
       "dependency_depth": 2,
@@ -461,7 +479,7 @@
       "issue_number": 5,
       "issue_url": "https://github.com/shand-j/q2/issues/5",
       "milestone": "M1",
-      "milestone_title": "M1 \u2014 Deterministic instance MVP",
+      "milestone_title": "M1 — Deterministic instance MVP",
       "delivery_wave": 3,
       "sequence": 4,
       "dependency_depth": 3,
@@ -541,7 +559,7 @@
       "issue_number": 6,
       "issue_url": "https://github.com/shand-j/q2/issues/6",
       "milestone": "M1",
-      "milestone_title": "M1 \u2014 Deterministic instance MVP",
+      "milestone_title": "M1 — Deterministic instance MVP",
       "delivery_wave": 4,
       "sequence": 5,
       "dependency_depth": 4,
@@ -617,7 +635,7 @@
       "issue_number": 7,
       "issue_url": "https://github.com/shand-j/q2/issues/7",
       "milestone": "M2",
-      "milestone_title": "M2 \u2014 Event activation and knowledge",
+      "milestone_title": "M2 — Event activation and knowledge",
       "delivery_wave": 6,
       "sequence": 6,
       "dependency_depth": 5,
@@ -691,7 +709,7 @@
       "issue_number": 8,
       "issue_url": "https://github.com/shand-j/q2/issues/8",
       "milestone": "M2",
-      "milestone_title": "M2 \u2014 Event activation and knowledge",
+      "milestone_title": "M2 — Event activation and knowledge",
       "delivery_wave": 6,
       "sequence": 7,
       "dependency_depth": 6,
@@ -767,7 +785,7 @@
       "issue_number": 13,
       "issue_url": "https://github.com/shand-j/q2/issues/13",
       "milestone": "M2",
-      "milestone_title": "M2 \u2014 Event activation and knowledge",
+      "milestone_title": "M2 — Event activation and knowledge",
       "delivery_wave": 6,
       "sequence": 8,
       "dependency_depth": 6,
@@ -838,7 +856,7 @@
       "issue_number": 12,
       "issue_url": "https://github.com/shand-j/q2/issues/12",
       "milestone": "M2",
-      "milestone_title": "M2 \u2014 Event activation and knowledge",
+      "milestone_title": "M2 — Event activation and knowledge",
       "delivery_wave": 6,
       "sequence": 9,
       "dependency_depth": 7,
@@ -905,7 +923,7 @@
       "issue_number": 9,
       "issue_url": "https://github.com/shand-j/q2/issues/9",
       "milestone": "M3",
-      "milestone_title": "M3 \u2014 Proposal-only agent factories",
+      "milestone_title": "M3 — Proposal-only agent factories",
       "delivery_wave": 7,
       "sequence": 10,
       "dependency_depth": 7,
@@ -973,7 +991,7 @@
       "issue_number": 10,
       "issue_url": "https://github.com/shand-j/q2/issues/10",
       "milestone": "M3",
-      "milestone_title": "M3 \u2014 Proposal-only agent factories",
+      "milestone_title": "M3 — Proposal-only agent factories",
       "delivery_wave": 7,
       "sequence": 11,
       "dependency_depth": 8,
@@ -1048,7 +1066,7 @@
       "issue_number": 11,
       "issue_url": "https://github.com/shand-j/q2/issues/11",
       "milestone": "M3",
-      "milestone_title": "M3 \u2014 Proposal-only agent factories",
+      "milestone_title": "M3 — Proposal-only agent factories",
       "delivery_wave": 7,
       "sequence": 12,
       "dependency_depth": 9,
@@ -1122,7 +1140,7 @@
       "issue_number": 15,
       "issue_url": "https://github.com/shand-j/q2/issues/15",
       "milestone": "M4",
-      "milestone_title": "M4 \u2014 Engagement qualification and lifecycle",
+      "milestone_title": "M4 — Engagement qualification and lifecycle",
       "delivery_wave": 8,
       "sequence": 13,
       "dependency_depth": 8,
@@ -1189,7 +1207,7 @@
       "issue_number": 14,
       "issue_url": "https://github.com/shand-j/q2/issues/14",
       "milestone": "M4",
-      "milestone_title": "M4 \u2014 Engagement qualification and lifecycle",
+      "milestone_title": "M4 — Engagement qualification and lifecycle",
       "delivery_wave": 8,
       "sequence": 14,
       "dependency_depth": 10,
@@ -1272,7 +1290,7 @@
       "issue_number": 16,
       "issue_url": "https://github.com/shand-j/q2/issues/16",
       "milestone": "M0",
-      "milestone_title": "M0 \u2014 Blueprint and contracts",
+      "milestone_title": "M0 — Blueprint and contracts",
       "delivery_wave": 1,
       "owner_role": "platform infrastructure engineer",
       "labels": [
@@ -1293,7 +1311,24 @@
         "PRD-004"
       ],
       "environment_boundary": "Synthetic validation resources only in authorized coglabs project; never touch or read the coglabs website.",
-      "blocking_rule": "If fresh-VM non-root isolation, VM-level default-deny destination egress (metadata, Railway control APIs, private services, arbitrary internet), task-scoped credential absence, or lifecycle cleanup cannot be independently demonstrated, block Railway unreviewed execution; do not weaken INV-007/009/010 or claim M1 compliance."
+      "blocking_rule": "If fresh-VM non-root isolation, VM-level default-deny destination egress (metadata, Railway control APIs, private services, arbitrary internet), task-scoped credential absence, or lifecycle cleanup cannot be independently demonstrated, block Railway unreviewed execution; do not weaken INV-007/009/010 or claim M1 compliance.",
+      "assigned_role": "platform infrastructure engineer",
+      "github_assignees": [],
+      "development": {
+        "branch": "spike/railway-feasibility",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [
+          {
+            "number": 19,
+            "url": "https://github.com/shand-j/q2/pull/19",
+            "state": "OPEN",
+            "head_ref": "spike/railway-feasibility",
+            "relationship": "Refs #16",
+            "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
+          }
+        ],
+        "note": "PR #19 passed local Docker default-deny egress proofs (LOCAL-01..07); live Railway SPIKE-01..12 exited 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS pending a scoped RAILWAY_TOKEN in a synthetic coglabs validation environment. PRD-004 unreviewed execution remains blocked."
+      }
     }
   ],
   "invariants": [

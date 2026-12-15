@@ -42,6 +42,8 @@ EXPECTED_MILESTONE_TITLES = {
     "M4": "M4 — Engagement qualification and lifecycle",
 }
 ISSUE_URL_RE = re.compile(r"^https://github\.com/shand-j/q2/issues/([1-9][0-9]*)$")
+PR_URL_RE = re.compile(r"^https://github\.com/shand-j/q2/pull/([1-9][0-9]*)$")
+PROJECT_FIELD_MAP = {"status": "Status", "priority": "Priority", "size": "Size"}
 
 
 def run_gh(args: list[str]) -> Any:
@@ -181,6 +183,21 @@ def check_map_against_bundle(v: Validator, mapping: dict[str, Any], bundle: dict
             errors.append(f"{pid}: depends_on {entry.get('depends_on')} != {spec['depends_on']}")
         if not isinstance(entry.get("delivery_wave"), int) or entry["delivery_wave"] < 1:
             errors.append(f"{pid}: invalid delivery_wave {entry.get('delivery_wave')!r}")
+
+    declared_fields = mapping.get("project", {}).get("fields", {})
+    for _, field_name in PROJECT_FIELD_MAP.items():
+        options = declared_fields.get(field_name, {}).get("options")
+        if not isinstance(options, list) or not options:
+            errors.append(f"project.fields.{field_name}.options missing or empty")
+    for entry in [*entries, *mapping.get("tracking_items", [])]:
+        label = entry.get("prd_id") or entry.get("id")
+        for field_key, field_name in PROJECT_FIELD_MAP.items():
+            value = entry.get(f"project_{field_key}")
+            options = declared_fields.get(field_name, {}).get("options", [])
+            if not isinstance(value, str) or not value:
+                errors.append(f"{label}: missing project_{field_key}")
+            elif options and value not in options:
+                errors.append(f"{label}: project_{field_key}={value!r} not in declared {field_name} options {options}")
 
     v.record("prd_and_issue_mapping_completeness", errors, {
         "expected_prds": len(expected_ids),
@@ -390,7 +407,7 @@ def check_live_github(
         try:
             issue = run_gh([
                 "issue", "view", str(num), "--repo", repo,
-                "--json", "number,title,state,url,milestone,labels,body",
+                "--json", "number,title,state,url,milestone,labels,body,assignees",
             ])
         except Exception as exc:
             issue_errors.append(f"{label} (#{num}): {exc}")
@@ -413,25 +430,56 @@ def check_live_github(
         missing_needles = [n for n in needles if n and n not in body]
         if missing_needles:
             issue_errors.append(f"{label} (#{num}): body missing references {missing_needles}")
+        if "github_assignees" in entry:
+            live_assignees = sorted(a["login"] for a in issue.get("assignees", []))
+            if live_assignees != sorted(entry["github_assignees"]):
+                issue_errors.append(f"{label} (#{num}): assignees {live_assignees} != mapped {entry['github_assignees']}")
+        for pr in (entry.get("development") or {}).get("pull_requests", []):
+            pr_num = pr.get("number")
+            match = PR_URL_RE.match(pr.get("url", ""))
+            if not isinstance(pr_num, int) or not match or int(match.group(1)) != pr_num:
+                issue_errors.append(f"{label} (#{num}): malformed pull request reference {pr!r}")
+                continue
+            try:
+                live_pr = run_gh([
+                    "pr", "view", str(pr_num), "--repo", repo,
+                    "--json", "number,state,url,headRefName",
+                ])
+                if live_pr.get("state") != pr.get("state"):
+                    issue_errors.append(f"{label}: PR #{pr_num} state {live_pr.get('state')} != mapped {pr.get('state')}")
+                if live_pr.get("headRefName") != pr.get("head_ref"):
+                    issue_errors.append(f"{label}: PR #{pr_num} head {live_pr.get('headRefName')} != mapped {pr.get('head_ref')}")
+                if live_pr.get("url") != pr.get("url"):
+                    issue_errors.append(f"{label}: PR #{pr_num} URL mismatch")
+            except Exception as exc:
+                issue_errors.append(f"{label}: PR #{pr_num}: {exc}")
         project_candidates[num] = entry
 
     v.record("github_issues_live", issue_errors, {"verified_issues": len(project_candidates)})
 
+    live_options: dict[str, set[str]] = {}
     try:
         fields = run_gh(["project", "field-list", str(project_number), "--owner", project_owner, "--format", "json"])["fields"]
         field_errors: list[str] = []
         by_name = {f["name"]: f for f in fields}
-        for required in ("Status", "Priority"):
+        for required in PROJECT_FIELD_MAP.values():
             if required not in by_name:
                 field_errors.append(f"Project {project_number} missing {required} field")
-        if "Status" in by_name and "Ready" not in {o["name"] for o in by_name["Status"].get("options", [])}:
-            field_errors.append("Status field missing 'Ready' option")
+            else:
+                opts = {o["name"] for o in by_name[required].get("options", [])}
+                if not opts:
+                    field_errors.append(f"Project {project_number} {required} field has no options")
+                live_options[required] = opts
+        if "Status" in by_name:
+            status_opts = {o["name"] for o in by_name["Status"].get("options", [])}
+            if not {"Todo", "Ready", "In progress", "Done"}.issubset(status_opts):
+                field_errors.append(f"Status options {sorted(status_opts)} missing Todo/Ready/In progress/Done")
         if "Priority" in by_name:
             prio_opts = {o["name"] for o in by_name["Priority"].get("options", [])}
             if not {"P0", "P1", "P2"}.issubset(prio_opts):
                 field_errors.append(f"Priority options {sorted(prio_opts)} missing P0/P1/P2")
         v.record("github_project_fields", field_errors, {
-            name: [o["name"] for o in f.get("options", [])]
+            name: sorted(o["name"] for o in f.get("options", []))
             for name, f in by_name.items()
             if "options" in f
         })
@@ -451,19 +499,31 @@ def check_live_github(
                     item_by_issue[content["number"]] = item
 
         item_errors: list[str] = []
+        status_counts: dict[str, int] = {}
         for label, entry, _ in targets:
             num = entry.get("issue_number")
             item = item_by_issue.get(num)
             if not item:
                 item_errors.append(f"{label} (#{num}): not present in Project {project_number}")
                 continue
-            for field in ("status", "priority", "size"):
-                expected = entry.get(f"project_{field}")
-                if item.get(field) != expected:
-                    item_errors.append(f"{label} (#{num}): Project {field}={item.get(field)!r} != {expected!r}")
+            live_status = item.get("status")
+            status_counts[str(live_status)] = status_counts.get(str(live_status), 0) + 1
+            for field_key, field_name in PROJECT_FIELD_MAP.items():
+                live_val = item.get(field_key)
+                expected = entry.get(f"project_{field_key}")
+                allowed = live_options.get(field_name)
+                if not live_val:
+                    item_errors.append(f"{label} (#{num}): missing live Project {field_name}")
+                elif allowed and live_val not in allowed:
+                    item_errors.append(f"{label} (#{num}): live {field_name}={live_val!r} not in {sorted(allowed)}")
+                if not expected:
+                    item_errors.append(f"{label} (#{num}): missing mapped project_{field_key}")
+                elif live_val != expected:
+                    item_errors.append(f"{label} (#{num}): Project {field_name}={live_val!r} != mapped {expected!r}")
         v.record("github_project_items", item_errors, {
             "project_items_total": len(items),
             "expected_items": len(targets),
+            "status_counts": status_counts,
         })
     except Exception as exc:
         v.record("github_project_items", [str(exc)])

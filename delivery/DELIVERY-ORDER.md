@@ -10,7 +10,7 @@
 | Wave | Milestone | Scope | Issues | Exit / promotion gate |
 |---|---|---|---|---|
 | **0** | Repo guardrails | Backlog bootstrap, Project 5 fields, repo guardrails | PR #17 | Milestones M0–M4, required labels, 14 PRD issues + spike, `prd-issue-map.json`, and stdlib validator merged via PR; PR + independent review required, self-merge blocked. |
-| **1** | M0 | **PRD-001** + **Railway feasibility spike** | #2, #16 (`Ready`) | PRD-001 lands v1.1.0 PRD revision, ADR, 7 schemas, fixtures, adapter SPIs, threat model, license register, invariant map (`AT-001-01..05`). Spike #16 proves non-root fresh-VM isolation, VM-level default-deny egress, credential scoping, cancel/reconnect, caps, and cost in synthetic `coglabs` resources only. |
+| **1** | M0 | **PRD-001** + **Railway feasibility spike** (authorized) | #2 (`In progress`, PR #20), #16 (`Ready`, PR #19) | PRD-001 lands v1.1.0 PRD revision, ADR, 7 schemas, fixtures, adapter SPIs, threat model, license register, invariant map (`AT-001-01..05`). Spike #16 proves non-root fresh-VM isolation, VM-level default-deny egress, credential scoping, cancel/reconnect, caps, and cost in synthetic `coglabs` resources only. |
 | **2** | M1 | **PRD-002** — Railway per-engagement deployment | #3 | `.railway/railway.ts` saved plans deploy independent consultancy/client Railway projects; cross-engagement refs fail preflight; agents disabled; upgrade/rollback/teardown reconcile (`AT-002-01..04`). |
 | **3** | M1 | **PRD-003** + **PRD-004 prep → completion** | #4, #5 | PRD-003 (self-hosted Temporal sole side-effect owner) lands first. PRD-004 (Node.js 22/TS Railway Sandbox broker) preps behind PRD-001..003 contracts; unreviewed execution completes only after PRD-003 **and** spike #16 pass (`AT-003-01..05`, `AT-004-01..05`). |
 | **4** | M1 | **PRD-005** — Evidence bundles & artifact storage | #6 | Railway PostgreSQL + bucket evidence lineage, hostile-artifact controls, completeness, retention/holds, and backend-independent export/restore pass (`AT-005-01..05`). |
@@ -25,7 +25,7 @@ All 14 PRDs in a valid topological order (contiguous by milestone and wave; ever
 
 | # | PRD | Issue | Milestone | Wave | Depends on | Owner role | FR / NFR / AT | Project 5 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | **PRD-001** Foundation, Contracts, and Adapter Boundaries | [#2](https://github.com/shand-j/q2/issues/2) | M0 | 1 | — | platform architect | 8 / 2 / 5 | `Ready` · `P0` |
+| 1 | **PRD-001** Foundation, Contracts, and Adapter Boundaries | [#2](https://github.com/shand-j/q2/issues/2) (PR [#20](https://github.com/shand-j/q2/pull/20)) | M0 | 1 | — | platform architect | 8 / 2 / 5 | `In progress` · `P0` |
 | 2 | **PRD-002** Independent Instance Deployment and Configuration | [#3](https://github.com/shand-j/q2/issues/3) | M1 | 2 | PRD-001 | platform infrastructure engineer | 9 / 2 / 4 | `Todo` · `P0` |
 | 3 | **PRD-003** Durable Orchestration and Side-Effect Ownership | [#4](https://github.com/shand-j/q2/issues/4) | M1 | 3 | PRD-001, PRD-002 | workflow engineer | 10 / 2 / 5 | `Todo` · `P0` |
 | 4 | **PRD-004** Sandboxed Deterministic Test-Execution Factory | [#5](https://github.com/shand-j/q2/issues/5) | M1 | 3 | PRD-001, PRD-002, PRD-003 | test platform engineer | 12 / 2 / 5 | `Todo` · `P0` |
@@ -42,16 +42,23 @@ All 14 PRDs in a valid topological order (contiguous by milestone and wave; ever
 
 Ranges above (`PRD-001..005`, `PRD-002..006`, `PRD-001..012`) are display abbreviations; `delivery/prd-issue-map.json` and each issue body list every `depends_on` ID explicitly.
 
+## Wave 1 Live Execution State
+
+Wave 1 was authorized by the Technical Lead to start in parallel with backlog PR #17:
+
+- **PRD-001 (#2):** Project 5 `In progress` / `P0`, assigned to the **Platform Architect** role (`owner_role: platform architect`). Implementation is on branch `feat/prd-001-foundation` in open PR [#20](https://github.com/shand-j/q2/pull/20) (`Closes #2`, linked on Project 5). Candidate v1.1.0 IDs/scope remain **proposed** until PR #20 passes independent QA and merges.
+- **RAILWAY-SPIKE (#16):** Project 5 `Ready` / `P0`, owned by the **platform infrastructure engineer** role. Probe suite and local Docker default-deny egress proof are on branch `spike/railway-feasibility` in open PR [#19](https://github.com/shand-j/q2/pull/19) (`Refs #16`). Local proofs (`LOCAL-01`–`LOCAL-07`) passed; live Railway probes (`SPIKE-01`–`SPIKE-12`) currently fail closed with `BLOCKED_MISSING_RAILWAY_CREDENTIALS` until a scoped validation token is supplied for a synthetic `coglabs` environment.
+
 ## Railway Feasibility Spike Mapping (#16)
 
-- **Wave 1 tracking item** (`railway-spike`, `security`, `priority:p0`, `m0`, `needs-independent-qa`; Project 5 `Ready` / `P0`).
+- **Wave 1 tracking item** (`railway-spike`, `security`, `priority:p0`, `m0`, `needs-independent-qa`; Project 5 `Ready` / `P0`; PR [#19](https://github.com/shand-j/q2/pull/19) open on `spike/railway-feasibility`).
 - **Feeds PRD-001 (#2):** ADR and v1.1.0 contract/provenance decisions (`INV-010` provider-control-API denial, sandbox network/resource provenance, license register).
 - **Hard gate for PRD-004 (#5):** Native Railway `ISOLATED` mode still allows outbound NAT. Unreviewed execution remains **blocked** until spike #16 independently demonstrates VM-level default-deny destination egress (arbitrary internet, cloud metadata, Railway control APIs, private services), non-root fresh-VM isolation, absence of Railway account/project tokens in sandboxes, task-scoped credentials, timeout/TERM/KILL/reconnect/unknown-outcome handling, concurrency below workspace caps, and prompt cleanup.
 - **Environment boundary:** Synthetic validation resources only in the authorized `coglabs` project; never read from or mutate the existing `coglabs` website. If any required control cannot be demonstrated, report blocked rather than weakening `INV-007`/`INV-009`/`INV-010` or claiming M1 compliance.
 
 ## Assignment & Completion Rules
 
-1. **Backlog control:** Technical Lead assigns only `Ready` items (initially #2 and #16) into `In progress`; gated `Todo` items move to `Ready` only when all `depends_on` issues meet their contract/completion gates.
+1. **Backlog control:** Technical Lead authorizes `Ready` items into `In progress` (Wave 1 #2 and #16 authorized; #2 is `In progress` under PR #20, #16 is `Ready` under PR #19); gated `Todo` items move to `Ready` only when all `depends_on` issues meet their contract/completion gates. `scripts/delivery/validate_backlog.py` validates each item's recorded `project_status` (`Todo`, `Ready`, `In progress`, or `Done`) against its live Project 5 status and valid field options rather than assuming a fixed status.
 2. **No later-milestone dependencies:** Every PRD depends only on the same or an earlier milestone; `scripts/delivery/validate_backlog.py` enforces this plus DAG acyclicity and wave monotonicity.
 3. **AT ID reconciliation:** PRD-001 lands the reconciled v1.1.0 bundle; dependent PRDs verify their stable `AT-xxx-yy` IDs against that merged revision before claiming completion.
 4. **Independent QA:** Issues labeled `needs-independent-qa` (PRD-001..005, PRD-010, PRD-013, PRD-014, and spike #16) require verification by a reviewer who did not author the change. Authors never approve their own findings or merge their own PRs.
