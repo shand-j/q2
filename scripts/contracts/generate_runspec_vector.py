@@ -16,6 +16,7 @@ from qaas.contracts.canonical import (  # noqa: E402
     canonical_json,
     compute_shard_idempotency_key,
     compute_shard_key,
+    format_ecmascript_number,
     hmac_sha256_hex,
     run_spec_sha256,
     sha256_hex,
@@ -25,6 +26,27 @@ DEFAULT_SPEC = REPO_ROOT / "contracts" / "v1" / "examples" / "run-spec.json"
 DEFAULT_VECTOR = (
     REPO_ROOT / "contracts" / "v1" / "test-vectors" / "runspec-v1-vector.json"
 )
+
+NUMBER_VECTOR_SAMPLES: tuple[float, ...] = (
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    1.5,
+    2.5,
+    0.1 + 0.2,
+    0.00001,
+    0.000001,
+    1e-7,
+    1.23e-7,
+    0.00123,
+    1e20,
+    1e21,
+    5e-324,
+    100.0,
+)
+
+FRACTIONAL_BUDGETS: tuple[float, ...] = (0.00001, 0.000001, 1e-7, 1.5, 2.5)
 
 
 def render_vector(spec_path: Path = DEFAULT_SPEC) -> str:
@@ -43,6 +65,35 @@ def render_vector(spec_path: Path = DEFAULT_SPEC) -> str:
         )
     secret_hex = sha256_hex("qaas-synthetic-runspec-vector-key-v1")
     shard_key = compute_shard_key(spec.run_id, profile_digest, suite_digest, 1, 4)
+
+    number_vectors = [
+        {
+            "input_json": json.dumps(sample),
+            "expected": format_ecmascript_number(sample),
+        }
+        for sample in NUMBER_VECTOR_SAMPLES
+    ]
+    fractional_runspec_vectors = []
+    for budget in FRACTIONAL_BUDGETS:
+        variant = json.loads(json.dumps(spec_dict))
+        variant["resources"]["model_budget_usd"] = budget
+        variant_result = validate_contract("RunSpec", variant)
+        if not variant_result.valid:
+            raise ValueError(
+                f"fractional RunSpec {budget} invalid: "
+                f"{variant_result.model_dump_json()}"
+            )
+        variant_model = RunSpec.model_validate(variant)
+        variant_canon = canonical_json(variant_model)
+        fractional_runspec_vectors.append(
+            {
+                "model_budget_usd": budget,
+                "canonical_json": variant_canon,
+                "run_spec_sha256": run_spec_sha256(variant_model),
+                "mac_hex": hmac_sha256_hex(secret_hex, variant_canon),
+            }
+        )
+
     vector = {
         "schema_version": "1.1.0",
         "vector_id": "runspec-v1-unit-python-golden",
@@ -56,7 +107,8 @@ def render_vector(spec_path: Path = DEFAULT_SPEC) -> str:
                 "RFC 8785-style JCS subset matching PRD-004 canonical.ts: object keys "
                 "sorted by UTF-16 code unit, no whitespace, UTF-8, explicit null "
                 "preserved, unset optional fields omitted, Zod defaults materialized, "
-                "-0/integral floats as integers."
+                "ECMAScript shortest round-trip number formatting (fixed notation "
+                "for 1e-6 <= |x| < 1e21, -0 -> 0, no leading zero in exponent)."
             ),
             "canonical_json": canon,
             "canonical_json_utf8_bytes": len(canon.encode("utf-8")),
@@ -73,6 +125,8 @@ def render_vector(spec_path: Path = DEFAULT_SPEC) -> str:
                 "RunSpecs or profiles."
             ),
         },
+        "number_vectors": number_vectors,
+        "fractional_runspec_vectors": fractional_runspec_vectors,
         "shard_vectors": [
             {
                 "ordinal": 1,

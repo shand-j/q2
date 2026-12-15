@@ -70,6 +70,34 @@ if (mac.length !== expectedMac.length || !timingSafeEqual(mac, expectedMac)) {
   throw new Error("HMAC-SHA256 mismatch between Node.js and shared vector");
 }
 
+for (const sample of vector.number_vectors) {
+  const encoded = JSON.stringify(JSON.parse(sample.input_json));
+  if (encoded !== sample.expected) {
+    throw new Error(`ECMAScript number mismatch: ${encoded} != ${sample.expected}`);
+  }
+}
+
+for (const variant of vector.fractional_runspec_vectors) {
+  const variantSpec = structuredClone(runSpec);
+  variantSpec.resources.model_budget_usd = variant.model_budget_usd;
+  if (!validateRunSpec(variantSpec)) {
+    throw new Error(`fractional RunSpec failed JSON Schema: ${JSON.stringify(validateRunSpec.errors)}`);
+  }
+  const variantCanon = canonicalJson(variantSpec);
+  if (variantCanon !== variant.canonical_json) {
+    throw new Error(`fractional canonical JSON mismatch for ${variant.model_budget_usd}`);
+  }
+  const variantDigest = sha256Digest(variantCanon);
+  if (variantDigest !== variant.run_spec_sha256) {
+    throw new Error(`fractional run_spec_sha256 mismatch for ${variant.model_budget_usd}`);
+  }
+  const variantMac = createHmac("sha256", key).update(variantCanon, "utf8").digest();
+  const variantExpectedMac = Buffer.from(variant.mac_hex, "hex");
+  if (variantMac.length !== variantExpectedMac.length || !timingSafeEqual(variantMac, variantExpectedMac)) {
+    throw new Error(`fractional HMAC mismatch for ${variant.model_budget_usd}`);
+  }
+}
+
 for (const shard of vector.shard_vectors) {
   const shardKey = sha256Digest(
     canonicalJson([
@@ -96,5 +124,7 @@ console.log(
     run_spec_sha256: digest,
     hmac_verified: true,
     shards_verified: vector.shard_vectors.length,
+    number_vectors_verified: vector.number_vectors.length,
+    fractional_runspec_vectors_verified: vector.fractional_runspec_vectors.length,
   }),
 );
