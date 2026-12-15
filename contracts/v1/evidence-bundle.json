@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/v1/evidence-bundle.json",
+  "title": "EvidenceBundle",
+  "description": "Integrity-protected index of execution results and sandbox provenance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "evidence_id",
+    "instance_id",
+    "run_id",
+    "attempt",
+    "run_spec_sha256",
+    "status",
+    "shards",
+    "artifacts",
+    "environment",
+    "started_at",
+    "ended_at",
+    "completeness",
+    "bundle_sha256"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "evidence_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "run_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "run_spec_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "status": {
+      "$ref": "common.json#/$defs/RunStatus"
+    },
+    "shards": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "shard_id",
+          "attempt",
+          "terminal_classification",
+          "required_artifacts_present",
+          "previous_attempt_id"
+        ],
+        "properties": {
+          "shard_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "terminal_classification": {
+            "$ref": "common.json#/$defs/ShardStatus"
+          },
+          "required_artifacts_present": {
+            "type": "boolean"
+          },
+          "previous_attempt_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "artifact_id",
+          "uri",
+          "media_type",
+          "size_bytes",
+          "digest",
+          "classification",
+          "retention"
+        ],
+        "properties": {
+          "artifact_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "uri": {
+            "type": "string",
+            "minLength": 1
+          },
+          "media_type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "digest": {
+            "$ref": "common.json#/$defs/digest"
+          },
+          "classification": {
+            "$ref": "common.json#/$defs/DataClassification"
+          },
+          "retention": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "images",
+        "dependencies",
+        "runtime",
+        "network_policy",
+        "data_snapshot"
+      ],
+      "properties": {
+        "sandbox_vm_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "image_digest": {
+          "$ref": "common.json#/$defs/pinnedImage"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource_size": {
+          "$ref": "common.json#/$defs/ResourceSize"
+        },
+        "network_mode": {
+          "$ref": "common.json#/$defs/NetworkIsolation"
+        },
+        "images": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "common.json#/$defs/pinnedImage"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "runtime": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "language",
+            "version"
+          ],
+          "properties": {
+            "language": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "browser": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "node_pool": {
+          "type": "string",
+          "minLength": 1,
+          "deprecated": true
+        },
+        "network_policy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data_snapshot": {
+          "$ref": "common.json#/$defs/nullableDigest"
+        }
+      }
+    },
+    "started_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "ended_at": {
+      "$ref": "common.json#/$defs/nullableTimestamp"
+    },
+    "completeness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "missing_required",
+        "reasons"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "missing_required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "bundle_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    }
+  }
+}

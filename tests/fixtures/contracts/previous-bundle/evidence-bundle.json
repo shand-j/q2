@@ -1,0 +1,227 @@
+{
+  "$id": "https://factory.internal/schemas/qaas/v1/evidence-bundle.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Integrity-protected index of execution results and sandbox provenance.",
+  "properties": {
+    "artifacts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "classification": {
+            "$ref": "common.json#/$defs/DataClassification"
+          },
+          "digest": {
+            "$ref": "common.json#/$defs/digest"
+          },
+          "media_type": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "retention": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uri": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "uri",
+          "media_type",
+          "size_bytes",
+          "digest",
+          "classification",
+          "retention"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "attempt": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "bundle_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "completeness": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "missing_required": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "complete",
+        "missing_required",
+        "reasons"
+      ],
+      "type": "object"
+    },
+    "ended_at": {
+      "$ref": "common.json#/$defs/nullableTimestamp"
+    },
+    "environment": {
+      "additionalProperties": false,
+      "properties": {
+        "data_snapshot": {
+          "$ref": "common.json#/$defs/nullableDigest"
+        },
+        "dependencies": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "images": {
+          "items": {
+            "$ref": "common.json#/$defs/pinnedImage"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "network_policy": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "node_pool": {
+          "deprecated": true,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runtime": {
+          "additionalProperties": false,
+          "properties": {
+            "browser": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "language": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "language",
+            "version"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "images",
+        "dependencies",
+        "runtime",
+        "node_pool",
+        "network_policy",
+        "data_snapshot"
+      ],
+      "type": "object"
+    },
+    "evidence_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "run_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "run_spec_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "shards": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "previous_attempt_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required_artifacts_present": {
+            "type": "boolean"
+          },
+          "shard_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "terminal_classification": {
+            "$ref": "common.json#/$defs/ShardStatus"
+          }
+        },
+        "required": [
+          "shard_id",
+          "attempt",
+          "terminal_classification",
+          "required_artifacts_present",
+          "previous_attempt_id"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "started_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "status": {
+      "$ref": "common.json#/$defs/RunStatus"
+    }
+  },
+  "required": [
+    "schema_version",
+    "evidence_id",
+    "instance_id",
+    "run_id",
+    "attempt",
+    "run_spec_sha256",
+    "status",
+    "shards",
+    "artifacts",
+    "environment",
+    "started_at",
+    "ended_at",
+    "completeness",
+    "bundle_sha256"
+  ],
+  "title": "EvidenceBundle",
+  "type": "object"
+}

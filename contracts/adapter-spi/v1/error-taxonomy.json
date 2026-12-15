@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/error-taxonomy.json",
+  "title": "Adapter Error Taxonomy and Retry Policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "classes"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.1.0"
+    },
+    "classes": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error_class",
+          "retryable_by_temporal",
+          "reconcile_first",
+          "consumes_repair_budget",
+          "description"
+        ],
+        "properties": {
+          "error_class": {
+            "$ref": "../../v1/common.json#/$defs/ErrorClass"
+          },
+          "retryable_by_temporal": {
+            "type": "boolean"
+          },
+          "reconcile_first": {
+            "type": "boolean"
+          },
+          "consumes_repair_budget": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 10
+          }
+        }
+      }
+    }
+  },
+  "x-qaas-policy": [
+    {
+      "error_class": "provider_throttle",
+      "retryable_by_temporal": true,
+      "reconcile_first": false,
+      "consumes_repair_budget": false,
+      "description": "Rate-limited by an approved provider; Temporal retries with jitter inside the activity and run budget."
+    },
+    {
+      "error_class": "malformed_response",
+      "retryable_by_temporal": true,
+      "reconcile_first": false,
+      "consumes_repair_budget": false,
+      "description": "Provider returned an unparseable or schema-invalid response; at most one bounded structured-output retry."
+    },
+    {
+      "error_class": "infrastructure_failure",
+      "retryable_by_temporal": true,
+      "reconcile_first": true,
+      "consumes_repair_budget": false,
+      "description": "Transient runner, sandbox, storage, or network failure; reconcile original identity before creating a linked attempt."
+    },
+    {
+      "error_class": "product_failure",
+      "retryable_by_temporal": false,
+      "reconcile_first": false,
+      "consumes_repair_budget": false,
+      "description": "Verified behavior defect in the target application; produce a reproduction or finding, never weaken assertions."
+    },
+    {
+      "error_class": "test_failure",
+      "retryable_by_temporal": false,
+      "reconcile_first": false,
+      "consumes_repair_budget": true,
+      "description": "Candidate test code, fixture, or oracle defect; eligible for bounded authoring repair in M3+."
+    },
+    {
+      "error_class": "missing_context",
+      "retryable_by_temporal": false,
+      "reconcile_first": false,
+      "consumes_repair_budget": false,
+      "description": "Required approved context or credential reference is absent; request a new approved ContextBundle, never broaden scope."
+    },
+    {
+      "error_class": "security_signal",
+      "retryable_by_temporal": false,
+      "reconcile_first": false,
+      "consumes_repair_budget": false,
+      "description": "Egress violation, metadata/control API probe, credential leak, or sandbox escape indicator; quarantine immediately."
+    },
+    {
+      "error_class": "unknown",
+      "retryable_by_temporal": false,
+      "reconcile_first": true,
+      "consumes_repair_budget": false,
+      "description": "Timeout or disconnect after a possible external effect; reconcile by original idempotency identity before any retry."
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/artifact-storage-adapter.json",
+  "title": "ArtifactStorageAdapter SPI v1",
+  "description": "Destination-scoped upload, resumable transfer, SHA-256 verification, and idempotent finalization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "start",
+    "status",
+    "cancel",
+    "reconcile",
+    "health"
+  ],
+  "properties": {
+    "start": {
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/startRequest"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "artifact_id",
+                "media_type",
+                "size_bytes",
+                "digest",
+                "classification"
+              ],
+              "properties": {
+                "artifact_id": {
+                  "$ref": "../../v1/common.json#/$defs/identifier"
+                },
+                "media_type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "digest": {
+                  "$ref": "../../v1/common.json#/$defs/digest"
+                },
+                "classification": {
+                  "$ref": "../../v1/common.json#/$defs/DataClassification"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "$ref": "common.json#/$defs/statusRequest"
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/cancelRequest"
+    },
+    "reconcile": {
+      "$ref": "common.json#/$defs/reconcileRequest"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "common.json#/$defs/contractVersion"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/common.json",
+  "title": "Adapter SPI Common Definitions v1",
+  "$defs": {
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "idempotencyIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance_id",
+        "run_id",
+        "attempt",
+        "idempotency_key"
+      ],
+      "properties": {
+        "instance_id": {
+          "$ref": "../../v1/common.json#/$defs/identifier"
+        },
+        "run_id": {
+          "$ref": "../../v1/common.json#/$defs/identifier"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "shard_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 256
+        },
+        "request_sha256": {
+          "$ref": "../../v1/common.json#/$defs/digest"
+        }
+      }
+    },
+    "deadline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timeout_seconds"
+      ],
+      "properties": {
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "deadline_at": {
+          "$ref": "../../v1/common.json#/$defs/timestamp"
+        }
+      }
+    },
+    "startRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "identity",
+        "deadline",
+        "payload"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "#/$defs/contractVersion"
+        },
+        "identity": {
+          "$ref": "#/$defs/idempotencyIdentity"
+        },
+        "deadline": {
+          "$ref": "#/$defs/deadline"
+        },
+        "payload": {
+          "type": "object"
+        }
+      }
+    },
+    "statusRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "identity"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "#/$defs/contractVersion"
+        },
+        "identity": {
+          "$ref": "#/$defs/idempotencyIdentity"
+        },
+        "provider_handle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "cancelRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "identity",
+        "reason",
+        "term_grace_seconds"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "#/$defs/contractVersion"
+        },
+        "identity": {
+          "$ref": "#/$defs/idempotencyIdentity"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "term_grace_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "reconcileRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "identity",
+        "reason"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "#/$defs/contractVersion"
+        },
+        "identity": {
+          "$ref": "#/$defs/idempotencyIdentity"
+        },
+        "provider_handle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "adapterError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "error_class",
+        "code",
+        "message",
+        "retryable",
+        "outcome_unknown"
+      ],
+      "properties": {
+        "error_class": {
+          "$ref": "../../v1/common.json#/$defs/ErrorClass"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "outcome_unknown": {
+          "type": "boolean"
+        },
+        "details_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "operationResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "identity",
+        "state",
+        "provider_handle",
+        "accepted_at",
+        "updated_at",
+        "error"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "#/$defs/contractVersion"
+        },
+        "identity": {
+          "$ref": "#/$defs/idempotencyIdentity"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "running",
+            "waiting",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "unknown"
+          ]
+        },
+        "provider_handle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accepted_at": {
+          "$ref": "../../v1/common.json#/$defs/timestamp"
+        },
+        "updated_at": {
+          "$ref": "../../v1/common.json#/$defs/timestamp"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/adapterError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "healthResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "healthy",
+        "checked_at",
+        "capabilities"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "#/$defs/contractVersion"
+        },
+        "healthy": {
+          "type": "boolean"
+        },
+        "checked_at": {
+          "$ref": "../../v1/common.json#/$defs/timestamp"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/adapterError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

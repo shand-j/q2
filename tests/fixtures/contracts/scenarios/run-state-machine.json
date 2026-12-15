@@ -1,0 +1,296 @@
+{
+  "initial_state": "REQUESTED",
+  "invalid_transitions": [
+    {
+      "actor": "temporal",
+      "from": "PROPOSED",
+      "reason": "terminal state immutable",
+      "to": "EXECUTING"
+    },
+    {
+      "actor": "temporal",
+      "from": "FAILED",
+      "reason": "failed runs cannot restart in place",
+      "to": "REQUESTED"
+    },
+    {
+      "actor": "temporal",
+      "from": "REQUESTED",
+      "reason": "policy check and provisioning required",
+      "to": "EXECUTING"
+    },
+    {
+      "actor": "proposal_agent",
+      "from": "EVALUATING",
+      "reason": "author cannot self-publish",
+      "to": "PROPOSED"
+    },
+    {
+      "actor": "proposal_agent",
+      "from": "WAITING_APPROVAL",
+      "reason": "only publisher/approver may publish",
+      "to": "PROPOSED"
+    }
+  ],
+  "terminal_states": [
+    "PROPOSED",
+    "REJECTED",
+    "FAILED",
+    "CANCELLED",
+    "QUARANTINED"
+  ],
+  "valid_transitions": [
+    {
+      "actor": "policy_service",
+      "from": "REQUESTED",
+      "guard": "policy_admitted",
+      "to": "POLICY_CHECKED"
+    },
+    {
+      "actor": "policy_service",
+      "from": "REQUESTED",
+      "guard": "policy_denied_or_invalid",
+      "to": "REJECTED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "REQUESTED",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "REQUESTED",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    },
+    {
+      "actor": "temporal",
+      "from": "POLICY_CHECKED",
+      "guard": "capacity_available",
+      "to": "PROVISIONING"
+    },
+    {
+      "actor": "temporal",
+      "from": "POLICY_CHECKED",
+      "guard": "capacity_exhausted",
+      "to": "WAITING_CAPACITY"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "POLICY_CHECKED",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "temporal",
+      "from": "POLICY_CHECKED",
+      "guard": "policy_prerequisite_failed",
+      "to": "FAILED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "POLICY_CHECKED",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    },
+    {
+      "actor": "temporal",
+      "from": "WAITING_CAPACITY",
+      "guard": "capacity_granted",
+      "to": "PROVISIONING"
+    },
+    {
+      "actor": "temporal",
+      "from": "WAITING_CAPACITY",
+      "guard": "capacity_deadline_exceeded",
+      "to": "FAILED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "WAITING_CAPACITY",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "temporal",
+      "from": "PROVISIONING",
+      "guard": "workspace_ready_and_agents_enabled",
+      "to": "AUTHORING"
+    },
+    {
+      "actor": "temporal",
+      "from": "PROVISIONING",
+      "guard": "sandbox_ready",
+      "to": "EXECUTING"
+    },
+    {
+      "actor": "temporal",
+      "from": "PROVISIONING",
+      "guard": "approval_required",
+      "to": "WAITING_APPROVAL"
+    },
+    {
+      "actor": "temporal",
+      "from": "PROVISIONING",
+      "guard": "provisioning_failed",
+      "to": "FAILED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "PROVISIONING",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "PROVISIONING",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    },
+    {
+      "actor": "temporal",
+      "from": "AUTHORING",
+      "guard": "candidate_ready",
+      "to": "EXECUTING"
+    },
+    {
+      "actor": "temporal",
+      "from": "AUTHORING",
+      "guard": "approval_required",
+      "to": "WAITING_APPROVAL"
+    },
+    {
+      "actor": "temporal",
+      "from": "AUTHORING",
+      "guard": "budget_exhausted_or_repeated_signature",
+      "to": "FAILED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "AUTHORING",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "AUTHORING",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    },
+    {
+      "actor": "temporal",
+      "from": "EXECUTING",
+      "guard": "shards_terminal_or_deadline",
+      "to": "EVALUATING"
+    },
+    {
+      "actor": "temporal",
+      "from": "EXECUTING",
+      "guard": "shard_capacity_exhausted",
+      "to": "WAITING_CAPACITY"
+    },
+    {
+      "actor": "temporal",
+      "from": "EXECUTING",
+      "guard": "unrecoverable_infrastructure_failure",
+      "to": "FAILED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "EXECUTING",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "EXECUTING",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    },
+    {
+      "actor": "temporal",
+      "from": "EVALUATING",
+      "guard": "bounded_repair_allowed",
+      "to": "AUTHORING"
+    },
+    {
+      "actor": "acceptance_service",
+      "from": "EVALUATING",
+      "guard": "qualified_pending_review",
+      "to": "WAITING_APPROVAL"
+    },
+    {
+      "actor": "proposal_publisher",
+      "from": "EVALUATING",
+      "guard": "all_mandatory_gates_passed",
+      "to": "PROPOSED"
+    },
+    {
+      "actor": "acceptance_service",
+      "from": "EVALUATING",
+      "guard": "mandatory_gate_failed_or_incomplete",
+      "to": "REJECTED"
+    },
+    {
+      "actor": "temporal",
+      "from": "EVALUATING",
+      "guard": "evaluation_infrastructure_failed",
+      "to": "FAILED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "EVALUATING",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "EVALUATING",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    },
+    {
+      "actor": "authenticated_approver",
+      "from": "WAITING_APPROVAL",
+      "guard": "approved_resume_provisioning",
+      "to": "PROVISIONING"
+    },
+    {
+      "actor": "authenticated_approver",
+      "from": "WAITING_APPROVAL",
+      "guard": "approved_resume_authoring",
+      "to": "AUTHORING"
+    },
+    {
+      "actor": "authenticated_approver",
+      "from": "WAITING_APPROVAL",
+      "guard": "approved_resume_execution",
+      "to": "EXECUTING"
+    },
+    {
+      "actor": "proposal_publisher",
+      "from": "WAITING_APPROVAL",
+      "guard": "approved_publish",
+      "to": "PROPOSED"
+    },
+    {
+      "actor": "authenticated_approver",
+      "from": "WAITING_APPROVAL",
+      "guard": "approval_denied_or_expired",
+      "to": "REJECTED"
+    },
+    {
+      "actor": "authenticated_caller",
+      "from": "WAITING_APPROVAL",
+      "guard": "cancel_requested",
+      "to": "CANCELLED"
+    },
+    {
+      "actor": "security_policy",
+      "from": "WAITING_APPROVAL",
+      "guard": "security_signal",
+      "to": "QUARANTINED"
+    }
+  ]
+}

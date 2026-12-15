@@ -1,0 +1,858 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "QaaS Adapter SPI v1",
+    "version": "1.1.0",
+    "description": "Language-neutral HTTP binding for QaaS orchestration, execution, sandbox, inference, artifact-storage, source-control, and reporting adapters."
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "servers": [
+    {
+      "url": "http://sandbox-broker.railway.internal/v1",
+      "description": "Instance-local private Railway service binding"
+    }
+  ],
+  "paths": {
+    "/orchestration/start": {
+      "post": {
+        "operationId": "orchestrationStart",
+        "tags": ["OrchestrationAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "orchestration-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent workflow start or existing run returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ContractError"
+          }
+        }
+      }
+    },
+    "/orchestration/status": {
+      "post": {
+        "operationId": "orchestrationStatus",
+        "tags": ["OrchestrationAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current durable workflow status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orchestration/cancel": {
+      "post": {
+        "operationId": "orchestrationCancel",
+        "tags": ["OrchestrationAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancellation accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orchestration/reconcile": {
+      "post": {
+        "operationId": "orchestrationReconcile",
+        "tags": ["OrchestrationAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reconciled status for original idempotency identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/execution/start": {
+      "post": {
+        "operationId": "executionStart",
+        "tags": ["ExecutionAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "execution-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deterministic shards accepted on fresh sandbox VMs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ContractError"
+          }
+        }
+      }
+    },
+    "/execution/status": {
+      "post": {
+        "operationId": "executionStatus",
+        "tags": ["ExecutionAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Run and per-shard status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/execution/cancel": {
+      "post": {
+        "operationId": "executionCancel",
+        "tags": ["ExecutionAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Active commands terminated and VMs destroyed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/execution/reconcile": {
+      "post": {
+        "operationId": "executionReconcile",
+        "tags": ["ExecutionAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unknown shard/sandbox outcomes reconciled by original identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sandbox/start": {
+      "post": {
+        "operationId": "sandboxStart",
+        "tags": ["SandboxAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "sandbox-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Fresh pinned non-root sandbox VM created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ContractError"
+          }
+        }
+      }
+    },
+    "/sandbox/status": {
+      "post": {
+        "operationId": "sandboxStatus",
+        "tags": ["SandboxAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sandbox VM status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sandbox/cancel": {
+      "post": {
+        "operationId": "sandboxCancel",
+        "tags": ["SandboxAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sandbox terminated and destroyed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sandbox/reconcile": {
+      "post": {
+        "operationId": "sandboxReconcile",
+        "tags": ["SandboxAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sandbox reconciled by original idempotency identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/inference/start": {
+      "post": {
+        "operationId": "inferenceStart",
+        "tags": ["InferenceAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "inference-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Fail-closed structured chat or embedding call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ContractError"
+          }
+        }
+      }
+    },
+    "/inference/status": {
+      "post": {
+        "operationId": "inferenceStatus",
+        "tags": ["InferenceAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Inference operation status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/inference/cancel": {
+      "post": {
+        "operationId": "inferenceCancel",
+        "tags": ["InferenceAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Inference call cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/inference/reconcile": {
+      "post": {
+        "operationId": "inferenceReconcile",
+        "tags": ["InferenceAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Usage/outcome reconciled without duplicate billable call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artifacts/start": {
+      "post": {
+        "operationId": "artifactStart",
+        "tags": ["ArtifactStorageAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "artifact-storage-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Destination-scoped upload session issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artifacts/status": {
+      "post": {
+        "operationId": "artifactStatus",
+        "tags": ["ArtifactStorageAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Artifact upload/finalization status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artifacts/cancel": {
+      "post": {
+        "operationId": "artifactCancel",
+        "tags": ["ArtifactStorageAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Upload session cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artifacts/reconcile": {
+      "post": {
+        "operationId": "artifactReconcile",
+        "tags": ["ArtifactStorageAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Single logical artifact verified by digest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/source-control/start": {
+      "post": {
+        "operationId": "sourceControlStart",
+        "tags": ["SourceControlAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "source-control-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent PR/issue published within write_scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ContractError"
+          }
+        }
+      }
+    },
+    "/source-control/status": {
+      "post": {
+        "operationId": "sourceControlStatus",
+        "tags": ["SourceControlAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Publication status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/source-control/cancel": {
+      "post": {
+        "operationId": "sourceControlCancel",
+        "tags": ["SourceControlAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pending publication cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/source-control/reconcile": {
+      "post": {
+        "operationId": "sourceControlReconcile",
+        "tags": ["SourceControlAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing PR/issue resolved by original idempotency identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reporting/start": {
+      "post": {
+        "operationId": "reportingStart",
+        "tags": ["ReportingAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "reporting-adapter.json#/properties/start"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Asynchronous report projection scheduled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reporting/status": {
+      "post": {
+        "operationId": "reportingStatus",
+        "tags": ["ReportingAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/statusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Projection status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reporting/cancel": {
+      "post": {
+        "operationId": "reportingCancel",
+        "tags": ["ReportingAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/cancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pending projection cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reporting/reconcile": {
+      "post": {
+        "operationId": "reportingReconcile",
+        "tags": ["ReportingAdapter"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "common.json#/$defs/reconcileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Projection reconciled to immutable EvidenceBundle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/operationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "adapterHealth",
+        "tags": ["Health"],
+        "parameters": [
+          {
+            "name": "contract_version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "common.json#/$defs/contractVersion"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Adapter health and capabilities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/$defs/healthResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "ContractError": {
+        "description": "Redacted contract validation or policy rejection",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "../../v1/common.json#/$defs/ErrorShape"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,193 @@
+{
+  "$id": "https://factory.internal/schemas/qaas/v1/context-bundle.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Bounded, revision-pinned source and curated knowledge supplied to a worker.",
+  "properties": {
+    "bundle_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "context_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "created_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "knowledge_records": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "knowledge_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "provenance": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "valid_from": {
+            "$ref": "common.json#/$defs/timestamp"
+          },
+          "valid_to": {
+            "$ref": "common.json#/$defs/nullableTimestamp"
+          },
+          "verification_state": {
+            "enum": [
+              "unverified",
+              "verified",
+              "disputed",
+              "expired",
+              "superseded"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "knowledge_id",
+          "version",
+          "verification_state",
+          "valid_from",
+          "valid_to",
+          "provenance"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "omitted_context": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "source_objects": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "classification": {
+            "$ref": "common.json#/$defs/DataClassification"
+          },
+          "digest": {
+            "$ref": "common.json#/$defs/digest"
+          },
+          "media_type": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "uri": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "digest",
+          "classification"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "source_revisions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "instance_id": {
+            "$ref": "common.json#/$defs/identifier"
+          },
+          "repository": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{40}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "task_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "token_budget": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "unresolved_contradictions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "record_refs": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "summary": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_refs",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "context_id",
+    "instance_id",
+    "task_id",
+    "source_revisions",
+    "knowledge_records",
+    "source_objects",
+    "unresolved_contradictions",
+    "omitted_context",
+    "token_budget",
+    "created_at",
+    "bundle_sha256"
+  ],
+  "title": "ContextBundle",
+  "type": "object"
+}

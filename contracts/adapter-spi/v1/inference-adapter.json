@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/inference-adapter.json",
+  "title": "InferenceAdapter SPI v1",
+  "description": "Fail-closed per-instance chat and embedding routes (disabled by default in M0/M1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "start",
+    "status",
+    "cancel",
+    "reconcile",
+    "health"
+  ],
+  "properties": {
+    "start": {
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/startRequest"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "route_kind",
+                "inference_profile_ref",
+                "context_bundle_sha256",
+                "data_class",
+                "input_ref"
+              ],
+              "properties": {
+                "route_kind": {
+                  "type": "string",
+                  "enum": [
+                    "chat",
+                    "embedding"
+                  ]
+                },
+                "inference_profile_ref": {
+                  "$ref": "../../v1/common.json#/$defs/ProfileRef"
+                },
+                "context_bundle_sha256": {
+                  "$ref": "../../v1/common.json#/$defs/digest"
+                },
+                "data_class": {
+                  "$ref": "../../v1/common.json#/$defs/DataClassification"
+                },
+                "input_ref": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "$ref": "common.json#/$defs/statusRequest"
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/cancelRequest"
+    },
+    "reconcile": {
+      "$ref": "common.json#/$defs/reconcileRequest"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "common.json#/$defs/contractVersion"
+        }
+      }
+    }
+  }
+}

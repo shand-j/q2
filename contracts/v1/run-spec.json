@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/v1/run-spec.json",
+  "title": "RunSpec",
+  "description": "Canonical immutable execution request and resource/security envelope shared by the control plane and the Node.js 22 sandbox broker.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "instance_id",
+    "intent_id",
+    "run_id",
+    "idempotency_key",
+    "playbook",
+    "source",
+    "execution_profile",
+    "acceptance_profile",
+    "environment",
+    "resources",
+    "write_scope",
+    "runner_image_digest"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "event_id": {
+      "anyOf": [
+        {
+          "$ref": "common.json#/$defs/identifier"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "intent_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "run_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 256
+    },
+    "playbook": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "revision"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "suite_digest": {
+          "$ref": "common.json#/$defs/digest"
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "instance_id": {
+          "$ref": "common.json#/$defs/identifier"
+        }
+      }
+    },
+    "context_manifest": {
+      "$ref": "common.json#/$defs/nullableDigest"
+    },
+    "authoring_profile": {
+      "anyOf": [
+        {
+          "$ref": "common.json#/$defs/ProfileRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "execution_profile": {
+      "$ref": "common.json#/$defs/ProfileRef"
+    },
+    "acceptance_profile": {
+      "$ref": "common.json#/$defs/ProfileRef"
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class",
+        "data_class"
+      ],
+      "properties": {
+        "class": {
+          "$ref": "common.json#/$defs/EnvironmentClass"
+        },
+        "data_class": {
+          "$ref": "common.json#/$defs/RunDataClassification"
+        },
+        "dependencies": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "image"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "image": {
+                "$ref": "common.json#/$defs/pinnedImage"
+              }
+            }
+          }
+        },
+        "egress_policy_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "egress_policy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "deprecated": true,
+          "description": "Deprecated alias for egress_policy_ref; must match egress_policy_ref when both are present."
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "network_isolation": {
+          "$ref": "common.json#/$defs/NetworkIsolation",
+          "default": "ISOLATED"
+        },
+        "resource_size": {
+          "$ref": "common.json#/$defs/ResourceSize"
+        },
+        "sandbox_profile": {
+          "$ref": "common.json#/$defs/NetworkIsolation"
+        },
+        "approved_targets": {
+          "type": "array",
+          "maxItems": 16,
+          "default": [],
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "external_target_approved": {
+          "type": "boolean",
+          "default": false
+        },
+        "authorization_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "egress_policy_ref"
+              ]
+            },
+            {
+              "required": [
+                "egress_policy"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deadline_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "deadline": {
+          "$ref": "common.json#/$defs/timestamp"
+        },
+        "max_repair_iterations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 0
+        },
+        "repair_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "deprecated": true
+        },
+        "model_budget_usd": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        },
+        "model_budget": {
+          "type": "number",
+          "minimum": 0,
+          "deprecated": true
+        },
+        "max_concurrent_shards": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "shard_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "deprecated": true
+        }
+      },
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "deadline_seconds"
+              ]
+            },
+            {
+              "required": [
+                "deadline"
+              ]
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "max_concurrent_shards"
+              ]
+            },
+            {
+              "required": [
+                "shard_limit"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "write_scope": {
+      "$ref": "common.json#/$defs/WriteScope"
+    },
+    "runner_image_digest": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "policy_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Immutable policy bundle reference (e.g. qaas://policy-bundles/m0-m1-deterministic@v1.1.0)."
+    },
+    "policy": {
+      "$ref": "common.json#/$defs/PolicyDecision"
+    }
+  }
+}

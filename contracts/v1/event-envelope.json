@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/v1/event-envelope.json",
+  "title": "EventEnvelope",
+  "description": "Accepted source event and normalized factory intent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "instance_id",
+    "source",
+    "event_type",
+    "provider_delivery_id",
+    "payload_sha256",
+    "observed_at",
+    "received_at",
+    "subject",
+    "verification",
+    "payload_classification",
+    "normalized_intent",
+    "dedupe_key"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "event_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "connection_id",
+        "repository_or_project"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "source_control",
+            "ci",
+            "issue",
+            "deployment",
+            "incident",
+            "schedule",
+            "manual"
+          ]
+        },
+        "connection_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_or_project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_id": {
+          "$ref": "common.json#/$defs/identifier"
+        }
+      }
+    },
+    "event_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provider_delivery_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payload_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "observed_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "received_at": {
+      "$ref": "common.json#/$defs/timestamp"
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pull_request": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pipeline": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deployment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "incident": {
+          "type": "string",
+          "minLength": 1
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "method",
+        "policy_version"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "failed",
+            "skipped"
+          ]
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "hmac_sha256",
+            "bearer_token",
+            "oidc",
+            "manual"
+          ]
+        },
+        "policy_version": {
+          "$ref": "common.json#/$defs/semver"
+        },
+        "signature": {
+          "$ref": "common.json#/$defs/digest"
+        },
+        "signed_at": {
+          "$ref": "common.json#/$defs/timestamp"
+        }
+      }
+    },
+    "payload_classification": {
+      "$ref": "common.json#/$defs/DataClassification"
+    },
+    "normalized_intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent_id",
+        "type",
+        "parameters",
+        "requested_action"
+      ],
+      "properties": {
+        "intent_id": {
+          "$ref": "common.json#/$defs/identifier"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "array",
+              "null"
+            ]
+          }
+        },
+        "requested_action": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "dedupe_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "raw_payload_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/x-qaas/v1/extension.json",
+  "title": "QaaS x-qaas OFS Extension v1",
+  "description": "Validated QE contract, profile, budget, and evidence references for Open Factory Spec v0.2.0 blueprints.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "runnerProfileRef",
+    "acceptanceProfileRef",
+    "egressPolicyRef",
+    "budgetRef",
+    "evidenceProfileRef",
+    "outerRetryOwner",
+    "agentsEnabled",
+    "forbidProviderControlAccess"
+  ],
+  "properties": {
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "runnerProfileRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "acceptanceProfileRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "egressPolicyRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "budgetRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidenceProfileRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outerRetryOwner": {
+      "type": "string",
+      "const": "temporal"
+    },
+    "agentsEnabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "forbidProviderControlAccess": {
+      "type": "boolean",
+      "const": true
+    }
+  }
+}

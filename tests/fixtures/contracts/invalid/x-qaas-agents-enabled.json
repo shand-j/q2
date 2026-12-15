@@ -1,0 +1,11 @@
+{
+  "acceptanceProfileRef": "unit-deterministic-gate@1.0.0",
+  "agentsEnabled": true,
+  "budgetRef": "budget-m1-deterministic",
+  "contractVersion": "1.1.0",
+  "egressPolicyRef": "egress-unit-default",
+  "evidenceProfileRef": "evidence-standard-v1",
+  "forbidProviderControlAccess": true,
+  "outerRetryOwner": "temporal",
+  "runnerProfileRef": "unit-pytest@1.0.0"
+}

@@ -1,0 +1,227 @@
+{
+  "$defs": {
+    "DataClassification": {
+      "enum": [
+        "synthetic",
+        "public",
+        "internal",
+        "confidential",
+        "restricted"
+      ],
+      "type": "string"
+    },
+    "ErrorClass": {
+      "enum": [
+        "provider_throttle",
+        "malformed_response",
+        "infrastructure_failure",
+        "product_failure",
+        "test_failure",
+        "missing_context",
+        "security_signal",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ErrorShape": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "details_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_class": {
+          "$ref": "#/$defs/ErrorClass"
+        },
+        "message": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "type": "object"
+    },
+    "NetworkIsolation": {
+      "enum": [
+        "ISOLATED",
+        "PRIVATE"
+      ],
+      "type": "string"
+    },
+    "ProfileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "profile_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        }
+      },
+      "required": [
+        "profile_id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ResourceSize": {
+      "enum": [
+        "small",
+        "medium",
+        "large",
+        "xlarge"
+      ],
+      "type": "string"
+    },
+    "RunState": {
+      "enum": [
+        "REQUESTED",
+        "POLICY_CHECKED",
+        "PROVISIONING",
+        "AUTHORING",
+        "EXECUTING",
+        "EVALUATING",
+        "WAITING_APPROVAL",
+        "WAITING_CAPACITY",
+        "PROPOSED",
+        "REJECTED",
+        "FAILED",
+        "CANCELLED",
+        "QUARANTINED"
+      ],
+      "type": "string"
+    },
+    "RunStatus": {
+      "enum": [
+        "passed",
+        "failed",
+        "infrastructure_failed",
+        "cancelled",
+        "quarantined",
+        "incomplete"
+      ],
+      "type": "string"
+    },
+    "SecretRef": {
+      "description": "Reference to a secret stored outside contracts; literal secret values are forbidden.",
+      "pattern": "^(secret|vault|env-ref)://[a-zA-Z0-9._/-]+$",
+      "type": "string"
+    },
+    "ShardStatus": {
+      "enum": [
+        "passed",
+        "failed",
+        "infrastructure_failed",
+        "cancelled",
+        "quarantined",
+        "incomplete"
+      ],
+      "type": "string"
+    },
+    "TerminalClassification": {
+      "enum": [
+        "passed",
+        "failed",
+        "infrastructure_failed",
+        "cancelled",
+        "quarantined",
+        "incomplete"
+      ],
+      "type": "string"
+    },
+    "WriteScope": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_paths": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "enum": [
+            "none",
+            "report_only",
+            "issue_only",
+            "pull_request_only"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "allowed_paths"
+      ],
+      "type": "object"
+    },
+    "digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "identifier": {
+      "description": "UUID or canonical uppercase ULID generated within the instance.",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-7][0-9A-HJKMNP-TV-Z]{25})$",
+      "type": "string"
+    },
+    "nullableDigest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullableTimestamp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/timestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pinnedImage": {
+      "description": "OCI image reference pinned by sha256 digest; mutable tags such as :latest are forbidden.",
+      "pattern": "^[a-z0-9][a-z0-9._/-]*(?::[0-9]+)?(?:/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "schemaVersion": {
+      "description": "Semantic contract version within major 1; v1.0.0 baseline.",
+      "pattern": "^1\\.0\\.0$",
+      "type": "string"
+    },
+    "semver": {
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$",
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$",
+      "type": "string"
+    }
+  },
+  "$id": "https://factory.internal/schemas/qaas/v1/common.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QaaS Shared Contract Definitions v1"
+}

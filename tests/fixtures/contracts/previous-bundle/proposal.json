@@ -1,0 +1,153 @@
+{
+  "$id": "https://factory.internal/schemas/qaas/v1/proposal.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Reviewable patch, finding, or recommendation linked to evidence and uncertainty.",
+  "properties": {
+    "content_ref": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "context_bundle_sha256": {
+      "$ref": "common.json#/$defs/digest"
+    },
+    "evidence_ids": {
+      "items": {
+        "$ref": "common.json#/$defs/identifier"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "instance_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "proposal_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "proposal_type": {
+      "enum": [
+        "patch",
+        "finding",
+        "recommendation",
+        "reproduction"
+      ],
+      "type": "string"
+    },
+    "quality_gates": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluator_version": {
+            "$ref": "common.json#/$defs/semver"
+          },
+          "evidence_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gate_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "passed",
+              "failed",
+              "waived"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "gate_id",
+          "status",
+          "evidence_ref",
+          "evaluator_version"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "reviewer_decisions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "decided_at": {
+            "$ref": "common.json#/$defs/timestamp"
+          },
+          "decision": {
+            "enum": [
+              "approved",
+              "rejected",
+              "changes_requested"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "reviewer": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reviewer",
+          "decision",
+          "reason",
+          "decided_at"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "run_id": {
+      "$ref": "common.json#/$defs/identifier"
+    },
+    "schema_version": {
+      "$ref": "common.json#/$defs/schemaVersion"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "validated",
+        "qualified",
+        "accepted",
+        "rejected",
+        "promoted",
+        "quarantined"
+      ],
+      "type": "string"
+    },
+    "uncertainty": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "write_scope": {
+      "$ref": "common.json#/$defs/WriteScope"
+    }
+  },
+  "required": [
+    "schema_version",
+    "proposal_id",
+    "instance_id",
+    "run_id",
+    "proposal_type",
+    "context_bundle_sha256",
+    "evidence_ids",
+    "content_ref",
+    "uncertainty",
+    "quality_gates",
+    "status",
+    "write_scope",
+    "reviewer_decisions"
+  ],
+  "title": "Proposal",
+  "type": "object"
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/orchestration-adapter.json",
+  "title": "OrchestrationAdapter SPI v1",
+  "description": "Durable outer workflow ownership (Temporal). Idempotent on instance_id + intent_id + RunSpec.idempotency_key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "start",
+    "status",
+    "cancel",
+    "reconcile",
+    "health"
+  ],
+  "properties": {
+    "start": {
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/startRequest"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "intent_id",
+                "run_spec"
+              ],
+              "properties": {
+                "intent_id": {
+                  "$ref": "../../v1/common.json#/$defs/identifier"
+                },
+                "run_spec": {
+                  "$ref": "../../v1/run-spec.json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "$ref": "common.json#/$defs/statusRequest"
+    },
+    "cancel": {
+      "$ref": "common.json#/$defs/cancelRequest"
+    },
+    "reconcile": {
+      "$ref": "common.json#/$defs/reconcileRequest"
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version"
+      ],
+      "properties": {
+        "contract_version": {
+          "$ref": "common.json#/$defs/contractVersion"
+        }
+      }
+    }
+  }
+}
