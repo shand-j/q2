@@ -55,6 +55,7 @@ Full details: `docs/architecture/runspec-v1.md`.
 - **OFS validator & bindings (`src/qaas/ofs/validator.py`, `src/qaas/contracts/references.py`):**
   - Added runner and automation `engagementRef` / `runnerProfileRef` / `egressPolicyRef` consistency checks against `factory.yaml`.
   - Added `validate_x_qaas_references` and `validate_ofs_factory_references` binding OFS `x-qaas` refs and image digests to canonical `InstanceConfig`.
+  - Removed the machine-specific `/root/upstream-ref/ofs-v0.2.0` default from `scripts/ofs/validate_ofs.py` and guarded optional reference probing against `PermissionError` under Python 3.11.18 for non-root CI users (`d4f80b3`).
 
 ## 5. Per-Artifact Salvage Decisions
 

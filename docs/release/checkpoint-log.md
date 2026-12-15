@@ -32,3 +32,14 @@ Validated on Python 3.11.18 (`uv 0.13.13`, 84 locked packages) and Node 22+ (`np
 | RunSpec vector | `uv run python scripts/contracts/generate_runspec_vector.py --check` + `npm test` | Canonical JSON, `run_spec_sha256` (`sha256:707e2b35...`), HMAC-SHA256, and shard key verified in Python and Node 22 (Ajv + strict `tsc`) |
 | Fixtures & governance | `uv run python scripts/contracts/validate_fixtures.py` | 27 valid + 46 invalid fixtures pass; 15/15 invariants traced; `railway-ts-sdk` URL verified |
 | OFS v0.2.0 | `uv run python scripts/ofs/validate_ofs.py` | Upstream SHA-256 provenance intact; consultancy/client templates and `x-qaas` bindings valid |
+| GitHub Actions CI (PR #20) | [Run 49658140561](https://github.com/shand-j/q2/actions/runs/49658140561) | **Both jobs green**: `Python 3.11 contracts, OFS, and quality gates` (1m19s) and `Node 22 contract types and RunSpec vector` (9s) |
+
+### Commits on `feat/prd-001-foundation`
+
+- `a94fc09` `ci: add Wave 0 clean repository guardrails and AT report plugin`
+- `4f409a0` `feat(prd): reconcile PRD bundle v1.1.0 and close audit caveats`
+- `3c9098b` `feat(contracts): unify canonical RunSpec v1, SPIs, and governance`
+- `43e5d37` `feat(ofs): add OFS v0.2.0 templates, validator, and x-qaas bindings`
+- `0c724fa` `docs(release): add ADR-005/006, recovery audit, and PRD-001 AT evidence`
+- `68ef3b7` `fix(ci): install Node 22 deps in Python job and surface subprocess diagnostics`
+- `d4f80b3` `test(ofs): handle PermissionError when probing optional upstream reference`
