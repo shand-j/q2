@@ -1,0 +1,1531 @@
+{
+  "schema_version": "1.0.0",
+  "repository": "shand-j/q2",
+  "pull_request": "https://github.com/shand-j/q2/pull/17",
+  "source_bundle": {
+    "canonical_yaml": "Agentic-QE-PRDs.yaml.txt",
+    "canonical_json": "Agentic-QE-PRDs.json.txt",
+    "canonical_version": "1.0.0",
+    "canonical_status": "ready_for_estimation",
+    "candidate_revision": {
+      "version": "1.1.0",
+      "status": "proposed",
+      "id_parity_with_v1_0_0": true,
+      "note": "Candidate Railway-first v1.1.0 revision is treated as proposed input only until the Technical Lead's audit reconciles it and PRD-001 lands. It preserves all 14 PRD, 144 FR, 28 NFR, 74 AT, and 15 INV IDs plus all depends_on edges and milestone memberships."
+    },
+    "counts": {
+      "prds": 14,
+      "invariants": 15,
+      "shared_contracts": 7,
+      "functional_requirements": 144,
+      "nonfunctional_requirements": 28,
+      "acceptance_tests": 74
+    }
+  },
+  "project": {
+    "owner": "shand-j",
+    "number": 5,
+    "id": "PVT_kwHOAecCm84Bv_UP",
+    "title": "Project Zero",
+    "url": "https://github.com/users/shand-j/projects/5",
+    "fields": {
+      "Status": {
+        "field_id": "PVTSSF_lAHOAecCm84Bv_UPzht9ZkA",
+        "options": [
+          "Todo",
+          "In progress",
+          "Done",
+          "Ready"
+        ],
+        "assignment_rule": "Lifecycle: Todo -> Ready -> In progress -> Done. Ready = unblocked and authorized for assignment; In progress = actively implemented (Wave 1 authorized by Technical Lead: PRD-001 #2 In progress under PR #20; RAILWAY-SPIKE #16 Ready under PR #19); Todo = gated on depends_on.",
+        "sync_rule": "project_status mirrors the live Project 5 Status at validation time. validate_backlog.py verifies map == live and that live Status, Priority, and Size are valid Project 5 field options (never hardcoded to Ready)."
+      },
+      "Priority": {
+        "field_id": "PVTSSF_lAHOAecCm84Bv_UPzht9ZrM",
+        "options": [
+          "P0",
+          "P1",
+          "P2"
+        ],
+        "assignment_rule": "P0 = Waves 1-4 (M0-M1 Railway-first critical path + spike); P1 = Waves 6-7 (M2-M3); P2 = Wave 8 (M4). Scheduling urgency only; per-requirement must/should priority is preserved in each issue."
+      },
+      "Size": {
+        "field_id": "PVTSSF_lAHOAecCm84Bv_UPzht9ZrQ",
+        "options": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL"
+        ]
+      }
+    }
+  },
+  "milestones": [
+    {
+      "id": "M0",
+      "number": 1,
+      "title": "M0 — Blueprint and contracts",
+      "prds": [
+        "PRD-001"
+      ],
+      "exit_gate": "Contracts, repository skeleton, threat model, and test fixtures are versioned and validated."
+    },
+    {
+      "id": "M1",
+      "number": 2,
+      "title": "M1 — Deterministic instance MVP",
+      "prds": [
+        "PRD-002",
+        "PRD-003",
+        "PRD-004",
+        "PRD-005"
+      ],
+      "exit_gate": "A clean instance runs, cancels, and tears down existing tests reproducibly with complete evidence and no agent dependency."
+    },
+    {
+      "id": "M2",
+      "number": 3,
+      "title": "M2 — Event activation and knowledge",
+      "prds": [
+        "PRD-006",
+        "PRD-007",
+        "PRD-011",
+        "PRD-012"
+      ],
+      "exit_gate": "Signed events trigger deduplicated deterministic work; ingestion resumes from checkpoints; consultant smoke tests pass."
+    },
+    {
+      "id": "M3",
+      "number": 4,
+      "title": "M3 — Proposal-only agent factories",
+      "prds": [
+        "PRD-008",
+        "PRD-009",
+        "PRD-010"
+      ],
+      "exit_gate": "Proposal-only agents produce independently qualified proposals under hard budgets with fail-closed inference and manageable review load."
+    },
+    {
+      "id": "M4",
+      "number": 5,
+      "title": "M4 — Engagement qualification and lifecycle",
+      "prds": [
+        "PRD-013",
+        "PRD-014"
+      ],
+      "exit_gate": "A second consultant can deploy the blueprint; export, restore, handover, rollback, and teardown pass in a clean engagement rehearsal."
+    }
+  ],
+  "waves": [
+    {
+      "wave": 0,
+      "name": "Backlog bootstrap and repository guardrails",
+      "milestone": null,
+      "prds": [],
+      "tracking_items": [],
+      "gate": "Project 5 fields, milestones, labels, 14 PRD issues, Railway spike issue, delivery map, and stdlib validator merged via PR; branch protection requires PR + independent review and blocks self-merge."
+    },
+    {
+      "wave": 1,
+      "name": "Foundation contracts and Railway feasibility spike",
+      "milestone": "M0",
+      "prds": [
+        "PRD-001"
+      ],
+      "tracking_items": [
+        "RAILWAY-SPIKE"
+      ],
+      "gate": "PRD-001 lands the versioned v1.1.0 Railway-first PRD revision, 7 schemas, fixtures, adapter SPIs, threat model, license register, and invariant traceability (AT-001-01..05); spike #16 proves non-root fresh-VM isolation, VM-level default-deny egress, credential scoping, cancellation/reconnect, caps, and cost in coglabs (synthetic resources only)."
+    },
+    {
+      "wave": 2,
+      "name": "Repeatable per-engagement Railway deployment",
+      "milestone": "M1",
+      "prds": [
+        "PRD-002"
+      ],
+      "tracking_items": [],
+      "gate": "Reviewed .railway/railway.ts saved plans deploy independent consultancy-hosted and client-hosted Railway projects; cross-engagement references fail preflight; agents disabled; upgrade/rollback/teardown reconcile inventory (AT-002-01..04)."
+    },
+    {
+      "wave": 3,
+      "name": "Durable Temporal orchestration and sandbox factory preparation",
+      "milestone": "M1",
+      "prds": [
+        "PRD-003",
+        "PRD-004"
+      ],
+      "tracking_items": [],
+      "gate": "PRD-003 lands first (idempotent Temporal workflows, side-effect ledger, waits, cancellation, reconciliation; AT-003-01..05). PRD-004 broker and signed runner profiles may prepare behind PRD-001..003 contracts, but unreviewed execution qualification requires PRD-003 plus spike #16 and passes AT-004-01..05."
+    },
+    {
+      "wave": 4,
+      "name": "Evidence bundles, artifact safety, and M1 feature completeness",
+      "milestone": "M1",
+      "prds": [
+        "PRD-005"
+      ],
+      "tracking_items": [],
+      "gate": "EvidenceBundles, Railway bucket ingestion, hostile-artifact controls, completeness, retention/holds, and backend-independent export/restore pass AT-005-01..05."
+    },
+    {
+      "wave": 5,
+      "name": "M1 independent QA, deterministic rehearsals, and signed release manifest",
+      "milestone": "M1",
+      "prds": [],
+      "tracking_items": [],
+      "gate": "Independent QA (fresh context) reruns AT-001..005 with agents disabled: duplicate submission yields one run, repeated pinned suites agree, active cancellation leaves partial evidence incomplete, worker restart creates no duplicate VM/effect, export restores, upgrade/rollback preserves history, teardown leaves zero owned orphans, and a signed M1 release evidence manifest is emitted."
+    },
+    {
+      "wave": 6,
+      "name": "Event activation, quality knowledge, consultant launch, and operations",
+      "milestone": "M2",
+      "prds": [
+        "PRD-006",
+        "PRD-007",
+        "PRD-012",
+        "PRD-011"
+      ],
+      "tracking_items": [],
+      "gate": "PRD-006 precedes PRD-007 and PRD-012; PRD-011 follows PRD-006 and PRD-007. Signed events trigger deduplicated runs, connectors resume from checkpoints, alerts/runbooks/cost attribution reconcile, and a consultant completes the launch smoke pack (AT-006..007, AT-011..012) before agents are enabled."
+    },
+    {
+      "wave": 7,
+      "name": "Proposal-only agent factories with independent acceptance",
+      "milestone": "M3",
+      "prds": [
+        "PRD-008",
+        "PRD-009",
+        "PRD-010"
+      ],
+      "tracking_items": [],
+      "gate": "PRD-008 fail-closed inference precedes PRD-009 bounded OFS proposal-only workers (no direct Railway/provider API access); PRD-010 independent gates must pass before any agent-originated proposal can be published (AT-008..010)."
+    },
+    {
+      "wave": 8,
+      "name": "Private evaluation, lifecycle handover, and GA release qualification",
+      "milestone": "M4",
+      "prds": [
+        "PRD-014",
+        "PRD-013"
+      ],
+      "tracking_items": [],
+      "gate": "PRD-014 proves signed export, same-engagement restore, Railway project/workspace handover, revocation, and orphan-free teardown; PRD-013 passes adversarial/resilience matrices, second-consultant rehearsal, canary/rollback, and emits the signed GA release evidence manifest (AT-013..014)."
+    }
+  ],
+  "topological_order": [
+    "PRD-001",
+    "PRD-002",
+    "PRD-003",
+    "PRD-004",
+    "PRD-005",
+    "PRD-006",
+    "PRD-007",
+    "PRD-012",
+    "PRD-011",
+    "PRD-008",
+    "PRD-009",
+    "PRD-010",
+    "PRD-014",
+    "PRD-013"
+  ],
+  "prds": [
+    {
+      "prd_id": "PRD-001",
+      "title": "Foundation, Contracts, and Adapter Boundaries",
+      "issue_number": 2,
+      "issue_url": "https://github.com/shand-j/q2/issues/2",
+      "milestone": "M0",
+      "milestone_title": "M0 — Blueprint and contracts",
+      "delivery_wave": 1,
+      "sequence": 1,
+      "dependency_depth": 0,
+      "owner_role": "platform architect",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m0",
+        "priority:p0",
+        "security",
+        "needs-independent-qa",
+        "railway"
+      ],
+      "project_status": "In progress",
+      "project_priority": "P0",
+      "project_size": "L",
+      "depends_on": [],
+      "blocks": [
+        "PRD-002",
+        "PRD-003",
+        "PRD-004",
+        "PRD-005",
+        "PRD-006",
+        "PRD-007",
+        "PRD-008",
+        "PRD-010",
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-005",
+        "INV-008"
+      ],
+      "fr_ids": [
+        "FR-001-01",
+        "FR-001-02",
+        "FR-001-03",
+        "FR-001-04",
+        "FR-001-05",
+        "FR-001-06",
+        "FR-001-07",
+        "FR-001-08"
+      ],
+      "nfr_ids": [
+        "NFR-001-01",
+        "NFR-001-02"
+      ],
+      "at_ids": [
+        "AT-001-01",
+        "AT-001-02",
+        "AT-001-03",
+        "AT-001-04",
+        "AT-001-05"
+      ],
+      "counts": {
+        "functional_requirements": 8,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": true,
+      "at_id_validation_gate": "Validate AT-001-01..AT-001-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-001 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "All contract, adapter, fixture, compatibility, license, and invariant-traceability checks pass in a clean build."
+      ],
+      "assigned_role": "platform architect",
+      "github_assignees": [],
+      "development": {
+        "branch": "feat/prd-001-foundation",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [
+          {
+            "number": 20,
+            "url": "https://github.com/shand-j/q2/pull/20",
+            "state": "OPEN",
+            "head_ref": "feat/prd-001-foundation",
+            "relationship": "Closes #2",
+            "title": "feat(prd-001): Foundation, Contracts, Adapter Boundaries, and Wave 0 Guardrails"
+          }
+        ],
+        "note": "Wave 1 start authorized in parallel with backlog PR #17; assigned to Platform Architect role (owner_role). Candidate v1.1.0 remains proposed until PR #20 merges."
+      }
+    },
+    {
+      "prd_id": "PRD-002",
+      "title": "Independent Instance Deployment and Configuration",
+      "issue_number": 3,
+      "issue_url": "https://github.com/shand-j/q2/issues/3",
+      "milestone": "M1",
+      "milestone_title": "M1 — Deterministic instance MVP",
+      "delivery_wave": 2,
+      "sequence": 2,
+      "dependency_depth": 1,
+      "owner_role": "platform infrastructure engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m1",
+        "priority:p0",
+        "security",
+        "needs-independent-qa",
+        "railway"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P0",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-001"
+      ],
+      "blocks": [
+        "PRD-003",
+        "PRD-004",
+        "PRD-005",
+        "PRD-006",
+        "PRD-007",
+        "PRD-008",
+        "PRD-011",
+        "PRD-012",
+        "PRD-013",
+        "PRD-014"
+      ],
+      "invariants": [
+        "INV-001",
+        "INV-002",
+        "INV-009",
+        "INV-011"
+      ],
+      "fr_ids": [
+        "FR-002-01",
+        "FR-002-02",
+        "FR-002-03",
+        "FR-002-04",
+        "FR-002-05",
+        "FR-002-06",
+        "FR-002-07",
+        "FR-002-08",
+        "FR-002-09"
+      ],
+      "nfr_ids": [
+        "NFR-002-01",
+        "NFR-002-02"
+      ],
+      "at_ids": [
+        "AT-002-01",
+        "AT-002-02",
+        "AT-002-03",
+        "AT-002-04"
+      ],
+      "counts": {
+        "functional_requirements": 9,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 4
+      },
+      "railway_first_scope": true,
+      "at_id_validation_gate": "Validate AT-002-01..AT-002-04 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-002 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "Two clean profiles deploy independently, negative destination checks fail closed, and lifecycle inventory reconciles exactly."
+      ]
+    },
+    {
+      "prd_id": "PRD-003",
+      "title": "Durable Orchestration and Side-Effect Ownership",
+      "issue_number": 4,
+      "issue_url": "https://github.com/shand-j/q2/issues/4",
+      "milestone": "M1",
+      "milestone_title": "M1 — Deterministic instance MVP",
+      "delivery_wave": 3,
+      "sequence": 3,
+      "dependency_depth": 2,
+      "owner_role": "workflow engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m1",
+        "priority:p0",
+        "security",
+        "needs-independent-qa",
+        "railway"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P0",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002"
+      ],
+      "blocks": [
+        "PRD-004",
+        "PRD-006",
+        "PRD-009",
+        "PRD-011",
+        "PRD-012",
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-004",
+        "INV-005",
+        "INV-008",
+        "INV-009"
+      ],
+      "fr_ids": [
+        "FR-003-01",
+        "FR-003-02",
+        "FR-003-03",
+        "FR-003-04",
+        "FR-003-05",
+        "FR-003-06",
+        "FR-003-07",
+        "FR-003-08",
+        "FR-003-09",
+        "FR-003-10"
+      ],
+      "nfr_ids": [
+        "NFR-003-01",
+        "NFR-003-02"
+      ],
+      "at_ids": [
+        "AT-003-01",
+        "AT-003-02",
+        "AT-003-03",
+        "AT-003-04",
+        "AT-003-05"
+      ],
+      "counts": {
+        "functional_requirements": 10,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": true,
+      "at_id_validation_gate": "Validate AT-003-01..AT-003-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-003 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "Restart, duplicate, unknown-outcome, budget, approval, cancellation, and reconciliation suites pass against the selected orchestration backend."
+      ]
+    },
+    {
+      "prd_id": "PRD-004",
+      "title": "Sandboxed Deterministic Test-Execution Factory",
+      "issue_number": 5,
+      "issue_url": "https://github.com/shand-j/q2/issues/5",
+      "milestone": "M1",
+      "milestone_title": "M1 — Deterministic instance MVP",
+      "delivery_wave": 3,
+      "sequence": 4,
+      "dependency_depth": 3,
+      "owner_role": "test platform engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m1",
+        "priority:p0",
+        "security",
+        "needs-independent-qa",
+        "railway"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P0",
+      "project_size": "XL",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-003"
+      ],
+      "blocks": [
+        "PRD-005",
+        "PRD-006",
+        "PRD-009",
+        "PRD-010",
+        "PRD-012",
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-003",
+        "INV-007",
+        "INV-009",
+        "INV-010",
+        "INV-013"
+      ],
+      "fr_ids": [
+        "FR-004-01",
+        "FR-004-02",
+        "FR-004-03",
+        "FR-004-04",
+        "FR-004-05",
+        "FR-004-06",
+        "FR-004-07",
+        "FR-004-08",
+        "FR-004-09",
+        "FR-004-10",
+        "FR-004-11",
+        "FR-004-12"
+      ],
+      "nfr_ids": [
+        "NFR-004-01",
+        "NFR-004-02"
+      ],
+      "at_ids": [
+        "AT-004-01",
+        "AT-004-02",
+        "AT-004-03",
+        "AT-004-04",
+        "AT-004-05"
+      ],
+      "counts": {
+        "functional_requirements": 12,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": true,
+      "at_id_validation_gate": "Validate AT-004-01..AT-004-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-004 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "The synthetic workload matrix runs reproducibly through the selected backend and the adversarial sandbox suite passes with agents disabled."
+      ]
+    },
+    {
+      "prd_id": "PRD-005",
+      "title": "Evidence Bundles, Artifact Storage, and Run History",
+      "issue_number": 6,
+      "issue_url": "https://github.com/shand-j/q2/issues/6",
+      "milestone": "M1",
+      "milestone_title": "M1 — Deterministic instance MVP",
+      "delivery_wave": 4,
+      "sequence": 5,
+      "dependency_depth": 4,
+      "owner_role": "evidence and reporting engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m1",
+        "priority:p0",
+        "security",
+        "needs-independent-qa",
+        "railway"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P0",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-004"
+      ],
+      "blocks": [
+        "PRD-006",
+        "PRD-007",
+        "PRD-009",
+        "PRD-010",
+        "PRD-011",
+        "PRD-012",
+        "PRD-013",
+        "PRD-014"
+      ],
+      "invariants": [
+        "INV-007",
+        "INV-013"
+      ],
+      "fr_ids": [
+        "FR-005-01",
+        "FR-005-02",
+        "FR-005-03",
+        "FR-005-04",
+        "FR-005-05",
+        "FR-005-06",
+        "FR-005-07",
+        "FR-005-08",
+        "FR-005-09"
+      ],
+      "nfr_ids": [
+        "NFR-005-01",
+        "NFR-005-02"
+      ],
+      "at_ids": [
+        "AT-005-01",
+        "AT-005-02",
+        "AT-005-03",
+        "AT-005-04",
+        "AT-005-05"
+      ],
+      "counts": {
+        "functional_requirements": 9,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": true,
+      "at_id_validation_gate": "Validate AT-005-01..AT-005-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-005 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "Evidence lineage, integrity, completeness, hostile-content, retention, export, and restore checks pass for all initial runner profiles."
+      ]
+    },
+    {
+      "prd_id": "PRD-006",
+      "title": "Webhook Gateway, Event Routing, and Replay",
+      "issue_number": 7,
+      "issue_url": "https://github.com/shand-j/q2/issues/7",
+      "milestone": "M2",
+      "milestone_title": "M2 — Event activation and knowledge",
+      "delivery_wave": 6,
+      "sequence": 6,
+      "dependency_depth": 5,
+      "owner_role": "integration engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m2",
+        "priority:p1",
+        "security"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "M",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-003",
+        "PRD-004",
+        "PRD-005"
+      ],
+      "blocks": [
+        "PRD-007",
+        "PRD-011",
+        "PRD-012",
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-005"
+      ],
+      "fr_ids": [
+        "FR-006-01",
+        "FR-006-02",
+        "FR-006-03",
+        "FR-006-04",
+        "FR-006-05",
+        "FR-006-06",
+        "FR-006-07",
+        "FR-006-08",
+        "FR-006-09",
+        "FR-006-10",
+        "FR-006-11"
+      ],
+      "nfr_ids": [
+        "NFR-006-01",
+        "NFR-006-02"
+      ],
+      "at_ids": [
+        "AT-006-01",
+        "AT-006-02",
+        "AT-006-03",
+        "AT-006-04",
+        "AT-006-05",
+        "AT-006-06"
+      ],
+      "counts": {
+        "functional_requirements": 11,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 6
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-006-01..AT-006-06 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-006 complete.",
+      "independent_qa_required": false,
+      "done_when": [
+        "Signed pull-request and CI events drive deterministic runs end to end, while forgery, duplicate, storm, replay, and polling tests pass."
+      ]
+    },
+    {
+      "prd_id": "PRD-007",
+      "title": "Checkpointed Ingestion, Quality Knowledge, and ContextBundles",
+      "issue_number": 8,
+      "issue_url": "https://github.com/shand-j/q2/issues/8",
+      "milestone": "M2",
+      "milestone_title": "M2 — Event activation and knowledge",
+      "delivery_wave": 6,
+      "sequence": 7,
+      "dependency_depth": 6,
+      "owner_role": "knowledge and retrieval engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m2",
+        "priority:p1",
+        "security"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-005",
+        "PRD-006"
+      ],
+      "blocks": [
+        "PRD-008",
+        "PRD-009",
+        "PRD-011",
+        "PRD-013",
+        "PRD-014"
+      ],
+      "invariants": [
+        "INV-006",
+        "INV-012"
+      ],
+      "fr_ids": [
+        "FR-007-01",
+        "FR-007-02",
+        "FR-007-03",
+        "FR-007-04",
+        "FR-007-05",
+        "FR-007-06",
+        "FR-007-07",
+        "FR-007-08",
+        "FR-007-09",
+        "FR-007-10",
+        "FR-007-11"
+      ],
+      "nfr_ids": [
+        "NFR-007-01",
+        "NFR-007-02"
+      ],
+      "at_ids": [
+        "AT-007-01",
+        "AT-007-02",
+        "AT-007-03",
+        "AT-007-04",
+        "AT-007-05",
+        "AT-007-06",
+        "AT-007-07"
+      ],
+      "counts": {
+        "functional_requirements": 11,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 7
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-007-01..AT-007-07 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-007 complete.",
+      "independent_qa_required": false,
+      "done_when": [
+        "Repository and CI ingestion are resumable, current context is provenance-complete, stewardship is enforced, and export/restore passes."
+      ]
+    },
+    {
+      "prd_id": "PRD-012",
+      "title": "Observability, Reliability, Security Operations, and Engagement Economics",
+      "issue_number": 13,
+      "issue_url": "https://github.com/shand-j/q2/issues/13",
+      "milestone": "M2",
+      "milestone_title": "M2 — Event activation and knowledge",
+      "delivery_wave": 6,
+      "sequence": 8,
+      "dependency_depth": 6,
+      "owner_role": "reliability and security operations engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m2",
+        "priority:p1",
+        "security"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-002",
+        "PRD-003",
+        "PRD-004",
+        "PRD-005",
+        "PRD-006"
+      ],
+      "blocks": [
+        "PRD-013",
+        "PRD-014"
+      ],
+      "invariants": [
+        "INV-001",
+        "INV-005"
+      ],
+      "fr_ids": [
+        "FR-012-01",
+        "FR-012-02",
+        "FR-012-03",
+        "FR-012-04",
+        "FR-012-05",
+        "FR-012-06",
+        "FR-012-07",
+        "FR-012-08",
+        "FR-012-09",
+        "FR-012-10"
+      ],
+      "nfr_ids": [
+        "NFR-012-01",
+        "NFR-012-02"
+      ],
+      "at_ids": [
+        "AT-012-01",
+        "AT-012-02",
+        "AT-012-03",
+        "AT-012-04",
+        "AT-012-05"
+      ],
+      "counts": {
+        "functional_requirements": 10,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-012-01..AT-012-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-012 complete.",
+      "independent_qa_required": false,
+      "done_when": [
+        "Correlation, outage, alerting, incident, capacity, cost-reconciliation, and outcome-attribution rehearsals pass on a synthetic instance."
+      ]
+    },
+    {
+      "prd_id": "PRD-011",
+      "title": "Consultant Launch Console, Review Queue, and QE Playbooks",
+      "issue_number": 12,
+      "issue_url": "https://github.com/shand-j/q2/issues/12",
+      "milestone": "M2",
+      "milestone_title": "M2 — Event activation and knowledge",
+      "delivery_wave": 6,
+      "sequence": 9,
+      "dependency_depth": 7,
+      "owner_role": "consultant experience engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m2",
+        "priority:p1",
+        "security"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-002",
+        "PRD-003",
+        "PRD-005",
+        "PRD-006",
+        "PRD-007"
+      ],
+      "blocks": [
+        "PRD-013",
+        "PRD-014"
+      ],
+      "invariants": [],
+      "fr_ids": [
+        "FR-011-01",
+        "FR-011-02",
+        "FR-011-03",
+        "FR-011-04",
+        "FR-011-05",
+        "FR-011-06",
+        "FR-011-07",
+        "FR-011-08",
+        "FR-011-09",
+        "FR-011-10"
+      ],
+      "nfr_ids": [
+        "NFR-011-01",
+        "NFR-011-02"
+      ],
+      "at_ids": [
+        "AT-011-01",
+        "AT-011-02",
+        "AT-011-03",
+        "AT-011-04"
+      ],
+      "counts": {
+        "functional_requirements": 10,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 4
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-011-01..AT-011-04 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-011 complete.",
+      "independent_qa_required": false,
+      "done_when": [
+        "A second consultant launches and operates a clean synthetic instance, passes the smoke pack, and completes selected playbooks within review-capacity limits."
+      ]
+    },
+    {
+      "prd_id": "PRD-008",
+      "title": "Per-Instance Inference Adapter and Budget Enforcement",
+      "issue_number": 9,
+      "issue_url": "https://github.com/shand-j/q2/issues/9",
+      "milestone": "M3",
+      "milestone_title": "M3 — Proposal-only agent factories",
+      "delivery_wave": 7,
+      "sequence": 10,
+      "dependency_depth": 7,
+      "owner_role": "AI platform engineer",
+      "requirement_priority": "must_for_agentic_qe_release",
+      "labels": [
+        "prd",
+        "m3",
+        "priority:p1",
+        "security"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "M",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-007"
+      ],
+      "blocks": [
+        "PRD-009",
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-003",
+        "INV-011"
+      ],
+      "fr_ids": [
+        "FR-008-01",
+        "FR-008-02",
+        "FR-008-03",
+        "FR-008-04",
+        "FR-008-05",
+        "FR-008-06",
+        "FR-008-07",
+        "FR-008-08",
+        "FR-008-09"
+      ],
+      "nfr_ids": [
+        "NFR-008-01",
+        "NFR-008-02"
+      ],
+      "at_ids": [
+        "AT-008-01",
+        "AT-008-02",
+        "AT-008-03",
+        "AT-008-04",
+        "AT-008-05"
+      ],
+      "counts": {
+        "functional_requirements": 9,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-008-01..AT-008-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-008 complete.",
+      "independent_qa_required": false,
+      "done_when": [
+        "Direct and optional gateway adapters pass route, data-class, fail-closed, budget, lineage, qualification, and rollback tests."
+      ]
+    },
+    {
+      "prd_id": "PRD-009",
+      "title": "Proposal-Only Test-Automation and Exploratory Agent Factory",
+      "issue_number": 10,
+      "issue_url": "https://github.com/shand-j/q2/issues/10",
+      "milestone": "M3",
+      "milestone_title": "M3 — Proposal-only agent factories",
+      "delivery_wave": 7,
+      "sequence": 11,
+      "dependency_depth": 8,
+      "owner_role": "agentic QE engineer",
+      "requirement_priority": "must_for_agentic_qe_release_after_deterministic_qualification",
+      "labels": [
+        "prd",
+        "m3",
+        "priority:p1",
+        "security"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "XL",
+      "depends_on": [
+        "PRD-003",
+        "PRD-004",
+        "PRD-005",
+        "PRD-007",
+        "PRD-008"
+      ],
+      "blocks": [
+        "PRD-010",
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-003",
+        "INV-008",
+        "INV-014"
+      ],
+      "fr_ids": [
+        "FR-009-01",
+        "FR-009-02",
+        "FR-009-03",
+        "FR-009-04",
+        "FR-009-05",
+        "FR-009-06",
+        "FR-009-07",
+        "FR-009-08",
+        "FR-009-09",
+        "FR-009-10",
+        "FR-009-11",
+        "FR-009-12"
+      ],
+      "nfr_ids": [
+        "NFR-009-01",
+        "NFR-009-02"
+      ],
+      "at_ids": [
+        "AT-009-01",
+        "AT-009-02",
+        "AT-009-03",
+        "AT-009-04",
+        "AT-009-05",
+        "AT-009-06"
+      ],
+      "counts": {
+        "functional_requirements": 12,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 6
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-009-01..AT-009-06 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-009 complete.",
+      "independent_qa_required": false,
+      "done_when": [
+        "Proposal-only changed-code tests and one bounded exploration profile pass private qualification with hard scope, budget, evidence, and disablement controls."
+      ]
+    },
+    {
+      "prd_id": "PRD-010",
+      "title": "Independent Quality Gates, Acceptance, and Proposal Publication",
+      "issue_number": 11,
+      "issue_url": "https://github.com/shand-j/q2/issues/11",
+      "milestone": "M3",
+      "milestone_title": "M3 — Proposal-only agent factories",
+      "delivery_wave": 7,
+      "sequence": 12,
+      "dependency_depth": 9,
+      "owner_role": "QE quality architect",
+      "requirement_priority": "must_for_agent_authoring",
+      "labels": [
+        "prd",
+        "m3",
+        "priority:p1",
+        "security",
+        "needs-independent-qa"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P1",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-001",
+        "PRD-004",
+        "PRD-005",
+        "PRD-009"
+      ],
+      "blocks": [
+        "PRD-013"
+      ],
+      "invariants": [
+        "INV-006",
+        "INV-013",
+        "INV-014"
+      ],
+      "fr_ids": [
+        "FR-010-01",
+        "FR-010-02",
+        "FR-010-03",
+        "FR-010-04",
+        "FR-010-05",
+        "FR-010-06",
+        "FR-010-07",
+        "FR-010-08",
+        "FR-010-09",
+        "FR-010-10",
+        "FR-010-11",
+        "FR-010-12"
+      ],
+      "nfr_ids": [
+        "NFR-010-01",
+        "NFR-010-02"
+      ],
+      "at_ids": [
+        "AT-010-01",
+        "AT-010-02",
+        "AT-010-03",
+        "AT-010-04",
+        "AT-010-05",
+        "AT-010-06"
+      ],
+      "counts": {
+        "functional_requirements": 12,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 6
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-010-01..AT-010-06 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-010 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "Independent gates prevent self-acceptance and incomplete evidence, and review/publication semantics pass reproduction, stability, oracle, and idempotency tests."
+      ]
+    },
+    {
+      "prd_id": "PRD-014",
+      "title": "Export, Restore, Handover, and Verified Teardown",
+      "issue_number": 15,
+      "issue_url": "https://github.com/shand-j/q2/issues/15",
+      "milestone": "M4",
+      "milestone_title": "M4 — Engagement qualification and lifecycle",
+      "delivery_wave": 8,
+      "sequence": 13,
+      "dependency_depth": 8,
+      "owner_role": "engagement lifecycle engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m4",
+        "priority:p2",
+        "security",
+        "needs-independent-qa"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P2",
+      "project_size": "L",
+      "depends_on": [
+        "PRD-002",
+        "PRD-005",
+        "PRD-007",
+        "PRD-011",
+        "PRD-012"
+      ],
+      "blocks": [],
+      "invariants": [
+        "INV-015"
+      ],
+      "fr_ids": [
+        "FR-014-01",
+        "FR-014-02",
+        "FR-014-03",
+        "FR-014-04",
+        "FR-014-05",
+        "FR-014-06",
+        "FR-014-07",
+        "FR-014-08",
+        "FR-014-09"
+      ],
+      "nfr_ids": [
+        "NFR-014-01",
+        "NFR-014-02"
+      ],
+      "at_ids": [
+        "AT-014-01",
+        "AT-014-02",
+        "AT-014-03",
+        "AT-014-04",
+        "AT-014-05"
+      ],
+      "counts": {
+        "functional_requirements": 9,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 5
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-014-01..AT-014-05 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-014 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "Export integrity, restore, client handover, retention, revocation, orphan reconciliation, and signed closure all pass in rehearsal."
+      ]
+    },
+    {
+      "prd_id": "PRD-013",
+      "title": "Private Evaluation, Release Qualification, and Blueprint Promotion",
+      "issue_number": 14,
+      "issue_url": "https://github.com/shand-j/q2/issues/14",
+      "milestone": "M4",
+      "milestone_title": "M4 — Engagement qualification and lifecycle",
+      "delivery_wave": 8,
+      "sequence": 14,
+      "dependency_depth": 10,
+      "owner_role": "evaluation and release engineer",
+      "requirement_priority": "must",
+      "labels": [
+        "prd",
+        "m4",
+        "priority:p2",
+        "security",
+        "needs-independent-qa"
+      ],
+      "project_status": "Todo",
+      "project_priority": "P2",
+      "project_size": "XL",
+      "depends_on": [
+        "PRD-001",
+        "PRD-002",
+        "PRD-003",
+        "PRD-004",
+        "PRD-005",
+        "PRD-006",
+        "PRD-007",
+        "PRD-008",
+        "PRD-009",
+        "PRD-010",
+        "PRD-011",
+        "PRD-012"
+      ],
+      "blocks": [],
+      "invariants": [
+        "INV-002",
+        "INV-007",
+        "INV-010",
+        "INV-015"
+      ],
+      "fr_ids": [
+        "FR-013-01",
+        "FR-013-02",
+        "FR-013-03",
+        "FR-013-04",
+        "FR-013-05",
+        "FR-013-06",
+        "FR-013-07",
+        "FR-013-08",
+        "FR-013-09",
+        "FR-013-10",
+        "FR-013-11",
+        "FR-013-12"
+      ],
+      "nfr_ids": [
+        "NFR-013-01",
+        "NFR-013-02"
+      ],
+      "at_ids": [
+        "AT-013-01",
+        "AT-013-02",
+        "AT-013-03",
+        "AT-013-04",
+        "AT-013-05",
+        "AT-013-06"
+      ],
+      "counts": {
+        "functional_requirements": 12,
+        "nonfunctional_requirements": 2,
+        "acceptance_tests": 6
+      },
+      "railway_first_scope": false,
+      "at_id_validation_gate": "Validate AT-013-01..AT-013-06 against the v1.1.0 PRD revision landed in PRD-001 before marking PRD-013 complete.",
+      "independent_qa_required": true,
+      "done_when": [
+        "The release harness produces repeatable private evidence and blocks critical failures; a second consultant and rollback rehearsal pass."
+      ]
+    }
+  ],
+  "tracking_items": [
+    {
+      "id": "RAILWAY-SPIKE",
+      "title": "Railway feasibility spike: sandbox isolation, default-deny egress, and credential scoping",
+      "issue_number": 16,
+      "issue_url": "https://github.com/shand-j/q2/issues/16",
+      "milestone": "M0",
+      "milestone_title": "M0 — Blueprint and contracts",
+      "delivery_wave": 1,
+      "owner_role": "platform infrastructure engineer",
+      "labels": [
+        "railway-spike",
+        "security",
+        "priority:p0",
+        "m0",
+        "needs-independent-qa"
+      ],
+      "project_status": "Ready",
+      "project_priority": "P0",
+      "project_size": "M",
+      "related_prds": [
+        "PRD-001",
+        "PRD-004"
+      ],
+      "gates": [
+        "PRD-004"
+      ],
+      "environment_boundary": "Synthetic validation resources only in authorized coglabs project; never touch or read the coglabs website.",
+      "blocking_rule": "If fresh-VM non-root isolation, VM-level default-deny destination egress (metadata, Railway control APIs, private services, arbitrary internet), task-scoped credential absence, or lifecycle cleanup cannot be independently demonstrated, block Railway unreviewed execution; do not weaken INV-007/009/010 or claim M1 compliance.",
+      "assigned_role": "platform infrastructure engineer",
+      "github_assignees": [],
+      "development": {
+        "branch": "spike/railway-feasibility",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [
+          {
+            "number": 19,
+            "url": "https://github.com/shand-j/q2/pull/19",
+            "state": "OPEN",
+            "head_ref": "spike/railway-feasibility",
+            "relationship": "Refs #16",
+            "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
+          }
+        ],
+        "note": "PR #19 passed local Docker default-deny egress proofs (LOCAL-01..07); live Railway SPIKE-01..12 exited 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS pending a scoped RAILWAY_TOKEN in a synthetic coglabs validation environment. PRD-004 unreviewed execution remains blocked."
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "id": "INV-001",
+      "rule": "Every runtime resource, identity, secret, queue, database, bucket, cache, and retention policy belongs to exactly one engagement instance.",
+      "implementing_prds": [
+        "PRD-002",
+        "PRD-012"
+      ],
+      "acceptance_tests": [
+        "AT-002-01",
+        "AT-002-02",
+        "AT-012-05"
+      ]
+    },
+    {
+      "id": "INV-002",
+      "rule": "A clean deployment must never restore or copy runtime state from another engagement.",
+      "implementing_prds": [
+        "PRD-002",
+        "PRD-013"
+      ],
+      "acceptance_tests": [
+        "AT-002-01",
+        "AT-013-05"
+      ]
+    },
+    {
+      "id": "INV-003",
+      "rule": "Deterministic execution and evidence must work with all agent and model features disabled.",
+      "implementing_prds": [
+        "PRD-004",
+        "PRD-008",
+        "PRD-009"
+      ],
+      "acceptance_tests": [
+        "AT-004-01",
+        "AT-008-02",
+        "AT-009-04"
+      ]
+    },
+    {
+      "id": "INV-004",
+      "rule": "Exactly one durable workflow owner is assigned to each external side effect; nested retry domains must not repeat that effect.",
+      "implementing_prds": [
+        "PRD-003"
+      ],
+      "acceptance_tests": [
+        "AT-003-01",
+        "AT-003-02"
+      ]
+    },
+    {
+      "id": "INV-005",
+      "rule": "Provider delivery ID, payload hash, event ID, intent ID, RunSpec idempotency key, run ID, and attempt number are propagated where applicable.",
+      "implementing_prds": [
+        "PRD-001",
+        "PRD-003",
+        "PRD-006",
+        "PRD-012"
+      ],
+      "acceptance_tests": [
+        "AT-001-03",
+        "AT-003-01",
+        "AT-006-03",
+        "AT-012-01"
+      ]
+    },
+    {
+      "id": "INV-006",
+      "rule": "Agents may create observations, candidates, patches, and findings, but may not accept their own proposals or promote business oracles.",
+      "implementing_prds": [
+        "PRD-007",
+        "PRD-010"
+      ],
+      "acceptance_tests": [
+        "AT-007-04",
+        "AT-010-01"
+      ]
+    },
+    {
+      "id": "INV-007",
+      "rule": "Repository content, generated code, dependencies, browser content, test data, signals, artifacts, and tool descriptions are untrusted input.",
+      "implementing_prds": [
+        "PRD-004",
+        "PRD-005",
+        "PRD-013"
+      ],
+      "acceptance_tests": [
+        "AT-004-03",
+        "AT-005-04",
+        "AT-013-02"
+      ]
+    },
+    {
+      "id": "INV-008",
+      "rule": "Policy is enforced by deterministic services outside prompts and outside model-generated content.",
+      "implementing_prds": [
+        "PRD-001",
+        "PRD-003",
+        "PRD-009"
+      ],
+      "acceptance_tests": [
+        "AT-001-02",
+        "AT-003-03",
+        "AT-009-04"
+      ]
+    },
+    {
+      "id": "INV-009",
+      "rule": "Sandbox credentials are short-lived, task-scoped, audience-restricted, and revoked at termination; service-account token automount is disabled by default.",
+      "implementing_prds": [
+        "PRD-002",
+        "PRD-003",
+        "PRD-004"
+      ],
+      "acceptance_tests": [
+        "AT-002-02",
+        "AT-003-05",
+        "AT-004-03"
+      ]
+    },
+    {
+      "id": "INV-010",
+      "rule": "Network egress is default-deny with explicit destination policies; cloud metadata and Kubernetes API access are denied unless separately approved.",
+      "implementing_prds": [
+        "PRD-004",
+        "PRD-013"
+      ],
+      "acceptance_tests": [
+        "AT-004-03",
+        "AT-013-02"
+      ]
+    },
+    {
+      "id": "INV-011",
+      "rule": "Client-provided inference never silently falls back to consultancy or public inference; chat and embedding routes are declared separately.",
+      "implementing_prds": [
+        "PRD-002",
+        "PRD-008"
+      ],
+      "acceptance_tests": [
+        "AT-002-03",
+        "AT-008-02"
+      ]
+    },
+    {
+      "id": "INV-012",
+      "rule": "Knowledge is instance-local. Agent-generated knowledge is candidate-only until an authorized steward promotes it.",
+      "implementing_prds": [
+        "PRD-007"
+      ],
+      "acceptance_tests": [
+        "AT-007-03",
+        "AT-007-04",
+        "AT-007-06"
+      ]
+    },
+    {
+      "id": "INV-013",
+      "rule": "A run is complete only when every required shard has a terminal classification and every required artifact is present or explicitly recorded as missing.",
+      "implementing_prds": [
+        "PRD-004",
+        "PRD-005",
+        "PRD-010"
+      ],
+      "acceptance_tests": [
+        "AT-004-05",
+        "AT-005-03",
+        "AT-010-02"
+      ]
+    },
+    {
+      "id": "INV-014",
+      "rule": "Generated output is a pull request, issue, report, recommendation, or quarantine record, never an automatic production deployment.",
+      "implementing_prds": [
+        "PRD-009",
+        "PRD-010"
+      ],
+      "acceptance_tests": [
+        "AT-009-04",
+        "AT-010-06"
+      ]
+    },
+    {
+      "id": "INV-015",
+      "rule": "Export, restore, handover, and teardown are tested lifecycle operations, not deferred documentation tasks.",
+      "implementing_prds": [
+        "PRD-013",
+        "PRD-014"
+      ],
+      "acceptance_tests": [
+        "AT-013-05",
+        "AT-014-02",
+        "AT-014-05"
+      ]
+    }
+  ]
+}
