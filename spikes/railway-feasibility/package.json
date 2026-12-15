@@ -1,0 +1,25 @@
+{
+  "name": "q2-railway-feasibility-spike",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Railway Sandbox feasibility probe suite and local Docker nftables/privilege-drop proof harness (Issue #16)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "preflight": "node dist/cli.js preflight",
+    "probe": "node dist/cli.js probe",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "local:proof": "bash local/run-local-proof.sh"
+  },
+  "dependencies": {
+    "railway": "3.22.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.0",
+    "typescript": "5.8.3"
+  }
+}

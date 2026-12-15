@@ -1,0 +1,72 @@
+table inet qaas_egress {
+    set allowed_v4 {
+        type ipv4_addr
+        flags interval
+        elements = { {{ALLOWED_V4}} }
+    }
+
+    set allowed_v6 {
+        type ipv6_addr
+        flags interval
+        elements = { {{ALLOWED_V6}} }
+    }
+
+    set allowed_tcp_ports {
+        type inet_service
+        flags interval
+        elements = { {{ALLOWED_TCP_PORTS}} }
+    }
+
+    set allowed_udp_ports {
+        type inet_service
+        flags interval
+        elements = { {{ALLOWED_UDP_PORTS}} }
+    }
+
+    set denied_control_v4 {
+        type ipv4_addr
+        flags interval
+        elements = { {{DENIED_CONTROL_V4}} }
+    }
+
+    set denied_control_v6 {
+        type ipv6_addr
+        flags interval
+        elements = { {{DENIED_CONTROL_V6}} }
+    }
+
+    set metadata_v4 {
+        type ipv4_addr
+        flags interval
+        elements = { 169.254.169.254, 100.100.100.200, 192.0.0.192, 168.63.129.16, 169.254.0.0/16, 100.64.0.0/10 }
+    }
+
+    set private_v4 {
+        type ipv4_addr
+        flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }
+    }
+
+    chain output {
+        type filter hook output priority filter; policy drop;
+
+        ct state invalid counter log prefix "qaas-egress-invalid: " drop
+        ct state established,related accept
+
+        ip daddr @metadata_v4 counter log prefix "qaas-egress-deny-metadata: " reject with icmp type host-unreachable
+        ip6 daddr { ::/128, ::1/128, fe80::/10, fc00::/7, ff00::/8 } counter log prefix "qaas-egress-deny-private6: " reject
+
+        ip daddr @denied_control_v4 counter log prefix "qaas-egress-deny-control: " reject with icmp type host-unreachable
+        ip6 daddr @denied_control_v6 counter log prefix "qaas-egress-deny-control6: " reject
+
+        ip daddr @allowed_v4 tcp dport @allowed_tcp_ports ct state new counter log prefix "qaas-egress-allow: " accept
+        ip6 daddr @allowed_v6 tcp dport @allowed_tcp_ports ct state new counter log prefix "qaas-egress-allow6: " accept
+        ip daddr @allowed_v4 udp dport @allowed_udp_ports ct state new counter accept
+        ip6 daddr @allowed_v6 udp dport @allowed_udp_ports ct state new counter accept
+
+        ip daddr @private_v4 counter log prefix "qaas-egress-deny-private: " reject with icmp type host-unreachable
+        oifname "lo" counter log prefix "qaas-egress-deny-loopback: " drop
+
+        counter log prefix "qaas-egress-deny-default: " drop
+    }
+}
