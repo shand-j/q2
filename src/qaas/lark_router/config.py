@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from qaas.contracts.common import ContractModel
@@ -21,7 +21,7 @@ DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "qaas" / "lark-router"
 class LarkRoutingConfig(ContractModel):
     """Subset of ops/lark/q2-routing.json used by the router."""
 
-    model_config = {"extra": "ignore"}
+    model_config = ConfigDict(extra="ignore")
 
     schema_version: str
     cto: dict[str, str]
