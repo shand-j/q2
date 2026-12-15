@@ -29,6 +29,13 @@ def write_yaml(path: Path, data: dict[str, Any]) -> None:
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
+def _is_readable_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 @pytest.fixture
 def consultancy_ic(fixtures_dir: Path) -> dict[str, Any]:
     return json.loads(
@@ -159,7 +166,7 @@ def test_validate_ofs_cli_and_upstream_reference(
     upstream_copy = tmp_path / "upstream"
     upstream_copy.mkdir()
     real_upstream = Path("/root/upstream-ref/ofs-v0.2.0")
-    if real_upstream.is_dir():
+    if _is_readable_dir(real_upstream):
         ok = subprocess.run(
             [sys.executable, str(script), "--upstream-ref", str(real_upstream)],
             capture_output=True,
