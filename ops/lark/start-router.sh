@@ -22,15 +22,24 @@ if [[ -f "${PID_FILE}" ]]; then
 fi
 
 cd "${WORKTREE}"
+
+ROUTING_CONFIG="${WORKTREE}/ops/lark/q2-routing.json"
+if [[ ! -f "${ROUTING_CONFIG}" ]]; then
+  mkdir -p "$(dirname "${ROUTING_CONFIG}")"
+  git -C "${WORKTREE}" show remotes/origin/ops/lark-collaboration:ops/lark/q2-routing.json >"${ROUTING_CONFIG}"
+fi
+
 export QAAS_LARK_ROUTER_REPO_PATH="${REPO}"
 export QAAS_LARK_ROUTER_WORKTREE_PATH="${WORKTREE}"
+export QAAS_LARK_ROUTER_ROUTING_CONFIG_PATH="${ROUTING_CONFIG}"
 export QAAS_LARK_ROUTER_STATE_DIR="${STATE_DIR}"
 export QAAS_LARK_ROUTER_KIMI_BIN="/root/.kimi-code/bin/kimi"
 export QAAS_LARK_ROUTER_LARK_CLI_BIN="lark-cli"
 
 LOG_FILE="${LOG_DIR}/lark-router.log"
 PYTHONPATH="${WORKTREE}/src:${PYTHONPATH:-}"
-exec nohup "${REPO}/.venv/bin/python" -m qaas.lark_router.cli run >"${LOG_FILE}" 2>&1 &
+VENV_PYTHON="${WORKTREE}/.venv/bin/python"
+exec nohup "${VENV_PYTHON}" -m qaas.lark_router.cli >"${LOG_FILE}" 2>&1 &
 echo $! >"${PID_FILE}"
 chmod 600 "${PID_FILE}"
 

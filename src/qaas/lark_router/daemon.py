@@ -60,9 +60,9 @@ class LarkEventConsumer:
                 argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE,
                 text=True,
                 bufsize=1,
-                stdin=subprocess.DEVNULL,
             )
             self._ready.clear()
 

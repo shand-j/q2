@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,8 @@ DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "qaas" / "lark-router"
 
 class LarkRoutingConfig(ContractModel):
     """Subset of ops/lark/q2-routing.json used by the router."""
+
+    model_config = {"extra": "ignore"}
 
     schema_version: str
     cto: dict[str, str]
@@ -79,11 +82,20 @@ class RouterSettings(BaseSettings):
         return Path(os.path.expandvars(str(value))).expanduser()
 
     @model_validator(mode="after")
+    def _resolve_relative_paths(self) -> RouterSettings:
+        if not self.routing_config_path.is_absolute():
+            self.routing_config_path = self.repo_path / self.routing_config_path
+        if not self.state_dir.is_absolute():
+            self.state_dir = self.repo_path / self.state_dir
+        return self
+
+    @model_validator(mode="after")
     def _check_binaries(self) -> RouterSettings:
         for name in ("kimi_bin", "lark_cli_bin"):
             path = getattr(self, name)
-            if not path.exists():
-                msg = f"{name} does not exist: {path}"
+            resolved = Path(shutil.which(str(path)) or path)
+            if not resolved.exists():
+                msg = f"{name} is not executable or does not exist: {path}"
                 raise ValueError(msg)
         return self
 
