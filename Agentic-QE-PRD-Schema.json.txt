@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.internal/schemas/agentic-qe-prd-bundle-1.0.0.schema.json",
+  "title": "Per-Engagement Agentic QE PRD Bundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "bundle", "architecture", "global_invariants", "shared_contracts", "milestones", "prds", "invariant_traceability", "build_completion_rule"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0.0"},
+    "bundle": {
+      "type": "object",
+      "required": ["id", "title", "version", "status", "source_document", "canonical_format", "prd_count", "intended_consumers", "interpretation"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "title": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+        "status": {"type": "string", "enum": ["draft", "ready_for_estimation", "approved", "deprecated"]},
+        "architecture_revision": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "source_document": {"type": "string", "minLength": 1},
+        "canonical_format": {"type": "string", "enum": ["yaml", "json"]},
+        "prd_count": {"type": "integer", "const": 14},
+        "intended_consumers": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "interpretation": {"type": "string", "minLength": 1}
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "required": ["deployment_unit", "reusable_assets", "forbidden_runtime_dependencies", "default_components", "activation_order"],
+      "properties": {
+        "deployment_unit": {"type": "string", "const": "one independent infrastructure instance per client engagement"},
+        "reusable_assets": {"$ref": "#/$defs/nonEmptyStringArray"},
+        "forbidden_runtime_dependencies": {"$ref": "#/$defs/nonEmptyStringArray"},
+        "default_components": {"type": "object", "minProperties": 1},
+        "activation_order": {"$ref": "#/$defs/nonEmptyStringArray"}
+      }
+    },
+    "global_invariants": {
+      "type": "array",
+      "minItems": 15,
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "rule"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^INV-[0-9]{3}$"},
+          "rule": {"type": "string", "minLength": 20}
+        }
+      }
+    },
+    "shared_contracts": {
+      "type": "object",
+      "required": ["common_rules", "InstanceConfig", "EventEnvelope", "ContextBundle", "RunSpec", "EvidenceBundle", "Proposal", "KnowledgeRecord"],
+      "properties": {
+        "common_rules": {"type": "object"},
+        "InstanceConfig": {"$ref": "#/$defs/contract"},
+        "EventEnvelope": {"$ref": "#/$defs/contract"},
+        "ContextBundle": {"$ref": "#/$defs/contract"},
+        "RunSpec": {"$ref": "#/$defs/contract"},
+        "EvidenceBundle": {"$ref": "#/$defs/contract"},
+        "Proposal": {"$ref": "#/$defs/contract"},
+        "KnowledgeRecord": {"$ref": "#/$defs/contract"}
+      }
+    },
+    "milestones": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "prds", "exit_gate"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^M[0-4]$"},
+          "name": {"type": "string", "minLength": 1},
+          "prds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^PRD-[0-9]{3}$"}},
+          "exit_gate": {"type": "string", "minLength": 20}
+        }
+      }
+    },
+    "prds": {"type": "array", "minItems": 14, "maxItems": 14, "items": {"$ref": "#/$defs/prd"}},
+    "invariant_traceability": {
+      "type": "array",
+      "minItems": 15,
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["invariant", "implementing_prds", "acceptance_tests"],
+        "properties": {
+          "invariant": {"type": "string", "pattern": "^INV-[0-9]{3}$"},
+          "implementing_prds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^PRD-[0-9]{3}$"}},
+          "acceptance_tests": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^AT-[0-9]{3}-[0-9]{2}$"}}
+        }
+      }
+    },
+    "build_completion_rule": {
+      "type": "object",
+      "required": ["description", "dependency_rule", "agent_rule", "evidence_rule"],
+      "properties": {
+        "description": {"type": "string", "minLength": 20},
+        "dependency_rule": {"type": "string", "minLength": 20},
+        "agent_rule": {"type": "string", "minLength": 20},
+        "evidence_rule": {"type": "string", "minLength": 20}
+      }
+    }
+  },
+  "$defs": {
+    "nonEmptyStringArray": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "contract": {
+      "type": "object",
+      "required": ["purpose", "required_fields"],
+      "properties": {
+        "purpose": {"type": "string", "minLength": 10},
+        "required_fields": {"type": "object", "minProperties": 1},
+        "validations": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "verificationRefs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^AT-[0-9]{3}-[0-9]{2}$"}},
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "priority", "text", "verified_by"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^FR-[0-9]{3}-[0-9]{2}$"},
+        "priority": {"type": "string", "enum": ["must", "should", "could"]},
+        "text": {"type": "string", "minLength": 20},
+        "verified_by": {"$ref": "#/$defs/verificationRefs"}
+      }
+    },
+    "nfr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "target", "verified_by"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^NFR-[0-9]{3}-[0-9]{2}$"},
+        "target": {"type": "string", "minLength": 20},
+        "verified_by": {"$ref": "#/$defs/verificationRefs"}
+      }
+    },
+    "interface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "description"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "type": {"type": "string", "minLength": 1},
+        "description": {"type": "string", "minLength": 20}
+      }
+    },
+    "acceptanceTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "given", "when", "then"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^AT-[0-9]{3}-[0-9]{2}$"},
+        "type": {"type": "string", "minLength": 1},
+        "given": {"type": "string", "minLength": 10},
+        "when": {"type": "string", "minLength": 5},
+        "then": {"type": "string", "minLength": 20}
+      }
+    },
+    "prd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "version", "status", "milestone", "priority", "owner_persona", "depends_on", "objective", "build_scope", "non_goals", "requirements", "interfaces", "nonfunctional_requirements", "telemetry", "security_controls", "acceptance_tests", "done_when"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^PRD-[0-9]{3}$"},
+        "title": {"type": "string", "minLength": 5},
+        "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+        "status": {"type": "string", "enum": ["draft", "ready_for_build", "in_build", "blocked", "done", "deprecated"]},
+        "milestone": {"type": "string", "pattern": "^M[0-4]$"},
+        "priority": {"type": "string", "minLength": 1},
+        "owner_persona": {"type": "string", "minLength": 1},
+        "depends_on": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^PRD-[0-9]{3}$"}},
+        "objective": {"type": "string", "minLength": 30},
+        "build_scope": {"$ref": "#/$defs/nonEmptyStringArray"},
+        "non_goals": {"$ref": "#/$defs/nonEmptyStringArray"},
+        "requirements": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/requirement"}},
+        "interfaces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/interface"}},
+        "nonfunctional_requirements": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/nfr"}},
+        "telemetry": {"$ref": "#/$defs/nonEmptyStringArray"},
+        "security_controls": {"$ref": "#/$defs/nonEmptyStringArray"},
+        "acceptance_tests": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/acceptanceTest"}},
+        "done_when": {"$ref": "#/$defs/nonEmptyStringArray"}
+      }
+    }
+  }
+}
