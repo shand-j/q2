@@ -1,0 +1,203 @@
+{
+  "validated_at": "2026-12-15T21:26:25+00:00",
+  "validator": "scripts/delivery/validate_backlog.py",
+  "python_version": "3.14.11",
+  "repository": "shand-j/q2",
+  "project": {
+    "owner": "shand-j",
+    "number": 5,
+    "url": "https://github.com/users/shand-j/projects/5"
+  },
+  "inputs": {
+    "map": "delivery/prd-issue-map.json",
+    "bundle": "Agentic-QE-PRDs.json.txt",
+    "bundle_version": "1.0.0"
+  },
+  "summary": {
+    "total_checks": 14,
+    "passed": 14,
+    "failed": 0,
+    "skipped": 0,
+    "status": "PASS"
+  },
+  "checks": [
+    {
+      "name": "source_yaml_json_equivalence",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "yaml": "/root/q2-worktrees/delivery-prd-backlog/Agentic-QE-PRDs.yaml.txt",
+        "json": "/root/q2-worktrees/delivery-prd-backlog/Agentic-QE-PRDs.json.txt",
+        "equivalent": true
+      }
+    },
+    {
+      "name": "prd_and_issue_mapping_completeness",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "expected_prds": 14,
+        "mapped_prds": 14,
+        "unique_issue_numbers": 14
+      }
+    },
+    {
+      "name": "fr_nfr_at_completeness",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "prds": 14,
+        "functional_requirements": 144,
+        "nonfunctional_requirements": 28,
+        "acceptance_tests": 74
+      }
+    },
+    {
+      "name": "requirement_to_at_traceability",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "checked_requirements": 172
+      }
+    },
+    {
+      "name": "invariant_traceability",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "invariants": 15
+      }
+    },
+    {
+      "name": "dependency_acyclicity",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "topological_order": [
+          "PRD-001",
+          "PRD-002",
+          "PRD-003",
+          "PRD-004",
+          "PRD-005",
+          "PRD-006",
+          "PRD-007",
+          "PRD-012",
+          "PRD-008",
+          "PRD-011",
+          "PRD-009",
+          "PRD-014",
+          "PRD-010",
+          "PRD-013"
+        ],
+        "edges": 57
+      }
+    },
+    {
+      "name": "no_later_milestone_dependencies",
+      "status": "pass",
+      "errors": [],
+      "details": {}
+    },
+    {
+      "name": "delivery_wave_ordering",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "waves": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      }
+    },
+    {
+      "name": "railway_spike_tracking",
+      "status": "pass",
+      "errors": [],
+      "details": {}
+    },
+    {
+      "name": "github_milestones",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "live_titles": [
+          "M0 \u2014 Blueprint and contracts",
+          "M1 \u2014 Deterministic instance MVP",
+          "M2 \u2014 Event activation and knowledge",
+          "M3 \u2014 Proposal-only agent factories",
+          "M4 \u2014 Engagement qualification and lifecycle"
+        ]
+      }
+    },
+    {
+      "name": "github_labels",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "required_labels": [
+          "m0",
+          "m1",
+          "m2",
+          "m3",
+          "m4",
+          "needs-independent-qa",
+          "prd",
+          "priority:p0",
+          "priority:p1",
+          "priority:p2",
+          "railway-spike",
+          "security"
+        ]
+      }
+    },
+    {
+      "name": "github_issues_live",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "verified_issues": 15
+      }
+    },
+    {
+      "name": "github_project_fields",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "Status": [
+          "Todo",
+          "In progress",
+          "Done",
+          "Ready"
+        ],
+        "Priority": [
+          "P0",
+          "P1",
+          "P2"
+        ],
+        "Size": [
+          "XS",
+          "S",
+          "M",
+          "L",
+          "XL"
+        ]
+      }
+    },
+    {
+      "name": "github_project_items",
+      "status": "pass",
+      "errors": [],
+      "details": {
+        "project_items_total": 15,
+        "expected_items": 15
+      }
+    }
+  ]
+}
