@@ -1,35 +1,26 @@
 # PRD-to-Backlog Delivery Package
 
-This directory contains the machine-readable and human-readable artifacts for the Railway-first PRD backlog in GitHub Project 5.
+Machine-readable and human-readable delivery artifacts for the Agentic QE backlog in `shand-j/q2` and [GitHub Project 5](https://github.com/users/shand-j/projects/5).
 
-## Sources reconciled
+## Sources
 
-- Original PRD bundle: `/root/q2/Agentic-QE-PRDs.yaml.txt` (v1.0.0, `ready_for_estimation`)
-- Approved direction: `/root/inputs/railway-first-plan.md`
-- Candidate revision reviewed (not assumed correct): `/root/q-agent/prd/Agentic-QE-PRDs.yaml` (v1.1.0, `approved`)
-
-The backlog issues were generated from the reconciled Railway-first bundle v1.1.0, which preserves all 15 global invariants, stable FR/NFR/AT IDs, and the dependency DAG while adopting Railway as the default hosting, execution, and sandbox platform.
+- **Canonical baseline:** `Agentic-QE-PRDs.yaml.txt` (v1.0.0; semantically identical to `Agentic-QE-PRDs.json.txt`)
+- **Approved Railway-first direction:** `/root/inputs/railway-first-plan.md` (M0+M1 = PRD-001..005; agents/models disabled)
+- **Candidate v1.1.0 revision:** treated as **proposed** input only until reconciled and landed in **PRD-001** (issue #2); it preserves all 14 PRD, 144 FR, 28 NFR, 74 AT, and 15 INV IDs, dependencies, and milestone memberships.
 
 ## Files
 
-- `prd-issue-mapping.json` — machine-readable PRD-to-issue mapping with requirements, NFRs, acceptance tests, dependencies, and owner roles.
-- `delivery-order.json` — dependency-ordered delivery sequence with blocking relationships.
-- `DELIVERY-ORDER.md` — human-readable delivery plan.
-- `validate-backlog.py` — script to validate the mapping against the canonical bundle.
+- `prd-issue-map.json` — canonical machine-readable map of all 14 PRDs to GitHub issues (#2–#15), milestones, delivery waves, dependencies, FR/NFR/AT IDs, owner roles, invariants, Project 5 fields, and the Railway feasibility spike tracking item (#16).
+- `DELIVERY-ORDER.md` — concise topological delivery order (Waves 0–8), Railway spike gating, and assignment/completion rules.
+- `backlog-validation.json` — committed output of the live backlog and Project 5 validation run.
+- `../scripts/delivery/validate_backlog.py` — Python 3.11+ stdlib-only validator.
 
 ## Validation
 
 ```bash
-python3 delivery/validate-backlog.py
+python3 scripts/delivery/validate_backlog.py
 ```
 
-The validation checks:
-- exactly 14 PRDs map to GitHub issues
-- all 15 invariants are represented
-- the dependency graph is acyclic
-- every FR/NFR/AT ID from the PRDs is accounted for in the mapping
-- the delivery order is complete and sequential
+Validates completeness against the canonical bundle (14 PRDs, 15 invariants, 144 FRs, 28 NFRs, 74 ATs), FR/NFR → AT links, invariant traceability, DAG acyclicity, no later-milestone dependencies, wave monotonicity, and live GitHub milestones, labels, issue bodies, and Project 5 item Status/Priority/Size via `gh`. Exits non-zero on any failure.
 
-## Project
-
-https://github.com/users/shand-j/projects/5
+Use `--offline` to skip live GitHub API checks when running locally without network access.
