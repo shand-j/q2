@@ -34,7 +34,7 @@ Guidance for coding agents and engineers working in this repository.
   - `uv run ruff check .`
   - `uv run ruff format --check .`
   - `uv run mypy`
-  - `uv run pytest --at-report docs/release/at-001-report.json` (branch coverage `>=80%`)
+  - `uv run pytest --at-report=docs/release/at-001-report.json` (branch coverage `>=80%`)
   - `uv run python -m qaas.contracts.bundle`
   - `uv run python scripts/contracts/generate_contract_types.py --check`
   - `uv run python scripts/contracts/check_contract_compat.py`

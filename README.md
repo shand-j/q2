@@ -55,7 +55,7 @@ uv run ruff format --check .
 uv run mypy
 
 # Unit/contract/OFS tests with branch coverage (>=80%) and AT report
-uv run pytest --at-report docs/release/at-001-report.json
+uv run pytest --at-report=docs/release/at-001-report.json
 
 # Canonical PRD bundle validation and YAML -> JSON parity
 uv run python -m qaas.contracts.bundle
@@ -78,7 +78,7 @@ npm test
 
 ## Acceptance Evidence
 
-Acceptance tests use stable `@pytest.mark.at("AT-xxx-yy")` markers. The `--at-report <path>` plugin writes a deterministic JSON report (no timestamps or durations) recording pass/fail/skip counts per AT ID. PRD-001 evidence is committed at `docs/release/at-001-report.json`.
+Acceptance tests use stable `@pytest.mark.at("AT-xxx-yy")` markers. The `--at-report=<path>` plugin writes a deterministic JSON report (no timestamps or durations) recording pass/fail/skip counts per AT ID. PRD-001 evidence is committed at `docs/release/at-001-report.json`.
 
 ## Security & Contribution Rules
 

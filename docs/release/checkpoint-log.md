@@ -22,17 +22,17 @@ Validated on Python 3.11.18 (`uv 0.13.13`, 84 locked packages) and Node 22+ (`np
 | Gate | Command | Result |
 |---|---|---|
 | Ruff lint | `uv run ruff check .` | All checks passed (0 errors) |
-| Ruff format | `uv run ruff format --check .` | 173 files already formatted |
+| Ruff format | `uv run ruff format --check .` | 174 files already formatted |
 | MyPy strict | `uv run mypy` | Success: no issues found in 20 source files |
-| Pytest + coverage | `uv run pytest --cov=qaas --cov-fail-under=80 --at-report docs/release/at-001-report.json` | **239 passed**, **92.11%** branch coverage (gate >=80%) |
-| AT evidence | `docs/release/at-001-report.json` | 5/5 AT IDs passed (`AT-001-01`: 30, `AT-001-02`: 20, `AT-001-03`: 6, `AT-001-04`: 18, `AT-001-05`: 6); byte-identical across clean double runs |
+| Pytest + coverage (post-QA review B1–B5) | `uv run pytest --cov=qaas --cov-fail-under=80 --at-report=docs/release/at-001-report.json` | **286 passed**, **91.69%** branch coverage (gate >=80%; `canonical.py` 100%) |
+| AT evidence | `docs/release/at-001-report.json` | 5/5 AT IDs passed (`AT-001-01`: 33, `AT-001-02`: 54, `AT-001-03`: 6, `AT-001-04`: 28, `AT-001-05`: 6); byte-identical across clean double runs |
 | PRD bundle | `uv run python -m qaas.contracts.bundle` | PRD bundle v1.1.0 valid; YAML↔JSON semantically equal and byte-deterministic |
 | Contract codegen | `uv run python scripts/contracts/generate_contract_types.py --check` | Python + TypeScript outputs up to date |
 | Compatibility | `uv run python scripts/contracts/check_contract_compat.py` | `compatible: true` against `previous-bundle` (major 1 → 1) |
-| RunSpec vector | `uv run python scripts/contracts/generate_runspec_vector.py --check` + `npm test` | Canonical JSON, `run_spec_sha256` (`sha256:707e2b35...`), HMAC-SHA256, and shard key verified in Python and Node 22 (Ajv + strict `tsc`) |
-| Fixtures & governance | `uv run python scripts/contracts/validate_fixtures.py` | 27 valid + 46 invalid fixtures pass; 15/15 invariants traced; `railway-ts-sdk` URL verified |
-| OFS v0.2.0 | `uv run python scripts/ofs/validate_ofs.py` | Upstream SHA-256 provenance intact; consultancy/client templates and `x-qaas` bindings valid |
-| GitHub Actions CI (PR #20) | [Run 49658140561](https://github.com/shand-j/q2/actions/runs/49658140561) | **Both jobs green**: `Python 3.11 contracts, OFS, and quality gates` (1m19s) and `Node 22 contract types and RunSpec vector` (9s) |
+| RunSpec vector | `uv run python scripts/contracts/generate_runspec_vector.py --check` + `npm test` | ECMAScript float formatting, 16 number vectors, 5 fractional RunSpec vectors, `run_spec_sha256`, HMAC-SHA256, and shard keys verified in Python and Node (Ajv + strict `tsc`) |
+| Fixtures & governance | `uv run python scripts/contracts/validate_fixtures.py` | 27 valid + 56 invalid fixtures pass; 15/15 invariants traced; `railway-ts-sdk` URL verified |
+| OFS v0.2.0 | `uv run python scripts/ofs/validate_ofs.py --upstream-ref /root/upstream-ref/ofs-v0.2.0` | Upstream SHA-256 provenance intact; consultancy/client templates and `x-qaas` bindings valid |
+| GitHub Actions CI (PR #20, pre-review head `2748817`) | [Run 49658722889](https://github.com/shand-j/q2/actions/runs/49658722889) | Both jobs green; post-review CI run recorded on PR #20 |
 
 ### Commits on `feat/prd-001-foundation`
 

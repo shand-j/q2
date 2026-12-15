@@ -32,6 +32,18 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b3_nonzero_prd004_aliases_accepted_when_canonical_omitted",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b4_uri_and_authorization_ref_parity",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b5_direct_pydantic_strict_ints_ports_and_secret_refs",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/contracts/test_runspec_unification.py::test_jsonschema_rejects_invalid_runspec_corpus",
           "outcome": "passed"
         },
@@ -125,7 +137,7 @@
         }
       ],
       "failed": 0,
-      "passed": 30,
+      "passed": 33,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -136,6 +148,9 @@
         "tests/unit/contracts/test_prd_bundle.py::test_bundle_inv010_and_shared_contract_revisions",
         "tests/unit/contracts/test_prd_bundle.py::test_bundle_validates_against_v1_1_schema",
         "tests/unit/contracts/test_prd_bundle.py::test_revised_prds_reference_railway_not_legacy_defaults",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b3_nonzero_prd004_aliases_accepted_when_canonical_omitted",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b4_uri_and_authorization_ref_parity",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b5_direct_pydantic_strict_ints_ports_and_secret_refs",
         "tests/unit/contracts/test_runspec_unification.py::test_jsonschema_rejects_invalid_runspec_corpus",
         "tests/unit/contracts/test_runspec_unification.py::test_railway_hosting_conditional_parity[environment]",
         "tests/unit/contracts/test_runspec_unification.py::test_railway_hosting_conditional_parity[project]",
@@ -164,6 +179,142 @@
     {
       "at_id": "AT-001-02",
       "cases": [
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[ClientSecret]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[accessToken]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[access_key]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[apiKey]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[apiKeys]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[authToken]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[clientSecret]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[client_secret]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[credentials]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[modelToken]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[password]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[privateKey]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[secretKey]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[secrets]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[tokens]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_nested_credentials_and_secret_property_names_are_redacted",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_redact_credentials_boolean_survives_redaction",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[apiKeyRef]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[authorization_ref]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[dedupe_key]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[idempotency_key]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[max_tokens_per_run]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[redact_credentials]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[secretRef]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[secret_ref]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[shard_key]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[tokenRef]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[token_budget]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[169.254.169.254]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[METADATA.GOOGLE.INTERNAL.]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[api.railway.app]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[backboard.railway.app]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[kubernetes.default.svc]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[metadata.google.internal]",
+          "outcome": "passed"
+        },
         {
           "nodeid": "tests/unit/contracts/test_runspec_unification.py::test_runspec_rejects_shell_mount_and_secret_fields",
           "outcome": "passed"
@@ -246,10 +397,44 @@
         }
       ],
       "failed": 0,
-      "passed": 20,
+      "passed": 54,
       "skipped": 0,
       "status": "passed",
       "tests": [
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[ClientSecret]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[accessToken]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[access_key]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[apiKey]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[apiKeys]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[authToken]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[clientSecret]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[client_secret]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[credentials]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[modelToken]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[password]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[privateKey]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[secretKey]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[secrets]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_camelcase_and_plural_secret_keys_never_leak_in_array_echo[tokens]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_nested_credentials_and_secret_property_names_are_redacted",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_redact_credentials_boolean_survives_redaction",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[apiKeyRef]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[authorization_ref]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[dedupe_key]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[idempotency_key]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[max_tokens_per_run]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[redact_credentials]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[secretRef]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[secret_ref]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[shard_key]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[tokenRef]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b2_reference_and_policy_keys_are_not_sensitive[token_budget]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[169.254.169.254]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[METADATA.GOOGLE.INTERNAL.]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[api.railway.app]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[backboard.railway.app]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[kubernetes.default.svc]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_egress_metadata_and_control_plane_hosts_rejected[metadata.google.internal]",
         "tests/unit/contracts/test_runspec_unification.py::test_runspec_rejects_shell_mount_and_secret_fields",
         "tests/unit/contracts/test_validation_security.py::test_agent_authoring_defaults_false_and_cannot_be_enabled",
         "tests/unit/contracts/test_validation_security.py::test_all_plaintext_credential_keys_are_rejected_and_redacted[api_key]",
@@ -365,6 +550,46 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[-0.0]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1.5]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e+20]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e+21]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e-05]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e-06]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e-07]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[2.5]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_b1_shared_vector_number_and_fractional_entries",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/contracts/test_qa_review_regressions.py::test_run_spec_sha256_normalizes_raw_dicts",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/contracts/test_runspec_unification.py::test_canonical_json_number_and_cycle_safety",
           "outcome": "passed"
         },
@@ -390,7 +615,7 @@
         }
       ],
       "failed": 0,
-      "passed": 18,
+      "passed": 28,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -406,6 +631,16 @@
         "tests/unit/contracts/test_compatibility.py::test_previous_bundle_is_compatible_with_v1_1",
         "tests/unit/contracts/test_compatibility.py::test_removed_and_added_required_fields_fail",
         "tests/unit/contracts/test_prd_bundle.py::test_bundle_json_is_semantically_equal_and_byte_deterministic",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[-0.0]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1.5]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e+20]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e+21]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e-05]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e-06]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[1e-07]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_fractional_run_spec_digest_and_hmac_match_node[2.5]",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_b1_shared_vector_number_and_fractional_entries",
+        "tests/unit/contracts/test_qa_review_regressions.py::test_run_spec_sha256_normalizes_raw_dicts",
         "tests/unit/contracts/test_runspec_unification.py::test_canonical_json_number_and_cycle_safety",
         "tests/unit/contracts/test_runspec_unification.py::test_canonical_wire_dict_materializes_zod_defaults",
         "tests/unit/contracts/test_runspec_unification.py::test_node_broker_verifier_accepts_shared_vector",

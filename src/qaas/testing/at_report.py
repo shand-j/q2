@@ -1,7 +1,7 @@
 """Pytest plugin emitting deterministic machine-readable ``AT-xxx-yy`` results.
 
 Tests opt in with ``@pytest.mark.at("AT-001-01")`` (multiple markers per test are
-supported). Running ``pytest --at-report <path>`` writes a stable JSON document
+supported). Running ``pytest --at-report=<path>`` writes a stable JSON document
 keyed by acceptance test ID. Wall-clock timestamps and durations are omitted so
 repeated clean runs over the same outcomes produce byte-identical reports.
 """

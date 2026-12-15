@@ -87,7 +87,7 @@ The following are **excluded** from `shand-j/q2` and must not be reintroduced:
 - **`contracts/v1/examples/run-spec.json`** and
   **`contracts/v1/test-vectors/runspec-v1-vector.json`** are the shared golden
   fixture and canonicalization/SHA-256/HMAC-SHA256/shard-key vector across languages.
-- **`qaas.testing.at_report`** (`--at-report <path>`) is the single repository-wide
+- **`qaas.testing.at_report`** (`--at-report=<path>`) is the single repository-wide
   pytest plugin for `AT-xxx-yy` machine-readable acceptance evidence.
 
 ## Consequences
