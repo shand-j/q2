@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0.0",
+  "workspace": "Cognition Laboratories Ltd",
+  "app_id": "cli_abab0ccd05b8de27",
+  "bot": {
+    "name": "CogLabs",
+    "open_id": "ou_4d48caffe131cf0e35362489b359e9bd"
+  },
+  "cto": {
+    "name": "John Shand",
+    "open_id": "ou_b4e5e30c9ad1131706598c71c1c25013"
+  },
+  "groups": {
+    "delivery": {
+      "name": "Q2 Delivery",
+      "chat_id": "oc_ba42c7c2ea968a629ee06fdb19fcf914",
+      "purpose": "Technical Lead, Delivery Manager, and CTO decisions, blockers, scope changes, release readiness, and approvals"
+    },
+    "dev_updates": {
+      "name": "Q2 Dev Updates",
+      "chat_id": "oc_7c067783279822b9d00d5b6cc1ba0b81",
+      "purpose": "Developer and QA commits, PRs, checks, acceptance evidence, and review findings"
+    }
+  },
+  "rules": {
+    "cto_approval_requires_allowlisted_open_id": true,
+    "cto_approval_requires_exact_change_digest": true,
+    "secrets_forbidden": true,
+    "client_data_forbidden": true,
+    "thread_replies_preferred": true,
+    "deduplicate_by_event_or_update_id": true,
+    "lark_is_not_system_of_record": true
+  }
+}
