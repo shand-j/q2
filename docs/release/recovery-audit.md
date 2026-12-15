@@ -89,3 +89,7 @@ Independent reviewer `agent-5` returned `REQUEST CHANGES` on head `2748817` with
 | Hardening 2: Metadata/control-plane egress hosts accepted | Defense-in-depth gap | `EgressDestination` (JSON Schema `not.enum` + Pydantic) and `RunEnvironment.approved_targets` reject cloud metadata IPs/hostnames, Railway control APIs (`api.railway.app`, `backboard.railway.app`), and Kubernetes default API hosts. |
 | Hardening 3: Tracked `.DS_Store` | Present in initial commit `59bb0e6` | Removed from git index (`git rm --cached .DS_Store`); remains ignored by `.gitignore`. |
 | Hardening 4: CI cleanliness & action pinning | `git diff --exit-code` missed untracked files; actions pinned by major tag | CI now fails unless `git status --porcelain` is empty, and all third-party actions are pinned to full commit SHAs. |
+
+### Concurrent `main` Update (PR #17) and CI Artifact Isolation
+
+While PR #20 was in review, `origin/main` advanced to `fd1a5b1` (PR #17, `delivery/prd-backlog`), adding `scripts/delivery/validate_backlog.py` without a `pyproject.toml`. Because PR CI validates the merge commit (`refs/pull/20/merge`), the new strict Ruff configuration flagged that unowned script. Per disjoint file ownership, `scripts/delivery` is excluded in `pyproject.toml` (`tool.ruff.extend-exclude`) until its owning workstream aligns it with Ruff; `src/qaas`, `tests/`, `scripts/contracts/`, and `scripts/ofs/` remain 100% strict. CI AT/coverage outputs are written to git-ignored `.artifacts/` so the `git status --porcelain` cleanliness gate verifies generated source files only.

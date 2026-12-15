@@ -28,6 +28,7 @@ dist/
 *.tsbuildinfo
 
 # Test & run artifacts
+.artifacts/
 test-results/
 playwright-report/
 artifacts/

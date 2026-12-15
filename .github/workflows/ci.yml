@@ -54,8 +54,8 @@ jobs:
           uv run pytest \
             --cov=qaas \
             --cov-fail-under=80 \
-            --cov-report=xml \
-            --at-report=at-report.json
+            --cov-report=xml:.artifacts/coverage.xml \
+            --at-report=.artifacts/at-report.json
 
       - name: Upload AT and coverage reports
         if: always()
@@ -63,8 +63,8 @@ jobs:
         with:
           name: prd-001-at-and-coverage
           path: |
-            at-report.json
-            coverage.xml
+            .artifacts/at-report.json
+            .artifacts/coverage.xml
           if-no-files-found: warn
 
       - name: Validate PRD bundle schema and YAML/JSON parity
