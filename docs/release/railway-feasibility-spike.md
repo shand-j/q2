@@ -7,19 +7,24 @@
 | Branch / worktree | `spike/railway-feasibility` / `/root/q2-worktrees/railway-feasibility-spike` |
 | SDK under test | `railway@3.22.1` (pinned in `spikes/railway-feasibility/package.json` + `package-lock.json`) |
 | Local proof environment | Railway Factory VM `fvm-56cdaab7-a99b-4810-9a1d-f103fa5be7b0-1-0`, Docker Server `29.1.2`, kernel `6.18.60-railway`, Node `v26.15.0` |
-| Local firewall / isolation design | **VALIDATED** in disposable Docker network namespaces (`LOCAL-01`–`LOCAL-07`: 7/7 checks, 87/87 assertions passed) |
+| Local firewall / isolation design | **VALIDATED** in disposable Docker network namespaces (`LOCAL-01`–`LOCAL-09`: 9/9 checks, 111/111 assertions passed) |
+| Independent QA review round 1 | `REQUEST CHANGES` on `c08b3b3` (review `6361145965`) — all findings addressed in `606a402` + docs commit; awaiting re-review |
 | Live Railway unreviewed-execution profile | **BLOCKED / NO-GO** pending scoped `RAILWAY_TOKEN` and live `SPIKE-01`–`SPIKE-12` + independent QA reproduction |
 
 ## 1. Go / No-Go Recommendation
 
-- **Local VM bootstrap, default-deny egress, privilege drop, and bounded exec design: GO for live validation.**
-  The exact `runner/bootstrap-runner.sh`, `runner/egress.nft.template`, and `runner/run-bounded.sh`
-  shipped in this PR were executed as root inside disposable Docker containers with
-  `--cap-add=NET_ADMIN --cap-add=SYS_ADMIN`, established default-deny `nftables` before dropping to
-  `uid=10001` (`no-new-privs=1`, empty capability sets, read-only system paths), blocked every tested
-  forbidden destination even with live mock listeners bound to metadata/control IPs, preserved allowed
-  destinations, bounded output without `SIGPIPE`, escalated TERM→KILL across the whole process group,
-  and failed closed (`exit 78`) when `CAP_NET_ADMIN` was absent.
+- **Local VM bootstrap, default-deny egress, user-namespace/seccomp lockdown, privilege drop, and
+  bounded exec design: GO for live validation.**
+  The exact `runner/bootstrap-runner.sh`, `runner/seccomp-exec.c`, `runner/egress.nft.template`, and
+  `runner/run-bounded.sh` shipped in this PR were executed as root inside disposable Docker containers
+  with `--cap-add=NET_ADMIN --cap-add=SYS_ADMIN`. They established per-destination `(ip, proto, port)`
+  default-deny `nftables` before dropping to `uid=10001` (`no-new-privs=1`, empty capability sets,
+  read-only system paths, and seccomp-blocked `CLONE_NEWUSER`/`mount`/`umount2`/`pivot_root`), blocked
+  every tested forbidden destination even with live mock listeners bound to metadata/control IPs,
+  preserved allowed destinations without IP×port cross-product leakage, bounded output without
+  `SIGPIPE` or tmpfs `ENOSPC` loss of `result.json`, forwarded supervisor SIGTERM and escalated
+  TERM→KILL across the whole process group, and failed closed (`exit 78`) when `CAP_NET_ADMIN` or
+  user-namespace restriction could not be enforced.
 - **Railway unreviewed-execution profile (`PRD-004` / `AT-004-01`–`AT-004-05`, `AT-002-01`): NO-GO / BLOCKED.**
   No live Railway sandbox was created, executed, or destroyed in this spike because no Railway API
   credential exists in the environment. Per the Issue #16 blocking rule, **do not weaken `INV-007`,
@@ -68,24 +73,28 @@ Reproduce with:
 ```bash
 cd spikes/railway-feasibility
 npm ci
-npm test             # 6/6 unit tests passed
-npm run local:proof  # LOCAL-01..LOCAL-07: 7/7 checks passed (exit 0)
+npm run typecheck    # clean (strict + exactOptionalPropertyTypes)
+npm test             # 10/10 unit tests passed
+npm run local:proof  # LOCAL-01..LOCAL-09: 9/9 checks, 111/111 assertions passed (exit 0)
 ```
 
 Base image: `python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34`
-with `nftables v1.0.6`, `libcap2-bin`, `iproute2`, `curl`, `dnsutils`, `procps`, `iptables`.
+(multi-stage build compiles static `runner/seccomp-exec.c` with `gcc -O2 -Wall -Wextra -static`) with
+`nftables v1.0.6`, `libcap2-bin`, `iproute2`, `curl`, `dnsutils`, `procps`, `iptables`.
 Full raw command/exit-code transcript: `spikes/railway-feasibility/local/evidence/local-proof.log`.
 Structured results: `spikes/railway-feasibility/local/evidence/local-proof-results.json`.
 
 | Check | Scope | Result | Key measured evidence |
 | --- | --- | --- | --- |
 | `LOCAL-01` | Native NAT baseline (no custom nftables), mirroring Railway `ISOLATED` public NAT | **PASSED** (4/4) | `registry-1.docker.io` → HTTP `401`; `backboard.railway.com/graphql/v2` → HTTP `400`; live mock `http://169.254.169.254/` → `MOCK_METADATA_REACHED`; neighbor `http://172.30.0.20:8080/` → `UNAPPROVED_PRIVATE_REACHED`. Proves native NAT is **not** destination egress control. |
-| `LOCAL-02` | Hardened bootstrap in NAT-only (`ISOLATED`) topology | **PASSED** (37/37) | Bootstrap `uid=0` → runner `uid=10001`, `gid=10001`, `NoNewPrivs=1`, `CapEff=0`, `CapBnd=0`; `/etc` `/usr` `/bin` `/sbin` `/lib` `/lib64` read-only; allowed target `172.30.0.10:8080`, registry `401`, PyPI `200` succeed; all 27 forbidden/tamper probes denied. |
-| `LOCAL-03` | Hardened bootstrap in dual-homed (`PRIVATE`) topology | **PASSED** (37/37) | Explicit private target `172.31.0.10:8080` allowed while unapproved private neighbor `172.31.0.20:8080`, same-subnet `172.30.0.20`, gateway/RFC1918, metadata, Railway control APIs, and internet denied. |
-| `LOCAL-04` | Bounded output (`QAAS_MAX_OUTPUT_BYTES=65536`) | **PASSED** (4/4) | Emitted `1,114,112` bytes → `stdout.full=1114112`, `stdout.captured=65536`, `truncated=true`, producer `exitCode=0` (no `SIGPIPE`). |
-| `LOCAL-05` | TERM→KILL timeout escalation & orphan check | **PASSED** (3/3) | TERM-responsive `sh -c 'sleep 20'` killed in **`1028ms`** (`RC=124`); TERM-ignoring `trap '' TERM` killed by SIGKILL in **`4023ms`** (`RC=137`, 1s deadline + 3s escalation); `ps` shows zero leftover processes. |
-| `LOCAL-06` | Explicit SIGTERM cancel | **PASSED** (1/1) | `CANCEL_RC=143` (`128+SIGTERM`), `NO_ORPHAN`. |
+| `LOCAL-02` | Hardened bootstrap in NAT-only (`ISOLATED`) topology | **PASSED** (45/45) | Bootstrap `uid=0` → runner `uid=10001`, `NoNewPrivs=1`, `CapEff=0`, `CapBnd=0`, seccomp-enforced userns block; `/etc` & `/usr` read-only; allowed targets (`172.30.0.10:8080`, registry `401`, PyPI `200`) succeed; all 31 forbidden/escalation/tamper probes (incl. `unshare -Ur`, `unshare -Urm` tmpfs-over-`/usr`, raw `clone`/`clone3` `CLONE_NEWUSER`) denied with `EPERM`; cross-product UDP/TCP regression passed. |
+| `LOCAL-03` | Hardened bootstrap in dual-homed (`PRIVATE`) topology | **PASSED** (45/45) | Explicit private target `172.31.0.10:8080` allowed while unapproved private neighbor `172.31.0.20:8080`, same-subnet `172.30.0.20`, gateway/RFC1918, metadata, Railway control APIs, internet, and user/mount namespaces denied; cross-product regression passed. |
+| `LOCAL-04` | Bounded output (`QAAS_MAX_OUTPUT_BYTES=65536`) | **PASSED** (4/4) | Emitted `1,114,112` bytes → `stdout.full=1114112`, actual `stdoutCapturedBytes=65536`, `truncated=true`, producer `exitCode=0` (no `SIGPIPE`). |
+| `LOCAL-05` | TERM→KILL timeout escalation & orphan check | **PASSED** (3/3) | TERM-responsive `sh -c 'sleep 20'` killed in **`1018ms`** (`RC=124`); TERM-ignoring `trap '' TERM` killed by SIGKILL in **`4018ms`** (`RC=137`, 1s deadline + 3s escalation); `ps` shows zero leftover processes. |
+| `LOCAL-06` | SIGTERM sent directly to `run-bounded.sh` supervisor PID | **PASSED** (5/5) | Responsive `sleep 30` supervisor exited **`143` in `833ms`**; TERM-ignoring payload supervisor exited **`143` in `5835ms`** after KILL escalation; both wrote valid `result.json` (`cancelled=true`, `exitCode=143`); `NO_ORPHAN`. |
 | `LOCAL-07` | Fail-closed without `CAP_NET_ADMIN` | **PASSED** (1/1) | `netlink: Error: cache initialization failed: Operation not permitted` → `FAIL_CLOSED` → `BOOTSTRAP_RC=78`; untrusted payload never ran. |
+| `LOCAL-08` | tmpfs `ENOSPC` resilience (3.3 MB output into 2 MiB tmpfs, 768 KiB artifact cap) | **PASSED** (3/3) | `ENOSPC_SUPERVISOR_RC=0`, `TMPFS_UMOUNT_OK`, valid `result.json` with `truncated=true`, `artifactTruncated=true`, `stdoutCapturedBytes=65536`, `stdoutFullBytes=786432`. |
+| `LOCAL-09` | Fail-closed when `user.max_user_namespaces!=0` and no seccomp helper | **PASSED** (1/1) | `user.max_user_namespaces=863`, `/proc/sys` read-only, `QAAS_SECCOMP_EXEC=/nonexistent` → `FAIL_CLOSED` → `BOOTSTRAP_RC=78`. |
 
 ### Live-listener adversarial method
 
@@ -102,21 +111,27 @@ non-local internet IPs). Denials are therefore enforced by the VM firewall, not 
 chain output {
     type filter hook output priority filter; policy drop;
     ct state invalid counter packets 0 bytes 0 drop
-    ct state established,related accept
-    ip daddr @metadata_exact_v4 counter packets 4 bytes 240 reject with icmp host-unreachable
-    ip daddr @metadata_cidr_v4 counter packets 1 bytes 60 reject with icmp host-unreachable
-    ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject ...
-    ip daddr @denied_control_v4 counter packets 2 bytes 120 reject with icmp host-unreachable
-    ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject ...
-    ip daddr @allowed_v4 tcp dport @allowed_tcp_ports ct state new counter packets 3 bytes 180 accept
-    ip6 daddr @allowed_v6 tcp dport @allowed_tcp_ports ct state new counter packets 0 bytes 0 accept
-    ip daddr @allowed_v4 udp dport @allowed_udp_ports ct state new counter packets 0 bytes 0 accept
-    ip6 daddr @allowed_v6 udp dport @allowed_udp_ports ct state new counter packets 0 bytes 0 accept
-    ip daddr @private_v4 counter packets 15 bytes 970 reject with icmp host-unreachable
+    ip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable
+    ip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable
+    ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable
+    ip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable
+    ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable
+    ip daddr . tcp dport @allowed_tcp_v4 counter packets 858 bytes 51763 accept
+    ip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept
+    ip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept
+    ip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept
+    ip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable
     oifname "lo" counter packets 0 bytes 0 drop
+    ct state established,related counter packets 0 bytes 0 accept
     counter packets 5 bytes 300 drop
 }
 ```
+
+Cross-product regression (`allowedTcp`: registry/PyPI/allowed-target, `allowedUdp`: `9.9.9.9:53`):
+after an atomic table reload, 3 UDP/53 packets to `9.9.9.9` plus 3 UDP/53 packets to PyPI IPv4
+`54.210.248.85` plus a TCP/443 SYN to `9.9.9.9` produced `allowed_udp_v4 counter packets 3` (only
+`9.9.9.9 . 53` accepted) and `counter packets 4 ... drop` (all 3 PyPI UDP/53 packets + the TCP/443 SYN
+dropped).
 
 Post-run cleanup verified zero remaining `spike-*` / `hardened-*` / `baseline-nat-*` / `no-netadmin-*`
 Docker containers, `spike-*-net-*` networks, or `qaas-spike-local:*` images.
@@ -147,7 +162,81 @@ live Railway run:
 7. **`curl -f` on HTTP 401:** `--fail` exits `22` on the registry's expected unauthenticated `401`;
    removed `-f` so connectivity probes assert on HTTP status/transport exit accurately.
 
-## 4. Railway TypeScript SDK `v3.22.1` Findings & Constraints
+## 4. Independent QA Review Disposition (Round 1 → Fix Commit `606a402`)
+
+Independent reviewer `agent-6` posted `INDEPENDENT SECURITY/QA VERDICT: REQUEST CHANGES` on head
+`c08b3b3` (review `6361145965`). Every finding was reproduced and fixed:
+
+1. **F1 (High) — Unprivileged user namespaces bypassed read-only `/usr`; `ESCALATE_UNSHARE` false negative.**
+   - *Root cause:* `kernel.unprivileged_userns_clone` is a Debian/Ubuntu patch absent on mainline
+     `6.18.60-railway` (`user.max_user_namespaces=863`). Docker additionally forbids
+     `--sysctl user.max_user_namespaces=0` and locks `/proc/sys` read-only (`MNT_LOCKED`), so
+     `unshare -Urm sh -c 'mount -t tmpfs tmpfs /usr'` succeeded as `uid=10001`.
+   - *Fix:* added `runner/seccomp-exec.c`, a dependency-free static classic-BPF launcher installed with
+     `PR_SET_NO_NEW_PRIVS=1` **before** `setpriv`. It returns `EPERM` for `unshare`, `setns`,
+     `clone` with any `CLONE_NEW*` flag (including `CLONE_NEWUSER`), `mount`, `umount2`, `pivot_root`,
+     `chroot`, `open_tree`, `move_mount`, `fsopen`/`fsconfig`/`fsmount`/`fspick`/`mount_setattr`,
+     `bpf`, `ptrace`, `process_vm_readv`/`writev`, `kexec_*`, module load/unload, `reboot`, `swapon`/
+     `swapoff`, `acct`, `quotactl`, `add_key`/`keyctl`, `perf_event_open`, and `userfaultfd`; `clone3`
+     returns `ENOSYS` so libc thread creation falls back to `clone(2)` where flags are inspected.
+     `bootstrap-runner.sh` first writes `user.max_user_namespaces=0` and locks `/proc/sys` read-only
+     when writable (Railway microVM root path); if `/proc/sys` is read-only and
+     `max_user_namespaces != 0`, it requires an executable `seccomp-exec` (`QAAS_SECCOMP_EXEC`,
+     `/run/qaas/seccomp-exec`, `/opt/qaas/seccomp-exec`, or uploaded via `SPIKE_SECCOMP_EXEC_PATH`)
+     and **fails closed (`exit 78`, `LOCAL-09`)** if absent.
+   - *Verification:* `LOCAL-02`/`LOCAL-03` now assert `unshare -Ur id`, `unshare -Urm sh -c 'mount -t
+     tmpfs tmpfs /usr'`, `unshare -Urn true`, raw `clone3`, raw `clone(CLONE_NEWUSER)`, and direct
+     `mount -t tmpfs tmpfs /mnt` all exit non-zero (`EPERM`), while Python threads still work.
+   - *Host-level requirement for Railway:* the pinned runner template/image must either allow root
+     write access to `/proc/sys/user/max_user_namespaces` at bootstrap or ship the compiled static
+     `seccomp-exec` binary (built from `runner/seccomp-exec.c`); otherwise bootstrap intentionally
+     refuses to run unreviewed code.
+2. **F2 (Medium) — Global IP×port cross-product in egress renderer.**
+   - *Fix:* replaced separate IP/port sets with concatenated `nft` sets `ipv4_addr . inet_service` and
+     `ipv6_addr . inet_service` (`allowed_tcp_v4/v6`, `allowed_udp_v4/v6`), plus build-time rejection
+     of overlapping IPv4 CIDRs on the same port. Verified by unit test and live packet-counter
+     regression in `LOCAL-02`/`LOCAL-03` (`9.9.9.9:53` UDP accepted; PyPI IP UDP/53 and `9.9.9.9`
+     TCP/443 dropped).
+3. **F3 (Medium) — Supervisor SIGTERM orphaned payload/readers; tmpfs `ENOSPC` lost `result.json`.**
+   - *Fix:* `run-bounded.sh` now runs `timeout` in the background with `wait` (so `dash` traps fire
+     immediately), installs `TERM`/`INT`/`HUP`/`EXIT` traps that forward signals to `timeout` and
+     escalate to SIGKILL on the payload's process group (discovered via
+     `/proc/<pid>/task/<pid>/children`), always writes `result.json` (`cancelled: true`), drains
+     bounded artifact and capture pipes **concurrently**, caps on-disk artifact bytes via
+     `QAAS_MAX_ARTIFACT_BYTES` (auto-sized below the tmpfs quota by `bootstrap-runner.sh`), and reports
+     actual `stdoutCapturedBytes`/`stderrCapturedBytes`. `LOCAL-06` sends SIGTERM directly to the real
+     `run-bounded.sh` supervisor PID for both responsive and TERM-ignoring payloads; `LOCAL-08`
+     proves valid `result.json` under a 2 MiB tmpfs with 3.3 MB output.
+4. **F4 (Medium) — Live probe false-pass risks.**
+   - `SPIKE-03`: requires a finite positive integer `idleTimeoutMinutes` (`isValidIdleTimeoutBackstop`;
+     `null`/`0`/fractional rejected) and asserts `usernsEnforcement` is `sysctl` or `seccomp` plus
+     direct `unshare` denial.
+   - `SPIKE-04`: `evaluateCpuCeiling` parses cgroup v2 `cpu.max` and v1 `cfs_quota_us`/`cfs_period_us`,
+     rejecting `max`/`-1` (unlimited), missing quotas, and quota/period above requested vCPUs.
+   - `SPIKE-07`: requires `SPIKE_UNAPPROVED_PRIVATE_TARGET` (returns explicit `blocked` with
+     `PRIVATE_PEER_TARGET_NOT_CONFIGURED` otherwise); probes unapproved private peer denial and, when
+     `SPIKE_PRIVATE_TARGET_HOST` is set, allows it via root VM-side DNS resolution
+     (`QAAS_BOOTSTRAP_ALLOW_TCP`) and asserts it succeeds while all other private peers stay denied.
+   - `SPIKE-10`: asserts exact 65,536 captured bytes, exact 1,048,576-byte full-stdout SHA-256, and
+     exact 12,582,912-byte artifact SHA-256; adds a 9.75 MB sequence-numbered durable-scrollback
+     reattach (`analyzeSequenceLines`) that explicitly detects prefix/mid-stream gaps and classifies
+     any gap as `incomplete` while confirming the file artifact is byte-exact.
+   - `SPIKE-11`: records `sandbox.lifetime` (`create`→`destroy` wall-clock) and measured SDK
+     `bytesIn`/`bytesOut` per sandbox, asserting positive lifetimes for all runs and non-zero measured
+     bytes for cost computation (no hardcoded 12 MiB or `+5s` estimate).
+   - `src/cli.ts` + `src/suite-status.ts`: `--only` marks unselected checks `not_run`; top-level status
+     is `PARTIAL` (exit `3`) whenever any check is `blocked` or `not_run`, and `PASSED` (exit `0`)
+     only when all 12 checks pass with zero orphans and an unchanged protected website.
+5. **Hardening notes.**
+   - `listAllSandboxesPaginated()` throws explicitly if `hasNextPage` is still true after 100 pages
+     (unit-tested with a mocked 100-page GraphQL connection).
+   - `ct state established,related` now sits **after** metadata, control-plane, explicit `(ip, port)`
+     allows, RFC1918, and loopback rules, preventing future conntrack-helper (`ftp`/`sip`/`tftp`)
+     `related` bypasses of destination denies.
+   - `egress.nft.template` uses atomic `add table` + `delete table` + recreate in one `nft -f`
+     transaction, and `/etc/hosts` pinning is idempotent across bootstrap re-entry.
+
+## 5. Railway TypeScript SDK `v3.22.1` Findings & Constraints
 
 Findings verified against the `railway@3.22.1` README, public declarations (`dist/index.d.ts`), and
 implementation (`dist/index.js`):
@@ -217,27 +306,28 @@ implementation (`dist/index.js`):
     targeting `ES2022` on Node 22); the spike uses explicit `try/finally` `destroy()` so teardown
     behavior is identical across Node 22 and 24+.
 
-## 5. Feasibility Check Matrix (`SPIKE-01`–`SPIKE-12` → Acceptance Tests)
+## 6. Feasibility Check Matrix (`SPIKE-01`–`SPIKE-12` → Acceptance Tests)
 
 All live checks are implemented in `spikes/railway-feasibility/src/probes/` and currently report
-`blocked` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`, exit `20`) in this environment.
+`blocked` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`, exit `20`) in this environment. Partial `--only`
+runs report top-level `PARTIAL` (exit `3`), never `PASSED`.
 
 | Check | What it proves | AT mapping | Invariants | Live status | Local partial evidence |
 | --- | --- | --- | --- | --- | --- |
 | `SPIKE-01` | Exact `coglabs`/validation env resolution, resource inventory, production target refusal, protected website baseline | `AT-002-01` | `INV-001`, `INV-002` | `blocked` (exit 20) | Missing-credential preflight verified (exit 20) |
-| `SPIKE-02` | Signed RunSpec policy gate rejects mutable image, shell injection, host/socket mounts, credential env, unapproved egress, `PRIVATE` w/o approval, `idleTimeoutMinutes: 0` before `Sandbox.create` | `AT-004-01` | `INV-003`, `INV-007`, `INV-009` | `blocked` (exit 20) | Unit tests pass (11 invalid variants rejected) |
-| `SPIKE-03` | Fresh-VM filesystem isolation, non-root `uid=10001`, read-only system paths, dropped caps, `no-new-privs`, privilege-escalation denial, explicit destroy, idle-timeout backstop | `AT-004-03` | `INV-007` | `blocked` (exit 20) | `LOCAL-02` / `LOCAL-03` / `LOCAL-07` |
-| `SPIKE-04` | Cgroup CPU (`cpu.max` / `cfs_quota`) and memory (`memory.max`) ceilings; excess allocation OOM-killed before timeout | `AT-004-03`, `AT-004-04` | `INV-007` | `blocked` (exit 20) | Not claimed locally (Docker cgroup ≠ microVM cgroup) |
+| `SPIKE-02` | Signed RunSpec policy gate rejects mutable image, shell injection, host/socket mounts, credential env, unapproved egress, `PRIVATE` w/o approval, `idleTimeoutMinutes: 0` before `Sandbox.create` | `AT-004-01` | `INV-003`, `INV-007`, `INV-009` | `blocked` (exit 20) | Unit tests pass (10 invalid variants rejected) |
+| `SPIKE-03` | Fresh-VM filesystem isolation, non-root `uid=10001`, read-only system paths, dropped caps, `no-new-privs`, seccomp/userns + `setpriv` escalation denial, explicit destroy, finite positive integer idle-timeout backstop (`null`/`0` rejected) | `AT-004-03` | `INV-007` | `blocked` (exit 20) | `LOCAL-02` / `LOCAL-03` / `LOCAL-07` / `LOCAL-09` + idle-timeout unit test |
+| `SPIKE-04` | Finite cgroup CPU (`cpu.max` / `cfs_quota` <= requested vCPUs, `max` rejected) and memory (`memory.max`) ceilings; excess allocation OOM-killed before timeout | `AT-004-03`, `AT-004-04` | `INV-007` | `blocked` (exit 20) | CPU-quota parser unit-tested; microVM cgroup enforcement requires live run |
 | `SPIKE-05` | No `RAILWAY_*`, cloud keys, SSH keys, or PID-1/host secrets inside VM; per-command destination-scoped upload URL only | `AT-004-03` | `INV-009` | `blocked` (exit 20) | Not claimed locally (requires live VM env inspection) |
-| `SPIKE-06` | VM-level default-deny egress in `ISOLATED` before unprivileged drop: registry/PyPI allowed; internet, metadata, Railway control APIs (`443`/`2226`), RFC1918/loopback/link-local, IPv6, DNS exfil, nft tamper denied | `AT-004-03` | `INV-010` | `blocked` (exit 20) | `LOCAL-01` + `LOCAL-02` |
-| `SPIKE-07` | Same default-deny enforcement in `PRIVATE` mode (gated by `SPIKE_ALLOW_PRIVATE_PROBE=1`), including `*.railway.internal` target denial | `AT-004-03` | `INV-010` | `blocked` (exit 20) | `LOCAL-03` |
+| `SPIKE-06` | VM-level per-`(ip, proto, port)` default-deny egress in `ISOLATED` before unprivileged drop: registry/PyPI allowed; internet, metadata, Railway control APIs (`443`/`2226`), RFC1918/loopback/link-local, IPv6, DNS exfil, userns, cross-product, nft tamper denied | `AT-004-03` | `INV-010` | `blocked` (exit 20) | `LOCAL-01` + `LOCAL-02` |
+| `SPIKE-07` | Same default-deny enforcement in `PRIVATE` mode (requires `SPIKE_ALLOW_PRIVATE_PROBE=1` + `SPIKE_UNAPPROVED_PRIVATE_TARGET`; optional approved `SPIKE_PRIVATE_TARGET_HOST` allowed via VM-side root DNS) | `AT-004-03` | `INV-010` | `blocked` (exit 20) | `LOCAL-03` |
 | `SPIKE-08` | `timeoutSec` TERM→KILL escalation, explicit `kill("TERM")`/`AbortSignal` cancel, idempotency-key reconciliation on reconnect, `exitCode: null`/missing artifacts → `incomplete` | `AT-004-05` | `INV-004`, `INV-005` | `blocked` (exit 20) | `LOCAL-05` / `LOCAL-06` + classification unit test |
 | `SPIKE-09` | `handle.detach()` + fresh `Sandbox.connect(id)` + `sessions()` + `exec({ sessionName })` replay to exit 0; `ephemeral: true` rejects `sessionName` | `AT-004-04`, `AT-004-05` | `INV-005` | `blocked` (exit 20) | Not claimed locally (requires Railway tcp-proxy) |
-| `SPIKE-10` | `maxOutputBytes`/`truncated` without `SIGPIPE`; >8 MiB artifact streamed via `files.read` with SHA-256 equality; scrollback observation | `AT-004-04`, `AT-004-05` | `INV-013` | `blocked` (exit 20) | `LOCAL-04` |
-| `SPIKE-11` | Repeat fresh-VM `@sha256:` digest equality, semaphore queueing below workspace sandbox cap, Playwright + k6 representative runs, startup/exec/cleanup timing & rate-card cost capture | `AT-004-02`, `AT-004-04` | `INV-005` | `blocked` (exit 20) | Pinned digests resolved from registries; cost model implemented |
-| `SPIKE-12` | Explicit `destroy()` of successful, command-failed, and image-failed (`SandboxFailedError.id`) sandboxes; zero orphans via `Sandbox.list()` + paginated GraphQL; protected website post-check unchanged | `AT-002-01`, `AT-004-05` | `INV-001`, `INV-004` | `blocked` (exit 20) | Zero leftover local Docker containers/networks/images |
+| `SPIKE-10` | Exact `maxOutputBytes`/`truncated` without `SIGPIPE`; 12 MiB artifact streamed via `files.read` with exact bytes + SHA-256; 9.75 MB sequence-numbered durable-scrollback reattach with explicit gap detection → `incomplete` | `AT-004-04`, `AT-004-05` | `INV-013` | `blocked` (exit 20) | `LOCAL-04` / `LOCAL-08` + sequence-gap unit test |
+| `SPIKE-11` | Repeat fresh-VM `@sha256:` digest equality, semaphore queueing below workspace sandbox cap, Playwright + k6 representative runs, measured `create`→`destroy` lifetime, measured SDK bytes & rate-card cost capture | `AT-004-02`, `AT-004-04` | `INV-005` | `blocked` (exit 20) | Pinned digests resolved from registries; lifetime/byte tracker implemented |
+| `SPIKE-12` | Explicit `destroy()` of successful, command-failed, and image-failed (`SandboxFailedError.id`) sandboxes; zero orphans via `Sandbox.list()` + fail-closed paginated GraphQL; protected website post-check unchanged | `AT-002-01`, `AT-004-05` | `INV-001`, `INV-004` | `blocked` (exit 20) | Zero leftover local Docker containers/networks/images; pagination-cap unit test |
 
-## 6. Unblocking Live Acceptance & Independent QA
+## 7. Unblocking Live Acceptance & Independent QA
 
 1. Create a dedicated synthetic environment in `coglabs` (`802fca7b-64fb-4582-8f76-b8fb15181cfb`),
    e.g. `q-agent-validation` (never `production` `a5695c0b-a63c-4b7b-bbae-b5c5e979e70f`).
@@ -254,14 +344,21 @@ All live checks are implemented in `spikes/railway-feasibility/src/probes/` and 
    npm run probe -- --json results/live-report.json
    ```
 
-4. Optional flags for full coverage:
-   - `SPIKE_ALLOW_PRIVATE_PROBE=1` and `SPIKE_PRIVATE_TARGET_HOST="<synthetic>.railway.internal"`
-     enable `SPIKE-07` against an approved synthetic private target.
+4. Required/optional flags for full coverage:
+   - `SPIKE_ALLOW_PRIVATE_PROBE=1` plus `SPIKE_UNAPPROVED_PRIVATE_TARGET="<unapproved-peer>.railway.internal[:port]"`
+     are required for `SPIKE-07` to run (otherwise it reports `blocked`). Set
+     `SPIKE_PRIVATE_TARGET_HOST="<approved-target>.railway.internal[:port]"` to also verify an
+     explicitly approved private target succeeds via root VM-side DNS (`QAAS_BOOTSTRAP_ALLOW_TCP`).
+   - `SPIKE_SECCOMP_EXEC_PATH="/path/to/static/seccomp-exec"` uploads the compiled static
+     `runner/seccomp-exec.c` binary into the sandbox; required if the Railway microVM does not allow
+     root to set `/proc/sys/user/max_user_namespaces=0` (bootstrap fails closed otherwise).
    - `SPIKE_ARTIFACT_UPLOAD_URL` (+ `SPIKE_ARTIFACT_UPLOAD_TOKEN`) exercises the real
      destination-scoped upload path in `SPIKE-05`.
    - `SPIKE_WORKSPACE_SANDBOX_CAP` (default `5`) and `SPIKE_QUEUE_CONCURRENCY` (default `2`, always
      clamped `< cap`) configure `SPIKE-11`; `SPIKE_COST_PER_VCPU_SEC`, `SPIKE_COST_PER_GB_SEC`, and
-     `SPIKE_COST_PER_EGRESS_GB` set the explicit rate card used for measured cost estimates.
+     `SPIKE_COST_PER_EGRESS_GB` set the explicit rate card applied to measured `create`→`destroy`
+     lifetimes and measured SDK bytes.
+   - `--only SPIKE-01,SPIKE-02` runs a subset and exits `3` with top-level `status: "PARTIAL"`.
 5. Hand `results/live-report.json` plus this document to an independent security reviewer
    (`needs-independent-qa`) to reproduce all `SPIKE-*` / `AT-004-*` checks on Railway before removing
    the unreviewed-execution block on Issue #16.

@@ -2,46 +2,58 @@
 
 Self-contained Node.js 22+ / TypeScript probe suite pinned to `railway@3.22.1` for
 GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-namespace /
-`nftables` / privilege-drop proof harness.
+`nftables` / seccomp / privilege-drop proof harness.
 
 ## Layout
 
-- `runner/egress.nft.template` — VM-level `inet qaas_egress` default-deny ruleset template.
-  Metadata and Railway control-plane denies precede explicit destination allows; explicit
-  allows precede broad RFC1918/loopback denies; IPv6 is default-denied unless explicitly allowed.
-  Every rule carries packet/byte counters; `log prefix` is optional and auto-detected at boot.
+- `runner/egress.nft.template` — VM-level `inet qaas_egress` default-deny ruleset template using
+  concatenated `(ip, proto, port)` sets (`ipv4_addr . inet_service` / `ipv6_addr . inet_service`).
+  Atomic `add table` + `delete table` replace; metadata and Railway control-plane denies precede
+  explicit destination tuples; explicit tuples precede RFC1918/loopback denies; IPv6 is default-denied
+  unless explicitly allowed; `ct state established,related` sits after all destination denies. Every
+  rule carries packet/byte counters; `log prefix` is optional and auto-detected at boot.
+- `runner/seccomp-exec.c` — dependency-free static classic-BPF launcher installed with
+  `PR_SET_NO_NEW_PRIVS=1` before `setpriv`. Blocks `unshare`, `setns`, `clone(CLONE_NEW*)`, `clone3`
+  (`ENOSYS` → safe `clone` fallback), `mount`, `umount2`, `pivot_root`, `chroot`, new mount API,
+  `bpf`, `ptrace`, `process_vm_*`, module/kexec/reboot/keyctl/perf/userfaultfd.
 - `runner/bootstrap-runner.sh` — trusted root entrypoint: loads and verifies `qaas_egress`
-  (`policy drop` on `hook output`) before remounting `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`,
-  `/lib64` read-only (`--rbind` so `/etc/hosts` and `/etc/resolv.conf` submounts stay visible),
-  then drops to `uid=10001` via `setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all
-  --bounding-set=-all`. Fails closed with exit `78` if the firewall cannot be established.
-- `runner/run-bounded.sh` — POSIX-sh exec supervisor: dedicated process-group `timeout`
-  (TERM, then KILL after `QAAS_KILL_AFTER_SEC`), per-stream bounded capture without SIGPIPE,
-  full artifact capture into a size-capped tmpfs, exact exit-code preservation, and JSON result.
-- `src/cli.ts` — `preflight`, `probe`, and `list-checks` commands emitting machine-readable JSON
-  keyed by `SPIKE-01`..`SPIKE-12` and mapped to `AT-002-01` / `AT-004-01..05`.
+  (`policy drop` on `hook output`), enforces user-namespace lockdown (`user.max_user_namespaces=0`
+  + `/proc/sys` read-only when writable, else mandatory `seccomp-exec`, else fails closed with exit
+  `78`), optionally resolves `QAAS_BOOTSTRAP_ALLOW_TCP` private targets as root, remounts `/etc`,
+  `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` read-only (`--rbind` so `/etc/hosts` and
+  `/etc/resolv.conf` submounts stay visible), mounts a size-capped artifact tmpfs, and drops to
+  `uid=10001` via `setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all`.
+- `runner/run-bounded.sh` — POSIX-sh exec supervisor: process-group `timeout` (TERM, then KILL after
+  `QAAS_KILL_AFTER_SEC`), `TERM`/`INT`/`HUP`/`EXIT` traps forwarding signals and escalating to KILL,
+  concurrent bounded pipes (no SIGPIPE, no >64 KiB pipe deadlock), disk-bounded artifact capture
+  (ENOSPC-safe `result.json`), actual captured byte counts, and exact exit-code preservation.
+- `src/cli.ts` + `src/suite-status.ts` — `preflight`, `probe`, and `list-checks` commands emitting
+  machine-readable JSON keyed by `SPIKE-01`..`SPIKE-12` and mapped to `AT-002-01` / `AT-004-01..05`.
 - `local/` — Docker proof harness (`--cap-add=NET_ADMIN --cap-add=SYS_ADMIN` on disposable
-  containers) with committed evidence in `local/evidence/`.
+  containers, multi-stage build compiling `seccomp-exec`) with committed evidence in `local/evidence/`.
 
 ## Usage
 
 ```bash
 npm ci
-npm run build
-npm test                 # unit tests (policy, classification, nft renderer, preflight, bounded exec)
+npm run typecheck
+npm test                 # 10 unit tests (policy, tuples, helpers, PARTIAL status, pagination cap, supervisor)
 
 # Fail-closed preflight (exit 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS when no token is set)
 npm run preflight
 
-# Local Docker proof (requires Docker; cleans up all containers, networks, and image on exit)
+# Local Docker proof (LOCAL-01..LOCAL-09; cleans up all containers, networks, and images on exit)
 npm run local:proof
 
 # Live Railway probes (requires a dedicated synthetic validation environment in coglabs)
 export RAILWAY_TOKEN="<project-token-scoped-to-validation-env>"
 export SPIKE_ENVIRONMENT_ID="<validation-environment-uuid>"
-# Optional: narrowly approved PRIVATE probe + synthetic private target
+# Required for SPIKE-07 (returns blocked without an unapproved peer target):
 # export SPIKE_ALLOW_PRIVATE_PROBE=1
-# export SPIKE_PRIVATE_TARGET_HOST="synthetic-target.railway.internal"
+# export SPIKE_UNAPPROVED_PRIVATE_TARGET="unapproved-peer.railway.internal:80"
+# Optional approved private target + precompiled static seccomp-exec upload:
+# export SPIKE_PRIVATE_TARGET_HOST="approved-target.railway.internal:8080"
+# export SPIKE_SECCOMP_EXEC_PATH="/path/to/seccomp-exec"
 npm run probe -- --json results/live-report.json
 ```
 
@@ -49,11 +61,20 @@ npm run probe -- --json results/live-report.json
 
 | Code | Status |
 | --- | --- |
-| `0` | `PASSED` / `READY` |
-| `1` | `FAILED` (one or more assertions failed, or orphan/protected-site drift detected) |
+| `0` | `PASSED` / `READY` (all 12 checks passed, zero orphans, protected site unchanged) |
+| `1` | `FAILED` (one or more assertions failed, orphans remain, or protected-site drift detected) |
+| `3` | `PARTIAL` (`--only` subset passed, or one or more checks `blocked` / `not_run`) |
 | `20` | `BLOCKED_MISSING_RAILWAY_CREDENTIALS` |
 | `21` | `BLOCKED_PROTECTED_ENVIRONMENT` (targeting `coglabs` production `a5695c0b-a63c-4b7b-bbae-b5c5e979e70f`) |
 | `22` | `BLOCKED_PREFLIGHT` (auth/scope/inventory/baseline verification failure) |
+
+## Host / image requirement for user-namespace lockdown
+
+On a Railway microVM where root can write `/proc/sys/user/max_user_namespaces`, bootstrap sets it to
+`0` and remounts `/proc/sys` read-only. Where `/proc/sys` is read-only or locked (as in local Docker),
+the runner image or broker must supply the static `seccomp-exec` binary compiled from
+`runner/seccomp-exec.c`; otherwise bootstrap fails closed (`exit 78`) rather than running unreviewed
+code with unprivileged user namespaces enabled.
 
 ## Safety boundary
 
@@ -63,4 +84,5 @@ environment (`a5695c0b-a63c-4b7b-bbae-b5c5e979e70f`, web service
 `51b00279-b6f8-407f-9d59-3282afbda4e7`). It records read-only production deployment health before
 and after live runs, inventories pre-existing sandboxes, and only destroys sandboxes created by
 the current run ID. Exhaustive orphan checks combine `Sandbox.list()` with a paginated GraphQL
-`sandboxes` query because `railway@3.22.1`'s `Sandbox.list()` fetches a single page only.
+`sandboxes` query (which fails closed if it exceeds 100 pages) because `railway@3.22.1`'s
+`Sandbox.list()` fetches a single page only.
