@@ -255,6 +255,95 @@ def test_wire_created_at_handles_string_and_int(tmp_path: Path) -> None:
     assert scheduler._wire_created_at(bad_wire) is None
 
 
+def test_role_map_loads_and_assigns_roles(tmp_path: Path) -> None:
+    role_map = tmp_path / "roles.json"
+    role_map.write_text('{"session_lead": "lead", "session_lark": "lark-router"}')
+    scheduler = QuotaScheduler(
+        registry_path=tmp_path / "registry.json",
+        session_base_dir=tmp_path / "sessions",
+        kimi_dir=tmp_path / ".kimi-code",
+        executor=FakeExecutor(),
+        start_server=False,
+        role_map_path=role_map,
+    )
+    assert scheduler._resolve_role("session_lead") == "lead"
+    assert scheduler._resolve_role("session_lark") == "lark-router"
+    assert scheduler._resolve_role("session_unknown") == "unknown"
+
+
+def test_role_infers_tdm_from_environment(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("KIMI_CODE_SESSION_ID", "session_tdm")
+    monkeypatch.setenv("KIMI_CODE_ROLE", "tdm")
+    scheduler = QuotaScheduler(
+        registry_path=tmp_path / "registry.json",
+        session_base_dir=tmp_path / "sessions",
+        kimi_dir=tmp_path / ".kimi-code",
+        executor=FakeExecutor(),
+        start_server=False,
+    )
+    assert scheduler._resolve_role("session_tdm") == "tdm"
+
+
+def test_pid_verification_matches_cwd(tmp_path: Path) -> None:
+    scheduler = QuotaScheduler(
+        registry_path=tmp_path / "registry.json",
+        session_base_dir=tmp_path / "sessions",
+        kimi_dir=tmp_path / ".kimi-code",
+        executor=FakeExecutor(),
+        start_server=False,
+    )
+    assert scheduler._verify_pid(None, str(tmp_path)) is False
+    assert scheduler._verify_pid(1, "/nonexistent/path") is False
+
+
+def test_role_map_corrupt_ignored(tmp_path: Path) -> None:
+    role_map = tmp_path / "roles.json"
+    role_map.write_text("not json")
+    scheduler = QuotaScheduler(
+        registry_path=tmp_path / "registry.json",
+        session_base_dir=tmp_path / "sessions",
+        kimi_dir=tmp_path / ".kimi-code",
+        executor=FakeExecutor(),
+        start_server=False,
+        role_map_path=role_map,
+    )
+    assert scheduler._load_role_map() == {}
+
+
+def test_sync_sessions_marks_mismatched_pid_not_running(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from qaas.quota import scheduler as scheduler_module
+    from qaas.quota.server import ServerInfo
+
+    scheduler = QuotaScheduler(
+        registry_path=tmp_path / "registry.json",
+        session_base_dir=tmp_path / "sessions",
+        kimi_dir=tmp_path / ".kimi-code",
+        executor=FakeExecutor(),
+        start_server=False,
+    )
+    scheduler._server_info = ServerInfo("127.0.0.1", 7789, "token")
+    monkeypatch.setattr(
+        scheduler_module,
+        "list_sessions",
+        lambda _info: [
+            {
+                "id": "session_xyz",
+                "workspace_id": "wd_xyz",
+                "workspace_root": "/tmp",
+                "pid": 123,
+                "activity": "active",
+                "created_at": "2026-12-15T21:15:44Z",
+            }
+        ],
+    )
+    monkeypatch.setattr(scheduler, "_verify_pid", lambda _pid, _root: False)
+    registry = Registry()
+    scheduler._sync_sessions(registry)
+    assert registry.sessions["session_xyz"].is_running is False
+
+
 def test_tick_detects_quota_pause_and_schedules_job(
     tmp_path: Path,
 ) -> None:

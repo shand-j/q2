@@ -55,6 +55,11 @@ def run(
         "--once",
         help="Run a single scheduler tick instead of looping.",
     ),
+    role_map: Path | None = typer.Option(
+        None,
+        "--role-map",
+        help="JSON file mapping session IDs to cloud roles.",
+    ),
 ) -> None:
     """Start the quota recovery scheduler."""
     notifier = None
@@ -68,6 +73,7 @@ def run(
         notifier=notifier,
         poll_interval_seconds=interval,
         start_server=start_server,
+        role_map_path=role_map,
     )
     if once:
         scheduler.tick()

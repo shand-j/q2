@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ class QuotaScheduler:
         executor: ResumeExecutor | None = None,
         poll_interval_seconds: float = 60.0,
         start_server: bool = False,
+        role_map_path: Path | None = None,
     ) -> None:
         """Initialize the scheduler.
 
@@ -46,6 +48,7 @@ class QuotaScheduler:
             executor: Optional resume executor; defaults to ``ResumeExecutor``.
             poll_interval_seconds: Seconds between polling iterations.
             start_server: Whether to start a Kimi local server if none is found.
+            role_map_path: Optional JSON file mapping session IDs to roles.
         """
         self.registry_path = registry_path
         self.session_base_dir = session_base_dir
@@ -54,7 +57,42 @@ class QuotaScheduler:
         self.executor = executor or ResumeExecutor(kimi_dir / "bin" / "kimi")
         self.poll_interval_seconds = poll_interval_seconds
         self.start_server = start_server
+        self.role_map_path = role_map_path
         self._server_info: ServerInfo | None = None
+        self._role_map: dict[str, str] | None = None
+
+    def _load_role_map(self) -> dict[str, str]:
+        """Load and cache the optional session-id -> role mapping."""
+        if self._role_map is None:
+            self._role_map = {}
+            if self.role_map_path is not None and self.role_map_path.exists():
+                try:
+                    data = json.loads(self.role_map_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        self._role_map = {str(k): str(v) for k, v in data.items() if v}
+                except (OSError, json.JSONDecodeError):
+                    self._role_map = {}
+        return self._role_map
+
+    def _resolve_role(self, session_id: str) -> str:
+        """Resolve a session role from config, env, or self-identification."""
+        role_map = self._load_role_map()
+        if session_id in role_map:
+            return role_map[session_id]
+        if session_id == os.environ.get("KIMI_CODE_SESSION_ID"):
+            return os.environ.get("KIMI_CODE_ROLE", "tdm")
+        return "unknown"
+
+    @staticmethod
+    def _verify_pid(pid: int | None, workspace_root: str) -> bool:
+        """Confirm a PID's cwd matches the session workspace root."""
+        if pid is None:
+            return False
+        try:
+            cwd = Path(f"/proc/{pid}/cwd").readlink()
+        except OSError:
+            return False
+        return str(cwd) == workspace_root
 
     def _utc_now(self) -> datetime:
         """Return the current UTC datetime."""
@@ -94,7 +132,9 @@ class QuotaScheduler:
                     workspace_id=workspace_dir.name,
                     workspace_root=str(session_dir),
                     pid=existing.pid if existing else None,
-                    role=existing.role if existing else "unknown",
+                    role=existing.role
+                    if existing and existing.role != "unknown"
+                    else self._resolve_role(session_id),
                     model=existing.model if existing else None,
                     goal_state=existing.goal_state if existing else "unknown",
                     last_checkpoint=existing.last_checkpoint if existing else None,
@@ -134,17 +174,28 @@ class QuotaScheduler:
             if session_id is None:
                 continue
             existing = registry.sessions.get(session_id)
+            workspace_id = raw.get(
+                "workspace_id", existing.workspace_id if existing else ""
+            )
+            workspace_root = raw.get(
+                "workspace_root",
+                existing.workspace_root if existing else "",
+            )
+            pid = raw.get("pid", existing.pid if existing else None)
+            role = (
+                existing.role
+                if existing and existing.role != "unknown"
+                else self._resolve_role(session_id)
+            )
+            is_running = raw.get("activity") == "active"
+            if is_running and not self._verify_pid(pid, workspace_root):
+                is_running = False
             registry.sessions[session_id] = SessionState(
                 session_id=session_id,
-                workspace_id=raw.get(
-                    "workspace_id", existing.workspace_id if existing else ""
-                ),
-                workspace_root=raw.get(
-                    "workspace_root",
-                    existing.workspace_root if existing else "",
-                ),
-                pid=raw.get("pid", existing.pid if existing else None),
-                role=existing.role if existing else "unknown",
+                workspace_id=workspace_id,
+                workspace_root=workspace_root,
+                pid=pid,
+                role=role,
                 model=existing.model if existing else None,
                 goal_state=existing.goal_state if existing else "unknown",
                 last_checkpoint=existing.last_checkpoint if existing else None,
@@ -154,7 +205,7 @@ class QuotaScheduler:
                 updated_at=raw.get(
                     "updated_at", existing.updated_at if existing else None
                 ),
-                is_running=raw.get("activity") == "active",
+                is_running=is_running,
                 pending_interaction=raw.get("pending_interaction", False),
             )
 
