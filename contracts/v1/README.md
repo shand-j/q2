@@ -26,7 +26,9 @@ Shared scalar and enum definitions live in `common.json`. The OFS `x-qaas` exten
   - `environment.data_class`: restricted to `synthetic` or `internal` in M0/M1 in both JSON Schema (`RunDataClassification`) and Pydantic.
   - `environment.egress_policy_ref` is canonical; `egress_policy` is a deprecated alias that must match when both are present.
   - `source.suite_digest` optionally pins the test suite digest; `environment.dependencies` must use pinned `{name, image}` objects.
-  - `resources` accepts canonical keys (`deadline_seconds`, `max_repair_iterations`, `model_budget_usd`, `max_concurrent_shards`) and PRD-004 aliases (`deadline`, `repair_limit`, `model_budget`, `shard_limit`) with equality checks when both are set.
+  - `resources` accepts canonical keys (`deadline_seconds`, `max_repair_iterations`, `model_budget_usd`, `max_concurrent_shards`) and PRD-004 aliases (`deadline`, `repair_limit`, `model_budget`, `shard_limit`) with equality checks when both keys are explicitly supplied.
+  - `environment.approved_targets` entries must be valid URIs; non-empty `approved_targets` requires `authorization_ref`. Cloud metadata and provider control API hosts are rejected in egress destinations and approved targets.
+  - Numbers in `run_spec_sha256` use ECMAScript `JSON.stringify` shortest round-trip formatting, verified by fractional-float vectors in `test-vectors/runspec-v1-vector.json`.
   - `policy_ref` + embedded `policy` (`PolicyDecision`) carry deterministic policy authorization; `policy_ref` `@v<semver>` must equal `policy.policy_version`, and an `allow` snapshot is required before broker execution.
   - `write_scope.type` supports `none`, `report_only`, `issue_only`, `pull_request_only`, `test_paths`, and `branch` (proposal-only, never direct production deploys).
 - Shared golden RunSpec: `examples/run-spec.json` (byte-identical to `tests/fixtures/contracts/valid/run-spec.json`), bound to signed `unit-python@1.0.0` and `netpol-unit-python-v1`.

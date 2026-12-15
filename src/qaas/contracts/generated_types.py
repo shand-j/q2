@@ -22,7 +22,7 @@ CONTRACT_SCHEMA_SHA256: dict[str, str] = {
         "sha256:48834fe3500785725abff7fe0c4856f6c9b32901c090d131ac5f73ba4f8f07b8"
     ),
     "instance-config.json": (
-        "sha256:d5f7b10aba35a94aecc01d1c83b1bbf79b08d362e898001af9b4c7e958ce7986"
+        "sha256:042d09bef3fe4c236091a08b1a488be75e5fee2172f7c6c5f04b26ecdd846b2f"
     ),
     "knowledge-record.json": (
         "sha256:9aae3413b8470b6031f3af06219b68ecdc1b37a48837e783c32d6209cb9c8b67"
@@ -31,7 +31,7 @@ CONTRACT_SCHEMA_SHA256: dict[str, str] = {
         "sha256:13128e4bda95fe6325d9a26e9419ef716337878992330899b927fa2f872240ef"
     ),
     "run-spec.json": (
-        "sha256:cfed845cbc064e2a7dce1c5d936c011041c6a65bf7f7a298fcc4e2ad64ca3f2e"
+        "sha256:d4b0b9693d752cc027cc122b5ad97f5d9ae0317ae5329ba8e37781b41c96218c"
     ),
     "x-qaas/extension.json": (
         "sha256:c66371ac0af84037475ef70d4df83333f9111b37e7660ee7ca4d2d4a8d40eab4"

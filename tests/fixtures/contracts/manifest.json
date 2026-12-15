@@ -374,6 +374,95 @@
         "cross_field_violation"
       ],
       "file": "invalid/run-spec-branch-without-paths.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "approved_targets entries must be valid URIs in JSON Schema and Pydantic",
+      "expected_codes": [
+        "schema_format",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/run-spec-invalid-target-uri.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "non-empty approved_targets requires authorization_ref",
+      "expected_codes": [
+        "schema_required",
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-approved-targets-without-authorization.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "boolean max_concurrent_shards rejected without coercion",
+      "expected_codes": [
+        "schema_type",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/run-spec-bool-shard-limit.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "string deadline_seconds rejected without coercion",
+      "expected_codes": [
+        "schema_type",
+        "pydantic_value_error"
+      ],
+      "file": "invalid/run-spec-string-deadline.json"
+    },
+    {
+      "contract": "RunSpec",
+      "description": "approved_targets cannot target cloud metadata endpoints",
+      "expected_codes": [
+        "cross_field_violation"
+      ],
+      "file": "invalid/run-spec-metadata-approved-target.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "egress destination cannot target cloud metadata IP",
+      "expected_codes": [
+        "schema_not",
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-metadata-egress.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "egress destination cannot target Railway control API",
+      "expected_codes": [
+        "schema_not",
+        "cross_field_violation"
+      ],
+      "file": "invalid/instance-config-railway-control-egress.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "egress port 0 rejected by JSON Schema and direct Pydantic",
+      "expected_codes": [
+        "schema_minimum",
+        "pydantic_greater_than_equal"
+      ],
+      "file": "invalid/instance-config-port-out-of-range.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "empty secret:// reference rejected in both layers",
+      "expected_codes": [
+        "schema_pattern",
+        "pydantic_string_pattern_mismatch"
+      ],
+      "file": "invalid/instance-config-empty-secret-ref.json"
+    },
+    {
+      "contract": "InstanceConfig",
+      "description": "whitespace in secret_ref rejected in both layers",
+      "expected_codes": [
+        "schema_pattern",
+        "pydantic_string_pattern_mismatch"
+      ],
+      "file": "invalid/instance-config-whitespace-secret-ref.json"
     }
   ],
   "scenarios": [

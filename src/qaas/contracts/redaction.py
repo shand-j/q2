@@ -8,11 +8,65 @@ from typing import Any
 
 REDACTED = "[REDACTED]"
 
-SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|_)(?:api_?key|private_?key|password|passwd|token|secret|credential|"
-    r"client_secret|access_key|authorization)(?:$|_)",
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_COMPACT_SENSITIVE_RE = re.compile(
+    r"(?:password|passwd|secret|credential|token|apikey|privatekey|secretkey|"
+    r"accesskey|signingkey|encryptionkey|authorization|cookie)s?$",
     re.IGNORECASE,
 )
+_SNAKE_SENSITIVE_RE = re.compile(
+    r"(?:^|_)(?:password|passwd|secret|credential|token|api_?key|private_?key|"
+    r"secret_?key|access_?key|signing_?key|encryption_?key|authorization|cookie)s?$",
+    re.IGNORECASE,
+)
+_EXACT_SENSITIVE = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "token",
+        "tokens",
+        "api_key",
+        "api_keys",
+        "apikey",
+        "apikeys",
+        "private_key",
+        "private_keys",
+        "secret_key",
+        "secret_keys",
+        "access_key",
+        "access_keys",
+        "signing_key",
+        "signing_keys",
+        "encryption_key",
+        "encryption_keys",
+        "authorization",
+        "proxy_authorization",
+        "cookie",
+        "cookies",
+        "set_cookie",
+    }
+)
+_NON_SECRET_KEYS = frozenset(
+    {
+        "redact_credentials",
+        "redact_secrets",
+        "redact_tokens",
+        "allow_credentials",
+        "forbid_credentials",
+        "deny_credentials",
+        "credentials_required",
+        "token_budget",
+        "max_tokens_per_run",
+        "min_tokens_per_run",
+        "token_count",
+        "tokens_used",
+    }
+)
+_REFERENCE_SUFFIXES = ("_ref", "_refs", "ref", "refs", "_reference", "_references")
 
 TOKEN_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b"),
@@ -30,10 +84,22 @@ TOKEN_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+def _normalize_key(key: str) -> tuple[str, str]:
+    snake = _CAMEL_BOUNDARY_RE.sub("_", key.strip()).replace("-", "_").replace(" ", "_")
+    snake = re.sub(r"_+", "_", snake).lower()
+    compact = snake.replace("_", "")
+    return snake, compact
+
+
 def is_sensitive_key(key: str) -> bool:
     """Return True when a mapping key denotes a plaintext credential field.
 
-    Reference keys ending in ``_ref`` (including ``secret_ref``) are permitted.
+    Handles ``snake_case``, ``camelCase``, ``PascalCase``, ``kebab-case``, and
+    plural credential keys (for example ``clientSecret``, ``accessToken``,
+    ``authToken``, ``secretKey``, ``modelToken``, ``credentials``, ``tokens``).
+    Reference keys ending in ``_ref``/``Ref`` (including ``secret_ref``,
+    ``tokenRef``, and ``authorization_ref``) are permitted, as are non-secret
+    fields such as ``idempotency_key``, ``token_budget``, and ``max_tokens_per_run``.
 
     Args:
         key: Mapping key to inspect.
@@ -41,18 +107,39 @@ def is_sensitive_key(key: str) -> bool:
     Returns:
         True if the key carries a literal credential rather than a reference.
     """
-    normalized = key.strip().lower().replace("-", "_")
-    if normalized.endswith("_ref"):
+    if not key or not key.strip():
         return False
-    return bool(SENSITIVE_KEY_RE.search(normalized))
+    snake, compact = _normalize_key(key)
+    if snake in _NON_SECRET_KEYS or compact in _NON_SECRET_KEYS:
+        return False
+    for suffix in _REFERENCE_SUFFIXES:
+        if snake.endswith(suffix) or compact.endswith(suffix.replace("_", "")):
+            return False
+    if snake in _EXACT_SENSITIVE or compact in _EXACT_SENSITIVE:
+        return True
+    return bool(
+        _SNAKE_SENSITIVE_RE.search(snake) or _COMPACT_SENSITIVE_RE.search(compact)
+    )
 
 
 def _is_secret_ref_value(value: str) -> bool:
     return value.startswith(("secret://", "vault://", "env-ref://"))
 
 
+def _collect_strings(value: Any, secrets: set[str]) -> None:
+    if isinstance(value, str):
+        if value and not _is_secret_ref_value(value) and value != REDACTED:
+            secrets.add(value)
+    elif isinstance(value, dict):
+        for child in value.values():
+            _collect_strings(child, secrets)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _collect_strings(child, secrets)
+
+
 def collect_literal_secrets(data: Any) -> set[str]:
-    """Collect literal credential values from sensitive keys in a payload.
+    """Collect literal credential values under sensitive keys in a payload.
 
     Args:
         data: Arbitrary parsed JSON-like payload.
@@ -63,16 +150,10 @@ def collect_literal_secrets(data: Any) -> set[str]:
     secrets: set[str] = set()
     if isinstance(data, dict):
         for key, value in data.items():
-            if (
-                isinstance(key, str)
-                and is_sensitive_key(key)
-                and isinstance(value, str)
-                and value
-                and not _is_secret_ref_value(value)
-            ):
-                secrets.add(value)
+            if isinstance(key, str) and is_sensitive_key(key):
+                _collect_strings(value, secrets)
             secrets.update(collect_literal_secrets(value))
-    elif isinstance(data, list):
+    elif isinstance(data, (list, tuple)):
         for item in data:
             secrets.update(collect_literal_secrets(item))
     return secrets
@@ -113,12 +194,15 @@ def redact_payload(data: Any, extra_secrets: Iterable[str] = ()) -> Any:
             if (
                 isinstance(key, str)
                 and is_sensitive_key(key)
-                and isinstance(value, str)
-                and value
-                and not _is_secret_ref_value(value)
+                and isinstance(value, (str, dict, list))
             ):
-                secrets.add(value)
-                result[key] = REDACTED
+                _collect_strings(value, secrets)
+                if isinstance(value, str) and _is_secret_ref_value(value):
+                    result[key] = value
+                elif value == "" or value == [] or value == {}:
+                    result[key] = redact_payload(value, secrets)
+                else:
+                    result[key] = REDACTED
             else:
                 result[key] = redact_payload(value, secrets)
         return result

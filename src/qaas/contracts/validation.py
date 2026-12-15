@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import BaseModel, ValidationError
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
-from qaas.contracts.common import CONTRACT_MAJOR, SCHEMA_VERSION_RE
+from qaas.contracts.common import (
+    CONTRACT_MAJOR,
+    SCHEMA_VERSION_RE,
+    parse_utc_timestamp,
+)
 from qaas.contracts.models import (
     ContextBundle,
     EventEnvelope,
@@ -52,6 +58,33 @@ CONTRACT_FILES: dict[str, str] = {
     "KnowledgeRecord": "knowledge-record.json",
     "x-qaas": "extension.json",
 }
+
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
+CONTRACT_FORMAT_CHECKER = FormatChecker()
+CONTRACT_FORMAT_CHECKER.checkers = dict(Draft202012Validator.FORMAT_CHECKER.checkers)
+
+
+@CONTRACT_FORMAT_CHECKER.checks("uri", raises=(ValueError, TypeError))
+def _check_uri_format(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    if not value or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in value):
+        return False
+    parts = urlsplit(value)
+    if not parts.scheme or not _URI_SCHEME_RE.match(parts.scheme):
+        return False
+    if parts.scheme.lower() in {"http", "https"} and not parts.hostname:
+        return False
+    _ = parts.port
+    return True
+
+
+@CONTRACT_FORMAT_CHECKER.checks("date-time", raises=(ValueError, TypeError))
+def _check_datetime_format(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    parse_utc_timestamp(value)
+    return True
 
 
 class ValidationIssue(BaseModel):
@@ -136,7 +169,7 @@ def _load_schema(canonical: str, schema_dir: Path) -> dict[str, Any]:
     return loaded
 
 
-def _format_path(parts: list[Any]) -> str:
+def _format_path(parts: list[Any], secrets: set[str] | None = None) -> str:
     if not parts:
         return "$"
     out = "$"
@@ -144,7 +177,7 @@ def _format_path(parts: list[Any]) -> str:
         if isinstance(part, int):
             out += f"[{part}]"
         else:
-            out += f".{part}"
+            out += f".{redact_text(str(part), secrets or ())}"
     return out
 
 
@@ -164,10 +197,12 @@ def _json_type_name(value: Any) -> str:
 
 
 def _safe_jsonschema_message(error: Any, secrets: set[str]) -> str:
-    validator = getattr(error, "validator", "")
+    """Render a diagnostic that never echoes instance values from JSON Schema."""
+    validator = str(getattr(error, "validator", "unknown"))
     if validator == "additionalProperties":
-        match = redact_text(str(error.message), secrets)
-        return f"unexpected or forbidden property ({match})"
+        return "unexpected or forbidden property"
+    if validator == "required":
+        return f"missing required property (allowed/required: {error.validator_value})"
     if validator in {"enum", "const"}:
         return f"value does not match allowed {validator}"
     if validator == "type":
@@ -176,9 +211,39 @@ def _safe_jsonschema_message(error: Any, secrets: set[str]) -> str:
         return f"expected type {expected}, got {actual}"
     if validator in {"pattern", "format"}:
         return f"value does not match required {validator}"
-    if validator in {"minimum", "maximum", "minLength", "maxLength", "minItems"}:
+    if validator in {
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+    }:
         return f"value violates constraint {validator}={error.validator_value}"
-    return redact_text(str(error.message), secrets)
+    if validator == "uniqueItems":
+        return "array items must be unique"
+    if validator == "not":
+        return "value matches a forbidden schema ('not')"
+    if validator in {"anyOf", "oneOf", "allOf"}:
+        return f"value does not satisfy {validator} subschema"
+    return redact_text(f"value violates schema constraint '{validator}'", secrets)
+
+
+def _has_literal_secret_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value) and not value.startswith(
+            ("secret://", "vault://", "env-ref://", "[REDACTED]")
+        )
+    if isinstance(value, dict):
+        return any(_has_literal_secret_value(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_literal_secret_value(item) for item in value)
+    return False
 
 
 def _find_sensitive_paths(data: Any, prefix: str = "$") -> list[str]:
@@ -189,10 +254,7 @@ def _find_sensitive_paths(data: Any, prefix: str = "$") -> list[str]:
             if (
                 isinstance(key, str)
                 and is_sensitive_key(key)
-                and isinstance(value, str)
-                and not value.startswith(
-                    ("secret://", "vault://", "env-ref://", "[REDACTED]")
-                )
+                and _has_literal_secret_value(value)
             ):
                 paths.append(child)
             paths.extend(_find_sensitive_paths(value, child))
@@ -265,7 +327,9 @@ def validate_contract(
 
     schema = _load_schema(canonical, active_dir)
     registry = _schema_registry(active_dir)
-    validator = Draft202012Validator(schema, registry=registry)
+    validator = Draft202012Validator(
+        schema, registry=registry, format_checker=CONTRACT_FORMAT_CHECKER
+    )
     json_errors = sorted(
         validator.iter_errors(data),
         key=lambda e: tuple(str(p) for p in e.absolute_path),
@@ -283,7 +347,7 @@ def validate_contract(
         errors.append(
             ValidationIssue(
                 code=code,
-                path=_format_path(rel_path),
+                path=_format_path(rel_path, secrets),
                 message=_safe_jsonschema_message(err, secrets),
             )
         )
@@ -305,7 +369,7 @@ def validate_contract(
                 errors.append(
                     ValidationIssue(
                         code=code,
-                        path=_format_path(loc),
+                        path=_format_path(loc, secrets),
                         message=redact_text(item["msg"], secrets),
                     )
                 )

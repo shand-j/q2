@@ -9,6 +9,7 @@
     "approved_targets": [
       "https://app.synthetic-engagement-alpha.railway.internal"
     ],
+    "authorization_ref": "authz-synthetic-browser-target-v1",
     "class": "ephemeral-nonprod",
     "data_class": "synthetic",
     "dependencies": [],

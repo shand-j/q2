@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 
@@ -13,14 +14,20 @@ from qaas.contracts.common import (
     EnvironmentClass,
     GitRevision,
     Identifier,
+    JsonInt,
     NetworkIsolation,
     PinnedImage,
+    PortInt,
     ResourceSize,
     RunStatus,
+    SecretRef,
     SemVer,
     Sha256Digest,
     ShardStatus,
+    StrictBool,
+    UriString,
     UtcTimestamp,
+    is_forbidden_control_or_metadata_host,
     parse_utc_timestamp,
 )
 
@@ -110,7 +117,7 @@ class SourceDefinition(ContractModel):
     project: str | None = Field(default=None, min_length=1)
     repository_or_project: str = Field(min_length=1)
     endpoint: str | None = Field(default=None, min_length=1)
-    secret_ref: str | None = Field(default=None, pattern=r"^(secret|vault|env-ref)://")
+    secret_ref: SecretRef | None = None
     allowed_events: list[str] | None = None
     allowed_actions: list[str] | None = None
 
@@ -127,7 +134,7 @@ class ConnectorDefinition(ContractModel):
     filters: dict[str, str | int | float | bool | list[str] | None] = Field(
         default_factory=dict
     )
-    secret_ref: str = Field(pattern=r"^(secret|vault|env-ref)://")
+    secret_ref: SecretRef
 
 
 class RunnerProfile(ContractModel):
@@ -149,7 +156,7 @@ class RunnerProfile(ContractModel):
     signature_ref: str = Field(min_length=1)
     command_template: str = Field(min_length=1)
     resource_size: ResourceSize
-    timeout_seconds: int = Field(ge=1)
+    timeout_seconds: JsonInt = Field(ge=1)
     egress_policy_ref: str = Field(min_length=1)
     network_isolation: NetworkIsolation = NetworkIsolation.ISOLATED
     evidence_requirements: list[str]
@@ -167,10 +174,20 @@ class EgressDestination(ContractModel):
     """Explicitly permitted egress destination."""
 
     host: str = Field(min_length=1)
-    ports: list[int] = Field(min_length=1)
+    ports: list[PortInt] = Field(min_length=1)
     purpose: str = Field(min_length=1)
     instance_id: Identifier | None = None
     project: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _check_forbidden_host(self) -> EgressDestination:
+        if is_forbidden_control_or_metadata_host(self.host):
+            msg = (
+                "egress destination host is a forbidden cloud metadata or "
+                "provider control API endpoint"
+            )
+            raise ValueError(msg)
+        return self
 
 
 class EgressPolicy(ContractModel):
@@ -194,7 +211,7 @@ class MinimizationPolicy(ContractModel):
     """Data minimization rules applied before persistence or context assembly."""
 
     redact_credentials: Literal[True]
-    retain_raw_payloads: bool
+    retain_raw_payloads: StrictBool
 
 
 class DataPolicy(ContractModel):
@@ -211,21 +228,21 @@ class InferenceRoute(ContractModel):
     provider: str = Field(min_length=1)
     endpoint: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    secret_ref: str = Field(pattern=r"^(secret|vault|env-ref)://")
+    secret_ref: SecretRef
     residency: str = Field(min_length=1)
 
 
 class InferenceBudgets(ContractModel):
     """Token and spend ceilings for inference."""
 
-    max_tokens_per_run: int = Field(ge=0)
-    max_spend_usd_per_day: float = Field(ge=0)
+    max_tokens_per_run: JsonInt = Field(ge=0)
+    max_spend_usd_per_day: float = Field(ge=0, strict=True)
 
 
 class InferenceProfile(ContractModel):
     """Fail-closed per-instance chat and embedding route policy."""
 
-    enabled: bool
+    enabled: StrictBool
     chat_route: InferenceRoute | None
     embedding_route: InferenceRoute | None
     fallback_policy: Literal["fail_closed"]
@@ -243,15 +260,15 @@ class InferenceProfile(ContractModel):
 class ExecutionQuotas(ContractModel):
     """Per-instance sandbox, browser, and load-generator concurrency caps."""
 
-    max_concurrent_sandboxes: int = Field(ge=1)
-    max_concurrent_browsers: int = Field(ge=1)
-    max_concurrent_load_generators: int = Field(ge=1)
+    max_concurrent_sandboxes: JsonInt = Field(ge=1)
+    max_concurrent_browsers: JsonInt = Field(ge=1)
+    max_concurrent_load_generators: JsonInt = Field(ge=1)
 
 
 class CancellationPolicy(ContractModel):
     """Command termination and VM destruction policy."""
 
-    term_grace_seconds: int = Field(ge=0)
+    term_grace_seconds: JsonInt = Field(ge=0)
     destroy_vm_on_cancel: Literal[True]
 
 
@@ -261,7 +278,7 @@ class ExecutionPolicy(ContractModel):
     quotas: ExecutionQuotas
     isolation_tier: Literal["railway_vm", "gvisor", "kata"]
     sandbox_profile: NetworkIsolation = NetworkIsolation.ISOLATED
-    timeout_seconds: int = Field(ge=1)
+    timeout_seconds: JsonInt = Field(ge=1)
     cancellation: CancellationPolicy
     retry_owner: Literal["temporal"]
 
@@ -277,11 +294,11 @@ class Reviewer(ContractModel):
 class RetentionPolicy(ContractModel):
     """Retention periods in days per evidence and audit class."""
 
-    metadata_days: int = Field(ge=1)
-    artifact_days: int = Field(ge=1)
-    knowledge_days: int = Field(ge=1)
-    quarantine_days: int = Field(ge=1)
-    audit_days: int = Field(ge=1)
+    metadata_days: JsonInt = Field(ge=1)
+    artifact_days: JsonInt = Field(ge=1)
+    knowledge_days: JsonInt = Field(ge=1)
+    quarantine_days: JsonInt = Field(ge=1)
+    audit_days: JsonInt = Field(ge=1)
 
 
 class ResourceInventoryItem(ContractModel):
@@ -314,10 +331,10 @@ class ResourceInventoryItem(ContractModel):
 class FeatureFlags(ContractModel):
     """Progressive activation flags; agent authoring is disabled in M0/M1."""
 
-    deterministic_execution: bool
-    event_activation: bool
-    ingestion: bool
-    agent_authoring: bool = False
+    deterministic_execution: StrictBool
+    event_activation: StrictBool
+    ingestion: StrictBool
+    agent_authoring: StrictBool = False
 
 
 class InstanceConfig(ContractModel):
@@ -431,7 +448,7 @@ class EventSubject(ContractModel):
     """Normalized subject identifiers carried by an event."""
 
     revision: str | None = Field(default=None, min_length=1)
-    pull_request: int | None = Field(default=None, ge=1)
+    pull_request: JsonInt | None = Field(default=None, ge=1)
     pipeline: str | None = Field(default=None, min_length=1)
     deployment: str | None = Field(default=None, min_length=1)
     incident: str | None = Field(default=None, min_length=1)
@@ -513,7 +530,7 @@ class ContextKnowledgeRef(ContractModel):
     """Versioned knowledge reference included in a ContextBundle."""
 
     knowledge_id: Identifier
-    version: int = Field(ge=1)
+    version: JsonInt = Field(ge=1)
     verification_state: Literal[
         "unverified", "verified", "disputed", "expired", "superseded"
     ]
@@ -566,7 +583,7 @@ class ContextBundle(ContractModel):
     source_objects: list[SourceObject]
     unresolved_contradictions: list[ContextContradiction]
     omitted_context: list[OmittedContext]
-    token_budget: int = Field(ge=0)
+    token_budget: JsonInt = Field(ge=0)
     created_at: UtcTimestamp
     bundle_sha256: Sha256Digest
 
@@ -608,8 +625,8 @@ class RunEnvironment(ContractModel):
     network_isolation: NetworkIsolation = NetworkIsolation.ISOLATED
     resource_size: ResourceSize | None = None
     sandbox_profile: NetworkIsolation | None = None
-    approved_targets: list[str] = Field(default_factory=list, max_length=16)
-    external_target_approved: bool = False
+    approved_targets: list[UriString] = Field(default_factory=list, max_length=16)
+    external_target_approved: StrictBool = False
     authorization_ref: str | None = Field(default=None, min_length=1, max_length=128)
 
     model_config = ContractModel.model_config | {"populate_by_name": True}
@@ -637,9 +654,19 @@ class RunEnvironment(ContractModel):
                 "RunSpec environment.data_class must be synthetic or internal in M0/M1"
             )
             raise ValueError(msg)
+        if self.approved_targets and not self.authorization_ref:
+            msg = "environment.approved_targets requires authorization_ref"
+            raise ValueError(msg)
         if self.external_target_approved and not self.authorization_ref:
             msg = "external_target_approved requires authorization_ref"
             raise ValueError(msg)
+        for target in self.approved_targets:
+            if is_forbidden_control_or_metadata_host(urlsplit(target).hostname or ""):
+                msg = (
+                    "approved_targets must not target cloud metadata or "
+                    "provider control APIs"
+                )
+                raise ValueError(msg)
         return self
 
     @property
@@ -654,14 +681,14 @@ class RunEnvironment(ContractModel):
 class RunResources(ContractModel):
     """Deadline, repair, model-spend, and concurrency budgets."""
 
-    deadline_seconds: int | None = Field(default=None, ge=1)
+    deadline_seconds: JsonInt | None = Field(default=None, ge=1)
     deadline: UtcTimestamp | None = None
-    max_repair_iterations: int = Field(default=0, ge=0, le=20)
-    repair_limit: int | None = Field(default=None, ge=0, le=20)
-    model_budget_usd: float = Field(default=0, ge=0)
-    model_budget: float | None = Field(default=None, ge=0)
-    max_concurrent_shards: int | None = Field(default=None, ge=1, le=64)
-    shard_limit: int | None = Field(default=None, ge=1, le=64)
+    max_repair_iterations: JsonInt = Field(default=0, ge=0, le=20)
+    repair_limit: JsonInt | None = Field(default=None, ge=0, le=20)
+    model_budget_usd: float = Field(default=0, ge=0, strict=True)
+    model_budget: float | None = Field(default=None, ge=0, strict=True)
+    max_concurrent_shards: JsonInt | None = Field(default=None, ge=1, le=64)
+    shard_limit: JsonInt | None = Field(default=None, ge=1, le=64)
 
     @model_validator(mode="after")
     def _check_resource_aliases(self) -> RunResources:
@@ -676,12 +703,10 @@ class RunResources(ContractModel):
             ("model_budget_usd", "model_budget"),
             ("max_concurrent_shards", "shard_limit"),
         ):
-            canonical_val = getattr(self, canonical)
-            alias_val = getattr(self, alias)
             if (
-                alias_val is not None
-                and canonical_val is not None
-                and canonical_val != alias_val
+                canonical in self.model_fields_set
+                and alias in self.model_fields_set
+                and getattr(self, canonical) != getattr(self, alias)
             ):
                 msg = f"resources.{alias} must match {canonical} when both are set"
                 raise ValueError(msg)
@@ -694,6 +719,24 @@ class RunResources(ContractModel):
         if limit is None:
             raise ValueError("missing shard limit")
         return limit
+
+    @property
+    def resolved_max_repair_iterations(self) -> int:
+        """Return the effective repair iteration ceiling."""
+        if "max_repair_iterations" in self.model_fields_set:
+            return self.max_repair_iterations
+        if self.repair_limit is not None:
+            return self.repair_limit
+        return self.max_repair_iterations
+
+    @property
+    def resolved_model_budget_usd(self) -> float:
+        """Return the effective model budget in USD."""
+        if "model_budget_usd" in self.model_fields_set:
+            return self.model_budget_usd
+        if self.model_budget is not None:
+            return self.model_budget
+        return self.model_budget_usd
 
 
 class PolicyDecision(ContractModel):
@@ -762,9 +805,9 @@ class ShardResult(ContractModel):
     """Terminal classification and attempt lineage for one shard."""
 
     shard_id: str = Field(min_length=1)
-    attempt: int = Field(ge=1)
+    attempt: JsonInt = Field(ge=1)
     terminal_classification: ShardStatus
-    required_artifacts_present: bool
+    required_artifacts_present: StrictBool
     previous_attempt_id: str | None
 
 
@@ -774,7 +817,7 @@ class ArtifactManifest(ContractModel):
     artifact_id: Identifier
     uri: str = Field(min_length=1)
     media_type: str = Field(min_length=1)
-    size_bytes: int = Field(ge=0)
+    size_bytes: JsonInt = Field(ge=0)
     digest: Sha256Digest
     classification: DataClassification
     retention: str = Field(min_length=1)
@@ -814,7 +857,7 @@ class EvidenceEnvironment(ContractModel):
 class Completeness(ContractModel):
     """Completeness decision over required shards and artifacts."""
 
-    complete: bool
+    complete: StrictBool
     missing_required: list[str]
     reasons: list[str]
 
@@ -826,7 +869,7 @@ class EvidenceBundle(ContractModel):
     evidence_id: Identifier
     instance_id: Identifier
     run_id: Identifier
-    attempt: int = Field(ge=1)
+    attempt: JsonInt = Field(ge=1)
     run_spec_sha256: Sha256Digest
     status: RunStatus
     shards: list[ShardResult] = Field(min_length=1)
@@ -942,7 +985,7 @@ class SupersedesRef(ContractModel):
     """Reference to a superseded knowledge record version."""
 
     knowledge_id: Identifier
-    version: int = Field(ge=1)
+    version: JsonInt = Field(ge=1)
 
 
 class KnowledgeRecord(ContractModel):
@@ -951,7 +994,7 @@ class KnowledgeRecord(ContractModel):
     schema_version: ContractVersion
     knowledge_id: Identifier
     instance_id: Identifier
-    version: int = Field(ge=1)
+    version: JsonInt = Field(ge=1)
     record_group: Literal["domain", "technical", "qe_practice", "signals", "outcomes"]
     knowledge_kind: Literal["curated", "episodic", "candidate", "consultancy_heuristic"]
     verification_state: Literal[
@@ -961,7 +1004,7 @@ class KnowledgeRecord(ContractModel):
     observed_at: UtcTimestamp
     valid_from: UtcTimestamp
     valid_to: UtcTimestamp | None
-    confidence: float = Field(ge=0, le=1)
+    confidence: float = Field(ge=0, le=1, strict=True)
     owner: str = Field(min_length=1)
     classification: DataClassification
     retention: str = Field(min_length=1)

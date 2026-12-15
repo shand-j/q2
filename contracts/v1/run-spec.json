@@ -174,7 +174,10 @@
             "type": "string",
             "format": "uri",
             "minLength": 1,
-            "maxLength": 512
+            "maxLength": 512,
+            "not": {
+              "pattern": "^[hH][tT][tT][pP][sS]?://(?:169\\.254\\.169\\.254|169\\.254\\.170\\.2|100\\.100\\.100\\.200|168\\.63\\.129\\.16|metadata\\.google\\.internal|api\\.railway\\.app|backboard\\.railway\\.app)(?:[:/]|$)"
+            }
           }
         },
         "external_target_approved": {
@@ -201,6 +204,24 @@
               ]
             }
           ]
+        },
+        {
+          "if": {
+            "required": [
+              "approved_targets"
+            ],
+            "properties": {
+              "approved_targets": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "authorization_ref"
+            ]
+          }
         }
       ]
     },

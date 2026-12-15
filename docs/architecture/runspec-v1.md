@@ -19,8 +19,8 @@ had diverged on RunSpec:
 | Egress reference | `egress_policy_ref` required | `egress_policy` or `egress_policy_ref` | `egress_policy_ref` canonical (matches `InstanceConfig` and OFS `x-qaas`). `egress_policy` accepted as deprecated alias; must be equal if both set. |
 | Source | 40-hex `revision`; no `suite_digest` | 40- or 64-hex `revision`; optional `suite_digest` | 40-hex Git commit `revision` (matches `ContextBundle` and OFS `pinnedCommitSha`); optional `suite_digest` (`sha256:`) for deterministic shard keys. |
 | Dependencies | Pinned `{name, image}` | `string` or `{name, image}` (unpinned string allowed by Zod) | Pinned `{name, image}` (`@sha256:...`) only, per `FR-004-03`. |
-| Targets | Not modeled | `approved_targets`, `external_target_approved`, `authorization_ref` | Explicit fields; `external_target_approved: true` requires non-empty `authorization_ref`. |
-| Resources | 4 canonical keys required | Canonical or alias keys (`deadline`, `repair_limit`, `model_budget`, `shard_limit`) | Canonical keys plus optional aliases; at least one deadline and one shard limit required; alias must equal canonical value when both set. |
+| Targets | Not modeled | `approved_targets`, `external_target_approved`, `authorization_ref` | Explicit fields; entries must be valid URIs (enforced by JSON Schema `format: "uri"` + Pydantic `UriString`); non-empty `approved_targets` or `external_target_approved: true` requires non-empty `authorization_ref`; cloud metadata and provider control API hosts are forbidden. |
+| Resources | 4 canonical keys required | Canonical or alias keys (`deadline`, `repair_limit`, `model_budget`, `shard_limit`) | Canonical keys plus optional aliases; at least one deadline and one shard limit required; alias must equal canonical value **only when both keys are explicitly provided** (`model_fields_set`). Strict JSON integers (booleans/strings rejected). |
 | `write_scope.type` | `none`, `report_only`, `issue_only`, `pull_request_only` | Adds `test_paths`, `branch` | All 6 accepted for proposal-only writes; repository-relative `allowed_paths` required for `pull_request_only`, `test_paths`, `branch`. Never production deploys. |
 | Golden image/profile | `unit-pytest` + `sha256:aaaa...` | `unit-python` + `sha256:ef56...` | Unified on PRD-004's signed `unit-python@1.0.0` (`sha256:588625cb...`), image digest `sha256:ef56ae98...`, and `netpol-unit-python-v1`. |
 
@@ -34,10 +34,14 @@ Both Python (`qaas.contracts.canonical`) and Node.js 22
    `context_manifest: null`, `authoring_profile: null`, `dependencies: []`,
    `network_isolation: "ISOLATED"`, `approved_targets: []`,
    `external_target_approved: false`, `allowed_paths: []`). Omit unset optional
-   fields (JavaScript `undefined`). Preserve explicit `null`.
+   fields (JavaScript `undefined`). Preserve explicit `null`. Raw dicts passed to
+   `run_spec_sha256` are validated and normalized through `RunSpec` first.
 2. **Canonical JSON:** Recursively sort object keys by UTF-16 code unit, no
-   insignificant whitespace, UTF-8 encoding, `-0` and integral floats serialized
-   as integers, non-finite numbers and cycles rejected.
+   insignificant whitespace, UTF-8 encoding, non-finite numbers and cycles rejected.
+   Numbers use **ECMAScript `Number::toString` shortest round-trip formatting**:
+   integers without `.0`, `-0` → `0`, fixed notation for `1e-6 <= |x| < 1e21`
+   (`0.000001`, `0.00001`, `100000000000000000000`), exponential notation otherwise
+   with no leading zero in the exponent (`1e-7`, `1e+21`).
 3. **`run_spec_sha256`:** `"sha256:" + SHA256(canonical_json(run_spec))`. Binds
    `EvidenceBundle.run_spec_sha256` and broker execution identity to the exact RunSpec.
 4. **HMAC-SHA256:** `HMAC_SHA256(key=bytes.fromhex(secret_hex), msg=utf8(canonical_json))`
@@ -52,6 +56,6 @@ Both Python (`qaas.contracts.canonical`) and Node.js 22
 
 ```bash
 uv run python scripts/contracts/generate_runspec_vector.py --check
-uv run pytest tests/unit/contracts/test_runspec_unification.py
+uv run pytest tests/unit/contracts/test_runspec_unification.py tests/unit/contracts/test_qa_review_regressions.py
 npm test
 ```

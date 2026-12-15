@@ -27,6 +27,7 @@ from qaas.contracts.canonical import (
     sha256_hex,
     verify_hmac_sha256_hex,
 )
+from qaas.contracts.validation import CONTRACT_FORMAT_CHECKER
 
 
 @pytest.fixture
@@ -41,7 +42,9 @@ def runspec_validator(repo_root: Path) -> Draft202012Validator:
     registry = Registry().with_resource(
         common["$id"], Resource.from_contents(common, DRAFT202012)
     )
-    return Draft202012Validator(schema, registry=registry)
+    return Draft202012Validator(
+        schema, registry=registry, format_checker=CONTRACT_FORMAT_CHECKER
+    )
 
 
 @pytest.mark.at("AT-001-01")

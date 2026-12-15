@@ -378,7 +378,26 @@
                   "properties": {
                     "host": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "not": {
+                        "enum": [
+                          "169.254.169.254",
+                          "169.254.170.2",
+                          "100.100.100.200",
+                          "168.63.129.16",
+                          "fd00:ec2::254",
+                          "metadata.google.internal",
+                          "metadata.google",
+                          "instance-data",
+                          "instance-data.ec2.internal",
+                          "metadata",
+                          "api.railway.app",
+                          "backboard.railway.app",
+                          "kubernetes.default",
+                          "kubernetes.default.svc",
+                          "kubernetes.default.svc.cluster.local"
+                        ]
+                      }
                     },
                     "ports": {
                       "type": "array",

@@ -14,6 +14,7 @@ from qaas.contracts.common import (
     ContractVersion,
     ErrorClass,
     Identifier,
+    JsonInt,
     RunState,
     Sha256Digest,
     UtcTimestamp,
@@ -26,7 +27,7 @@ class IdempotencyIdentity(ContractModel):
 
     instance_id: Identifier
     run_id: Identifier
-    attempt: int = Field(ge=1)
+    attempt: JsonInt = Field(ge=1)
     shard_id: str | None = None
     idempotency_key: str = Field(min_length=8, max_length=256)
     request_sha256: Sha256Digest | None = None
@@ -35,7 +36,7 @@ class IdempotencyIdentity(ContractModel):
 class Deadline(ContractModel):
     """Activity timeout and optional absolute deadline."""
 
-    timeout_seconds: int = Field(ge=1)
+    timeout_seconds: JsonInt = Field(ge=1)
     deadline_at: UtcTimestamp | None = None
 
 
@@ -62,7 +63,7 @@ class CancelRequest(ContractModel):
     contract_version: ContractVersion
     identity: IdempotencyIdentity
     reason: str = Field(min_length=1)
-    term_grace_seconds: int = Field(ge=0)
+    term_grace_seconds: JsonInt = Field(ge=0)
 
 
 class ReconcileRequest(ContractModel):
