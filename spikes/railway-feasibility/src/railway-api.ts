@@ -124,8 +124,10 @@ export async function listAllSandboxesPaginated(
   environmentId: string,
 ): Promise<Array<Record<string, unknown>>> {
   const all: Array<Record<string, unknown>> = [];
+  const maxPages = 100;
   let after: string | undefined;
-  for (let page = 0; page < 100; page++) {
+  let hasMore = false;
+  for (let page = 0; page < maxPages; page++) {
     const data: {
       sandboxes: {
         edges: Array<{ node: Record<string, unknown> }>;
@@ -140,8 +142,15 @@ export async function listAllSandboxesPaginated(
       }
     `, { environmentId, first: 100, ...(after !== undefined ? { after } : {}) });
     all.push(...data.sandboxes.edges.map((e) => e.node));
-    if (!data.sandboxes.pageInfo.hasNextPage || !data.sandboxes.pageInfo.endCursor) break;
+    if (!data.sandboxes.pageInfo.hasNextPage || !data.sandboxes.pageInfo.endCursor) {
+      hasMore = false;
+      break;
+    }
+    hasMore = true;
     after = data.sandboxes.pageInfo.endCursor;
+  }
+  if (hasMore) {
+    throw new Error(`Sandbox pagination exceeded ${maxPages} pages (${all.length} sandboxes) in environment ${environmentId}; refusing to truncate orphan inventory`);
   }
   return all;
 }

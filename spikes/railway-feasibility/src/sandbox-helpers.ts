@@ -35,7 +35,7 @@ export function sdkAuth(ctx: ProbeContext): { token: string; authType: "project-
   };
 }
 
-export function defaultEgressPolicy(extraAllowedV4: string[] = []): EgressPolicy {
+export function defaultEgressPolicy(): EgressPolicy {
   return {
     allowedTcp: [
       { host: "registry-1.docker.io", port: 443 },
@@ -52,8 +52,20 @@ export function defaultEgressPolicy(extraAllowedV4: string[] = []): EgressPolicy
       "ssh.railway.com",
     ],
     pinHosts: true,
-    extraAllowedV4,
   };
+}
+
+const sandboxContexts = new WeakMap<Sandbox, ProbeContext>();
+
+function trackBytes(sandbox: Sandbox, direction: "bytesIn" | "bytesOut", bytes: number): void {
+  const ctx = sandboxContexts.get(sandbox);
+  const usage = ctx?.sandboxUsage?.get(sandbox.id);
+  if (usage) usage[direction] += bytes;
+}
+
+export function recordSandboxBytes(ctx: ProbeContext, sandboxId: string, direction: "bytesIn" | "bytesOut", bytes: number): void {
+  const usage = ctx.sandboxUsage?.get(sandboxId);
+  if (usage) usage[direction] += bytes;
 }
 
 export async function createHardenedSandbox(
@@ -86,6 +98,18 @@ export async function createHardenedSandbox(
   const sandbox = await Sandbox.create(createOpts);
   const createMs = Math.round(performance.now() - start);
   ctx.createdSandboxIds.add(sandbox.id);
+  sandboxContexts.set(sandbox, ctx);
+  ctx.sandboxUsage ??= new Map();
+  ctx.sandboxUsage.set(sandbox.id, {
+    checkId,
+    createdAtMs: start,
+    cpu: opts.resources?.cpu ?? 1,
+    memoryGB: opts.resources?.memoryGB ?? 1,
+    bytesIn: 0,
+    bytesOut: 0,
+    networkMode: sandbox.networkIsolation,
+    image: opts.image,
+  });
   ctx.metrics.push({
     checkId,
     operation: "sandbox.create",
@@ -97,10 +121,21 @@ export async function createHardenedSandbox(
     ...(opts.resources?.memoryGB !== undefined ? { memoryGB: opts.resources.memoryGB } : {}),
   });
 
-  await sandbox.files.write("/run/qaas/bootstrap-runner.sh", fs.readFileSync(assets.bootstrap, "utf8"), { mode: 0o755 });
-  await sandbox.files.write("/run/qaas/run-bounded.sh", fs.readFileSync(assets.bounded, "utf8"), { mode: 0o755 });
-  await sandbox.files.write("/run/qaas/egress.nft", rendered.ruleset, { mode: 0o600 });
-  await sandbox.files.write("/run/qaas/hosts.pin", rendered.hostsFile, { mode: 0o644 });
+  const uploads: Array<{ path: string; data: string | Uint8Array; mode: number }> = [
+    { path: "/run/qaas/bootstrap-runner.sh", data: fs.readFileSync(assets.bootstrap, "utf8"), mode: 0o755 },
+    { path: "/run/qaas/run-bounded.sh", data: fs.readFileSync(assets.bounded, "utf8"), mode: 0o755 },
+    { path: "/run/qaas/egress.nft", data: rendered.ruleset, mode: 0o600 },
+    { path: "/run/qaas/hosts.pin", data: rendered.hostsFile, mode: 0o644 },
+  ];
+  const seccompPath = process.env.SPIKE_SECCOMP_EXEC_PATH?.trim();
+  if (seccompPath) {
+    if (!fs.existsSync(seccompPath)) throw new Error(`SPIKE_SECCOMP_EXEC_PATH does not exist: ${seccompPath}`);
+    uploads.push({ path: "/run/qaas/seccomp-exec", data: fs.readFileSync(seccompPath), mode: 0o755 });
+  }
+  for (const upload of uploads) {
+    await sandbox.files.write(upload.path, upload.data, { mode: upload.mode });
+    trackBytes(sandbox, "bytesOut", Buffer.byteLength(upload.data));
+  }
 
   return { sandbox, createMs, rendered };
 }
@@ -125,6 +160,7 @@ export async function execHardened(
   };
   const quoted = argv.map(shellQuote).join(" ");
   const command = `sh /run/qaas/bootstrap-runner.sh sh /run/qaas/run-bounded.sh ${quoted}`;
+  trackBytes(sandbox, "bytesOut", Buffer.byteLength(command) + Buffer.byteLength(JSON.stringify(qaasEnv)));
   const start = performance.now();
   const raw = await sandbox.exec(command, {
     timeoutSec: (opts.timeoutSec ?? 60) + (opts.killAfterSec ?? 5) + 15,
@@ -136,11 +172,13 @@ export async function execHardened(
 
   const resultText = await sandbox.files.read("/run/qaas/out/result.json");
   const result = JSON.parse(resultText) as Record<string, unknown>;
-  const isolation = JSON.parse(await sandbox.files.read("/run/qaas/isolation.json")) as Record<string, unknown>;
+  const isolationText = await sandbox.files.read("/run/qaas/isolation.json");
+  const isolation = JSON.parse(isolationText) as Record<string, unknown>;
   const stdout = await sandbox.files.read("/run/qaas/out/stdout.captured");
   const stderr = await sandbox.files.read("/run/qaas/out/stderr.captured");
   const stdoutStat = await sandbox.files.stat("/run/qaas/out/stdout.full");
   const stderrStat = await sandbox.files.stat("/run/qaas/out/stderr.full");
+  trackBytes(sandbox, "bytesIn", Buffer.byteLength(resultText) + Buffer.byteLength(isolationText) + Buffer.byteLength(stdout) + Buffer.byteLength(stderr) + Buffer.byteLength(raw.stdout) + Buffer.byteLength(raw.stderr));
 
   return {
     exitCode: typeof result.exitCode === "number" ? result.exitCode : raw.exitCode,
@@ -173,6 +211,22 @@ export async function destroyTracked(
     durationMs,
     networkMode: sandbox.networkIsolation,
   });
+  const usage = ctx.sandboxUsage?.get(sandbox.id);
+  if (usage) {
+    ctx.metrics.push({
+      checkId: usage.checkId,
+      operation: "sandbox.lifetime",
+      sandboxId: sandbox.id,
+      durationMs: Math.max(0, Math.round(start - usage.createdAtMs)),
+      cpu: usage.cpu,
+      memoryGB: usage.memoryGB,
+      bytesIn: usage.bytesIn,
+      bytesOut: usage.bytesOut,
+      networkMode: usage.networkMode,
+      image: usage.image,
+    });
+    ctx.sandboxUsage?.delete(sandbox.id);
+  }
   return durationMs;
 }
 

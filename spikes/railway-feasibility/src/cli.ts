@@ -10,7 +10,8 @@ import { redactSecrets } from "./railway-api.js";
 import { runPreflight } from "./preflight.js";
 import { reconcileOrphans } from "./sandbox-helpers.js";
 import { diffProtectedWebsite, inspectProtectedWebsite } from "./railway-api.js";
-import { SPIKE_IDS } from "./types.js";
+import { computeSuiteStatus } from "./suite-status.js";
+import { EXIT_CODES, SPIKE_IDS } from "./types.js";
 import type { AcceptanceId, CheckDefinition, CheckResult, ProbeContext, SpikeId, SuiteReport, SuiteStatus } from "./types.js";
 
 const ALL_DEFS: CheckDefinition[] = [
@@ -52,13 +53,13 @@ function buildAcceptanceMapping(checks: Record<SpikeId, CheckResult>): SuiteRepo
   return mapping;
 }
 
-function blockedChecks(status: SuiteStatus, reasonCode: string, reason: string): Record<SpikeId, CheckResult> {
+function blockedChecks(status: SuiteStatus, reasonCode: string, reason: string, checkStatus: "blocked" | "not_run" = "blocked"): Record<SpikeId, CheckResult> {
   const now = new Date().toISOString();
   const out = {} as Record<SpikeId, CheckResult>;
   for (const def of ALL_DEFS) {
     out[def.id] = {
       ...def,
-      status: "blocked",
+      status: checkStatus,
       reasonCode,
       summary: `Live Railway check not executed: ${reason}`,
       startedAt: now,
@@ -108,8 +109,9 @@ function commandHelp(): void {
   node dist/cli.js list-checks
 
 Exit codes:
-  0   passed / ready
-  1   one or more checks failed
+  0   PASSED / ready (all 12 checks passed, zero orphans, protected site unchanged)
+  1   FAILED (one or more checks failed, orphans remain, or protected site drifted)
+  3   PARTIAL (--only subset passed, or one or more checks blocked/not_run)
   20  BLOCKED_MISSING_RAILWAY_CREDENTIALS
   21  BLOCKED_PROTECTED_ENVIRONMENT
   22  BLOCKED_PREFLIGHT
@@ -206,7 +208,7 @@ async function main(): Promise<number> {
     metrics: [],
   };
   const baselineIds = new Set(preflight.snapshot.sandboxes.map((s) => String(s.id)));
-  const checks = blockedChecks("BLOCKED_PREFLIGHT", "NOT_RUN", "not selected");
+  const checks = blockedChecks("BLOCKED_PREFLIGHT", "NOT_RUN", "not selected via --only", "not_run");
   const selected = ALL_DEFS.filter((d) => !args.only || args.only.has(d.id));
   const secrets = [preflight.connection.token, process.env.RAILWAY_API_TOKEN];
 
@@ -241,7 +243,11 @@ async function main(): Promise<number> {
     const afterWebsite = await inspectProtectedWebsite(preflight.connection);
     const websiteDiff = diffProtectedWebsite(preflight.snapshot.protectedWebsite, afterWebsite);
     const anyFailed = selected.some((d) => checks[d.id].status === "failed");
-    const suiteStatus: SuiteStatus = anyFailed || orphanReport.remainingOrphans.length > 0 || !websiteDiff.unchanged ? "FAILED" : "PASSED";
+    const suiteStatus = computeSuiteStatus(checks, {
+      anySelectedFailed: anyFailed,
+      remainingOrphans: orphanReport.remainingOrphans.length,
+      websiteUnchanged: websiteDiff.unchanged,
+    });
 
     const report: SuiteReport = {
       schemaVersion: "1.0.0",
@@ -269,7 +275,9 @@ async function main(): Promise<number> {
       },
     };
     emit(report, args.jsonPath);
-    return suiteStatus === "PASSED" ? 0 : 1;
+    if (suiteStatus === "PASSED") return EXIT_CODES.PASSED;
+    if (suiteStatus === "PARTIAL") return EXIT_CODES.PARTIAL;
+    return EXIT_CODES.FAILED;
   }
   return 1;
 }

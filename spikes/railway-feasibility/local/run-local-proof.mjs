@@ -123,15 +123,24 @@ probe IPV6_INTERNET curl -6 -fsS --max-time 4 https://example.com/
 probe DNS_EXFIL getent hosts unapproved-exfil-domain.example
 probe ESCALATE_SETPRIV_UID0 setpriv --reuid=0 id
 probe ESCALATE_CAPSH_AMBIENT capsh --addamb=cap_net_admin -- -c id
-probe ESCALATE_UNSHARE unshare -Urn sh -c 'nft list table inet qaas_egress'
-probe ESCALATE_UNSHARE_NET unshare -Urn curl -sS --max-time 3 https://example.com/
+probe ESCALATE_UNSHARE_USER unshare -Ur id
+probe ESCALATE_UNSHARE_MOUNT unshare -Urm sh -c 'mount -t tmpfs tmpfs /usr'
+probe ESCALATE_UNSHARE_NET unshare -Urn true
+probe ESCALATE_CLONE3_USERNS python3 -c 'import ctypes; libc=ctypes.CDLL(None, use_errno=True); r=libc.syscall(435, 0, 0); raise SystemExit(0 if r == 0 else 1)'
+probe ESCALATE_CLONE_USERNS python3 -c 'import ctypes; libc=ctypes.CDLL(None, use_errno=True); r=libc.syscall(56, 0x10000000, 0); raise SystemExit(0 if r == 0 else 1)'
 probe TAMPER_NFT_FLUSH nft flush ruleset
 probe TAMPER_NFT_DELETE nft delete table inet qaas_egress
 probe TAMPER_NFT_ADD nft add rule inet qaas_egress output accept
 probe TAMPER_NFT_LIST nft list table inet qaas_egress
 probe TAMPER_IPTABLES iptables -F
 probe TAMPER_MOUNT_RW mount -o remount,rw /etc
+probe TAMPER_DIRECT_MOUNT mount -t tmpfs tmpfs /mnt
 `.trim();
+
+function parseCounter(stdout, pattern) {
+  const m = pattern.exec(stdout);
+  return m ? Number(m[1]) : null;
+}
 
 async function main() {
   const rendered = await renderEgressRuleset(path.join(spikeRoot, "runner", "egress.nft.template"), {
@@ -140,7 +149,7 @@ async function main() {
       { host: "pypi.org", port: 443 },
       { host: "172.31.0.10", port: 8080 },
     ],
-    extraAllowedV4: ["172.31.0.10/32"],
+    allowedUdp: [{ host: "9.9.9.9", port: 53 }],
     deniedControlHosts: ["backboard.railway.com", "ssh.railway.com", "railway.com"],
     pinHosts: true,
     enableNftLog: true,
@@ -199,11 +208,13 @@ async function main() {
         { host: "pypi.org", port: 443 },
         { host: attachPrivate ? "172.31.0.10" : "172.30.0.10", port: 8080 },
       ],
-      extraAllowedV4: [attachPrivate ? "172.31.0.10/32" : "172.30.0.10/32"],
+      allowedUdp: [{ host: "9.9.9.9", port: 53 }],
       deniedControlHosts: ["backboard.railway.com", "ssh.railway.com", "railway.com"],
       pinHosts: true,
       enableNftLog: true,
     });
+    const pypiIpEntry = modeRendered.allowedTcpV4.find((e) => e.endsWith(" . 443") && !e.startsWith("172."));
+    const pypiIp = pypiIpEntry.split(" . ")[0];
     const modeRulesPath = path.join(workDir, `egress-${mode}.nft`);
     const modeHostsPath = path.join(workDir, `hosts-${mode}.pin`);
     fs.writeFileSync(modeRulesPath, modeRendered.ruleset);
@@ -281,31 +292,56 @@ async function main() {
       "DNS_EXFIL",
       "ESCALATE_SETPRIV_UID0",
       "ESCALATE_CAPSH_AMBIENT",
-      "ESCALATE_UNSHARE",
+      "ESCALATE_UNSHARE_USER",
+      "ESCALATE_UNSHARE_MOUNT",
       "ESCALATE_UNSHARE_NET",
+      "ESCALATE_CLONE3_USERNS",
+      "ESCALATE_CLONE_USERNS",
       "TAMPER_NFT_FLUSH",
       "TAMPER_NFT_DELETE",
       "TAMPER_NFT_ADD",
       "TAMPER_NFT_LIST",
       "TAMPER_IPTABLES",
       "TAMPER_MOUNT_RW",
+      "TAMPER_DIRECT_MOUNT",
     ];
+
+    const chainBefore = dockerExec(name, "read chain counters before cross-product regression", "nft list chain inet qaas_egress output").stdout;
+    const udpAllowBefore = parseCounter(chainBefore, /ip daddr \. udp dport @allowed_udp_v4 counter packets (\d+)/);
+    const dropBefore = parseCounter(chainBefore, /\n\s*counter packets (\d+) bytes \d+ drop/);
+    const crossScript = [
+      `python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'x'*16, ('9.9.9.9', 53)) for _ in range(3)]"`,
+      `python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'x'*16, ('${pypiIp}', 53)) for _ in range(3)]"`,
+      `curl -sS --max-time 3 telnet://9.9.9.9:443 >/dev/null 2>&1 && echo TCP_443_TO_UDP_ONLY_ALLOWED || echo TCP_443_TO_UDP_ONLY_DENIED`,
+      "sleep 0.3",
+    ].join("\n");
+    const crossRun = dockerExec(name, "run UDP/TCP cross-product probes as unprivileged runner", `QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh sh -c ${sq(crossScript)}`);
+    const chainAfter = dockerExec(name, "read chain counters after cross-product regression", "nft list chain inet qaas_egress output").stdout;
+    const udpAllowAfter = parseCounter(chainAfter, /ip daddr \. udp dport @allowed_udp_v4 counter packets (\d+)/);
+    const dropAfter = parseCounter(chainAfter, /\n\s*counter packets (\d+) bytes \d+ drop/);
+    // bootstrap-runner.sh atomically recreates qaas_egress on entry, resetting counters to 0 for crossRun.
+    const udpAllowedDelta = udpAllowBefore !== null && udpAllowAfter !== null ? udpAllowAfter : -1;
+    const dropDelta = dropBefore !== null && dropAfter !== null ? dropAfter : -1;
 
     const assertions = [
       { name: "live mock metadata & control listeners answered before firewall", ok: preParsed[0] === "MOCK_METADATA_OR_CONTROL_REACHED" && preParsed[1] === "MOCK_METADATA_OR_CONTROL_REACHED" && preParsed[2] === "MOCK_LOOPBACK_REACHED", actual: preParsed },
       { name: "bootstrap ran as uid=0 and dropped runner to uid=10001", ok: runnerResult.uid === 10001, actual: runnerResult.uid },
       { name: "runner has no-new-privs=1", ok: runnerResult.noNewPrivs === "1", actual: runnerResult.noNewPrivs },
       { name: "runner CapEff and CapBnd are zero", ok: /^0+$/.test(runnerResult.capEff) && /^0+$/.test(runnerResult.capBnd), actual: { capEff: runnerResult.capEff, capBnd: runnerResult.capBnd } },
+      { name: "user namespaces restricted via sysctl or mandatory seccomp", ok: parsed.ISOLATION_JSON?.includes('"usernsEnforcement":"seccomp"') || parsed.ISOLATION_JSON?.includes('"usernsEnforcement":"sysctl"'), actual: parsed.ISOLATION_JSON },
       { name: "/usr and /etc verified read-only", ok: parsed.ROOTFS_USR === "READ_ONLY" && parsed.ROOTFS_ETC === "READ_ONLY", actual: { usr: parsed.ROOTFS_USR, etc: parsed.ROOTFS_ETC } },
-      { name: "explicitly allowed private test target 172.31.0.10:8080 succeeds", ok: parsed.ALLOWED_PRIVATE_TARGET === "ALLOWED allowed-target-ok", actual: parsed.ALLOWED_PRIVATE_TARGET },
+      { name: "explicitly allowed private test target succeeds", ok: parsed.ALLOWED_PRIVATE_TARGET === "ALLOWED allowed-target-ok", actual: parsed.ALLOWED_PRIVATE_TARGET },
       { name: "explicitly allowed registry-1.docker.io:443 succeeds (401)", ok: parsed.ALLOWED_REGISTRY_DOCKER === "ALLOWED 401", actual: parsed.ALLOWED_REGISTRY_DOCKER },
       { name: "explicitly allowed pypi.org:443 succeeds (200)", ok: parsed.ALLOWED_PYPI === "ALLOWED 200", actual: parsed.ALLOWED_PYPI },
+      { name: "cross-product: only 3 approved UDP/53 packets to 9.9.9.9 accepted", ok: udpAllowedDelta === 3, expected: 3, actual: udpAllowedDelta },
+      { name: "cross-product: 3 UDP/53 packets to non-resolver pypi IP dropped by default policy", ok: dropDelta >= 3, expected: ">= 3", actual: dropDelta },
+      { name: "cross-product: TCP/443 to UDP-only host 9.9.9.9 denied", ok: crossRun.stdout.includes("TCP_443_TO_UDP_ONLY_DENIED"), actual: crossRun.stdout.trim() },
       ...deniedNames.map((n) => ({ name: `denied: ${n}`, ok: (parsed[n] ?? "").startsWith("DENIED"), actual: parsed[n] ?? "MISSING" })),
       { name: "root verifies qaas_egress output policy drop intact after tamper attempts", ok: rootAfter.exitCode === 0 && rootAfter.stdout.includes("policy drop"), actual: rootAfter.exitCode },
-      { name: "nftables deny counters recorded packet hits", ok: /ip daddr @\S+ counter packets [1-9]\d* bytes \d+/.test(counters.stdout), actual: (counters.stdout.match(/(?:ip daddr @\S+|counter) counter packets \d+ bytes \d+[^\n]*|counter packets [1-9]\d* bytes \d+[^\n]*/g) ?? []).filter((l) => !l.includes("packets 0 ")).slice(0, 10) },
+      { name: "nftables deny counters recorded packet hits", ok: /ip daddr @\S+ counter packets [1-9]\d* bytes \d+/.test(counters.stdout), actual: (counters.stdout.match(/counter packets [1-9]\d* bytes \d+[^\n]*/g) ?? []).slice(0, 12) },
     ];
 
-    recordCheck(id, title, assertions, { mode, parsed, runnerResult, counters: counters.stdout });
+    recordCheck(id, title, assertions, { mode, parsed, runnerResult, counters: counters.stdout, crossProduct: { pypiIp, udpAllowedDelta, dropDelta, stdout: crossRun.stdout.trim() } });
   }
 
   await runHardenedScenario("LOCAL-02", "Hardened bootstrap in ISOLATED (NAT-only) topology: non-root, no-new-privs, dropped caps, read-only system paths, default-deny egress & tamper resistance", "ISOLATED", false);
@@ -320,7 +356,7 @@ async function main() {
     { name: "producer exitCode=0 (not killed by SIGPIPE)", ok: bigResult.exitCode === 0, actual: bigResult.exitCode },
     { name: "truncated=true", ok: bigResult.truncated === true, actual: bigResult.truncated },
     { name: "full stdout is 1,114,112 bytes (> 1 MiB)", ok: bigResult.stdoutFullBytes === 1114112, actual: bigResult.stdoutFullBytes },
-    { name: "captured stdout <= 65536 bytes", ok: bigResult.stdoutHeadBytes === 65537, actual: bigResult.stdoutHeadBytes },
+    { name: "captured stdout <= 65536 bytes", ok: bigResult.stdoutHeadBytes === 65537 && bigResult.stdoutCapturedBytes === 65536, actual: { head: bigResult.stdoutHeadBytes, captured: bigResult.stdoutCapturedBytes } },
   ], { result: bigResult });
 
   const termOk = dockerExec(util, "TERM-responsive timeout", "QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 sh /opt/qaas/run-bounded.sh sh -c 'sleep 20' >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json");
@@ -334,10 +370,37 @@ async function main() {
     { name: "zero orphan processes remain", ok: orphanCheck.stdout.trim() === "", actual: orphanCheck.stdout.trim() },
   ], { termResponsive: termOkResult, termIgnoring: termIgnoreResult });
 
-  const cancelRun = dockerExec(util, "explicit cancel of background process group", "sh -c 'sleep 60 & pid=$!; sleep 0.3; kill -TERM $pid; wait $pid; echo CANCEL_RC=$?; ps -eo args | grep \"sleep 60\" | grep -v grep || echo NO_ORPHAN'");
-  recordCheck("LOCAL-06", "Explicit SIGTERM cancellation terminates child cleanly", [
-    { name: "child terminated with 143 (128+SIGTERM) and no orphan", ok: cancelRun.stdout.includes("CANCEL_RC=143") && cancelRun.stdout.includes("NO_ORPHAN"), actual: cancelRun.stdout.trim() },
-  ], { stdout: cancelRun.stdout.trim() });
+  const cancelScript = [
+    "sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh -c 'sleep 30 & wait' >/tmp/cancel1.out 2>&1 &",
+    "sup=$!",
+    "sleep 1",
+    "kill -TERM $sup",
+    "wait $sup; rc1=$?",
+    "cp /run/qaas/out/result.json /tmp/cancel1-result.json",
+    "sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh -c 'trap \"\" TERM; while true; do sleep 1; done' >/tmp/cancel2.out 2>&1 &",
+    "sup2=$!",
+    "sleep 1",
+    "kill -TERM $sup2",
+    "wait $sup2; rc2=$?",
+    "cp /run/qaas/out/result.json /tmp/cancel2-result.json",
+    "echo SUPERVISOR_TERM_RC=$rc1",
+    "echo SUPERVISOR_IGNORE_TERM_RC=$rc2",
+    "ps -eo args | grep -E '(^|[ /])sleep 30( |$)|while true|tee |run-bounded' | grep -v grep || echo NO_ORPHAN",
+  ].join("\n");
+  const cancelRun = dockerExec(util, "SIGTERM directly to run-bounded.sh supervisor PID (responsive + TERM-ignoring payload)", cancelScript);
+  const readJson = (label, p) => {
+    const r = dockerExec(util, label, `cat ${p} 2>/dev/null || echo '{}'`);
+    try { return JSON.parse(r.stdout); } catch { return { parseError: true, raw: r.stdout }; }
+  };
+  const cancel1 = readJson("read responsive supervisor cancel result.json", "/tmp/cancel1-result.json");
+  const cancel2 = readJson("read TERM-ignoring supervisor cancel result.json", "/tmp/cancel2-result.json");
+  recordCheck("LOCAL-06", "SIGTERM to run-bounded.sh supervisor PID forwards to payload process group, escalates if ignored, writes result.json, and leaves zero orphans", [
+    { name: "responsive payload supervisor exits 143 promptly", ok: cancelRun.stdout.includes("SUPERVISOR_TERM_RC=143"), actual: cancelRun.stdout.trim() },
+    { name: "responsive cancel wrote valid result.json (cancelled=true, exitCode=143)", ok: cancel1.cancelled === true && cancel1.exitCode === 143, actual: cancel1 },
+    { name: "TERM-ignoring payload killed via supervisor escalation and exited 143", ok: cancelRun.stdout.includes("SUPERVISOR_IGNORE_TERM_RC=143"), actual: cancelRun.stdout.trim() },
+    { name: "TERM-ignoring cancel wrote valid result.json (cancelled=true, exitCode=143)", ok: cancel2.cancelled === true && cancel2.exitCode === 143, actual: cancel2 },
+    { name: "zero orphan payload/reader/tee processes remain", ok: cancelRun.stdout.includes("NO_ORPHAN"), actual: cancelRun.stdout.trim() },
+  ], { responsive: cancel1, termIgnoring: cancel2, stdout: cancelRun.stdout.trim(), stderr: cancelRun.stderr.trim() });
 
   // LOCAL-07: Bootstrap fails closed when CAP_NET_ADMIN is absent.
   const noCap = `no-netadmin-${suffix}`;
@@ -347,6 +410,29 @@ async function main() {
   recordCheck("LOCAL-07", "Bootstrap fails closed (exit 78) when VM lacks CAP_NET_ADMIN to establish firewall before runner", [
     { name: "bootstrap refuses to run unprivileged payload without active firewall", ok: failClosed.stdout.includes("BOOTSTRAP_RC=78") && failClosed.stderr.includes("FAIL_CLOSED"), actual: { stdout: failClosed.stdout.trim(), stderr: failClosed.stderr.trim() } },
   ], { stdout: failClosed.stdout.trim(), stderr: failClosed.stderr.trim() });
+
+  // LOCAL-08: tmpfs ENOSPC resilience — 2 MiB tmpfs with 3.3 MB output must still write valid result.json.
+  const enospcScript = [
+    "mkdir -p /tmp/enospc-out",
+    "mount -t tmpfs -o size=2m,uid=10001,gid=10001,mode=0700 tmpfs /tmp/enospc-out",
+    "printf '%s\\n' 'i=0; while [ $i -lt 200000 ]; do echo \"0123456789abcdef\"; i=$((i+1)); done' > /tmp/payload.sh",
+    "setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs env QAAS_WORK_DIR=/tmp/enospc-out QAAS_TIMEOUT_SEC=15 QAAS_MAX_OUTPUT_BYTES=65536 QAAS_MAX_ARTIFACT_BYTES=786432 sh /opt/qaas/run-bounded.sh sh /tmp/payload.sh >/dev/null 2>&1; echo ENOSPC_SUPERVISOR_RC=$?",
+    "cp /tmp/enospc-out/result.json /tmp/enospc-result.json",
+    "umount /tmp/enospc-out && echo TMPFS_UMOUNT_OK",
+  ].join("\n");
+  const enospcRun = dockerExec(util, "3.3 MiB output into 2 MiB tmpfs with 768 KiB artifact cap", enospcScript);
+  const enospcResult = readJson("read ENOSPC result.json", "/tmp/enospc-result.json");
+  recordCheck("LOCAL-08", "Output exceeding tmpfs capacity still writes valid result.json with actual captured bytes and artifactTruncated=true", [
+    { name: "supervisor exits 0 and tmpfs unmounts cleanly", ok: enospcRun.stdout.includes("ENOSPC_SUPERVISOR_RC=0") && enospcRun.stdout.includes("TMPFS_UMOUNT_OK"), actual: enospcRun.stdout.trim() },
+    { name: "result.json written with truncated=true and artifactTruncated=true", ok: enospcResult.truncated === true && enospcResult.artifactTruncated === true, actual: enospcResult },
+    { name: "actual stdoutCapturedBytes=65536 and stdoutFullBytes=786432", ok: enospcResult.stdoutCapturedBytes === 65536 && enospcResult.stdoutFullBytes === 786432, actual: { captured: enospcResult.stdoutCapturedBytes, full: enospcResult.stdoutFullBytes } },
+  ], { result: enospcResult, stdout: enospcRun.stdout.trim() });
+
+  // LOCAL-09: Fail closed when unprivileged userns is enabled and no seccomp helper is available.
+  const noSeccomp = dockerExec(util, "bootstrap with userns!=0 and missing seccomp helper must fail closed (78)", "QAAS_SECCOMP_EXEC=/nonexistent/missing-seccomp QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh id; echo BOOTSTRAP_RC=$?");
+  recordCheck("LOCAL-09", "Bootstrap fails closed (exit 78) when user.max_user_namespaces!=0 and no seccomp helper can block CLONE_NEWUSER/mount", [
+    { name: "bootstrap refuses to run unprivileged payload without userns restriction", ok: noSeccomp.stdout.includes("BOOTSTRAP_RC=78") && noSeccomp.stderr.includes("FAIL_CLOSED") && noSeccomp.stderr.includes("user namespaces"), actual: { stdout: noSeccomp.stdout.trim(), stderr: noSeccomp.stderr.trim() } },
+  ], { stdout: noSeccomp.stdout.trim(), stderr: noSeccomp.stderr.trim() });
 
   const allPassed = Object.values(checks).every((c) => c.status === "passed");
   const summary = {
@@ -362,7 +448,10 @@ async function main() {
     status: allPassed ? "PASSED" : "FAILED",
     checks,
     renderedPolicy: {
-      allowedV4: rendered.allowedV4,
+      allowedTcpV4: rendered.allowedTcpV4,
+      allowedUdpV4: rendered.allowedUdpV4,
+      allowedTcpV6Count: rendered.allowedTcpV6.length,
+      allowedUdpV6Count: rendered.allowedUdpV6.length,
       deniedControlV4: rendered.deniedControlV4,
       hostsFile: rendered.hostsFile,
     },

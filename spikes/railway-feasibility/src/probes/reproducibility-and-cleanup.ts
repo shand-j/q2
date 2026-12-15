@@ -140,20 +140,28 @@ export async function runSpike11(ctx: ProbeContext): Promise<CheckResult> {
     const vcpuRate = Number(process.env.SPIKE_COST_PER_VCPU_SEC ?? "0.0000463");
     const gbRate = Number(process.env.SPIKE_COST_PER_GB_SEC ?? "0.0000231");
     const egressGbRate = Number(process.env.SPIKE_COST_PER_EGRESS_GB ?? "0.05");
-    const vmMetrics = ctx.metrics.filter((m) => m.checkId === "SPIKE-11" && m.operation === "sandbox.create");
-    const vcpuSeconds = vmMetrics.reduce((acc, m) => acc + (m.cpu ?? 1) * ((m.durationMs / 1000) + 5), 0);
-    const gbSeconds = vmMetrics.reduce((acc, m) => acc + (m.memoryGB ?? 1) * ((m.durationMs / 1000) + 5), 0);
-    const egressGb = 12 * 1024 * 1024 / 1e9;
+    const lifetimeMetrics = ctx.metrics.filter((m) => m.checkId === "SPIKE-11" && m.operation === "sandbox.lifetime");
+    const expectedSandboxes = jobs.length + 4;
+    const vcpuSeconds = lifetimeMetrics.reduce((acc, m) => acc + (m.cpu ?? 1) * (m.durationMs / 1000), 0);
+    const gbSeconds = lifetimeMetrics.reduce((acc, m) => acc + (m.memoryGB ?? 1) * (m.durationMs / 1000), 0);
+    const totalBytesTransferred = lifetimeMetrics.reduce((acc, m) => acc + (m.bytesIn ?? 0) + (m.bytesOut ?? 0), 0);
+    const egressGb = totalBytesTransferred / 1e9;
     measurements.representativeRuns = representative;
     measurements.measuredCost = {
-      pricingSource: "configurable rate card (Railway Sandbox SDK exposes resource/time telemetry, not invoice line items)",
+      pricingSource: "configurable rate card applied to measured wall-clock create->destroy lifetime and measured SDK bytes",
       rates: { perVcpuSecUsd: vcpuRate, perGbSecUsd: gbRate, perEgressGbUsd: egressGbRate },
-      unitRunCount: 2,
-      estimatedVcpuSeconds: Number(vcpuSeconds.toFixed(3)),
-      estimatedGbSeconds: Number(gbSeconds.toFixed(3)),
+      sandboxLifetimes: lifetimeMetrics.map((m) => ({ sandboxId: m.sandboxId, lifetimeMs: m.durationMs, cpu: m.cpu, memoryGB: m.memoryGB, bytesIn: m.bytesIn, bytesOut: m.bytesOut })),
+      measuredSandboxCount: lifetimeMetrics.length,
+      totalVcpuSeconds: Number(vcpuSeconds.toFixed(3)),
+      totalGbSeconds: Number(gbSeconds.toFixed(3)),
+      totalBytesTransferred,
       estimatedEgressGb: Number(egressGb.toFixed(6)),
       estimatedUsd: Number((vcpuSeconds * vcpuRate + gbSeconds * gbRate + egressGb * egressGbRate).toFixed(6)),
     };
+    assertions.push(
+      { name: "wall-clock create->destroy lifetime recorded for every sandbox in SPIKE-11", ok: lifetimeMetrics.length >= expectedSandboxes && lifetimeMetrics.every((m) => m.durationMs > 0), expected: `>= ${expectedSandboxes} positive lifetimes`, actual: lifetimeMetrics.map((m) => m.durationMs) },
+      { name: "egress cost uses measured SDK bytes rather than hardcoded constants", ok: totalBytesTransferred > 0, expected: "> 0 bytes", actual: totalBytesTransferred },
+    );
   } catch (error) {
     assertions.push({ name: "reproducibility/concurrency/cost probe executed", ok: false, expected: "success", actual: error instanceof Error ? error.message : String(error) });
   }

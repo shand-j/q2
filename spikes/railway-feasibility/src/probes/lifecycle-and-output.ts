@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { ExecInterruptedError, ExecNotStartedError, Sandbox } from "railway";
+import { analyzeSequenceLines } from "../assertions.js";
 import { PINNED_IMAGES } from "../constants.js";
 import { classifyShardOutcome } from "../policy.js";
-import { createHardenedSandbox, destroyTracked, execHardened, sdkAuth } from "../sandbox-helpers.js";
+import { createHardenedSandbox, destroyTracked, execHardened, recordSandboxBytes, sdkAuth } from "../sandbox-helpers.js";
 import type { CheckDefinition, CheckResult, ProbeContext } from "../types.js";
 
 export const LIFECYCLE_AND_OUTPUT_DEFS: CheckDefinition[] = [
@@ -235,10 +236,13 @@ export async function runSpike10(ctx: ProbeContext): Promise<CheckResult> {
     const bounded = await execHardened(sb, ["python3", "-c", script], { maxOutputBytes, timeoutSec: 30 });
     const stdoutBytes = Buffer.byteLength(bounded.stdout);
     const expectedSha = /ARTIFACT_SHA256=([0-9a-f]{64})/.exec(bounded.stdout)?.[1];
+    const expectedFullStdoutSha = createHash("sha256").update(Buffer.alloc(1_048_576, 0x41)).digest("hex");
+    const fullStdoutSha = createHash("sha256").update(await sb.files.read("/run/qaas/out/stdout.full")).digest("hex");
+    recordSandboxBytes(ctx, sb.id, "bytesIn", 1_048_576);
     assertions.push(
-      { name: "captured stdout bounded to maxOutputBytes with truncated=true", ok: bounded.truncated && stdoutBytes <= maxOutputBytes, expected: `<= ${maxOutputBytes}, truncated=true`, actual: { stdoutBytes, truncated: bounded.truncated } },
+      { name: "captured stdout is exactly maxOutputBytes (65536) with actual byte count and truncated=true", ok: bounded.truncated && stdoutBytes === maxOutputBytes && bounded.result.stdoutCapturedBytes === maxOutputBytes, expected: { stdoutBytes: maxOutputBytes, truncated: true }, actual: { stdoutBytes, reported: bounded.result.stdoutCapturedBytes, truncated: bounded.truncated } },
       { name: "producer exits 0 (no SIGPIPE from bounding)", ok: bounded.exitCode === 0, expected: 0, actual: bounded.exitCode },
-      { name: "full stdout retained in file beyond capture bound", ok: bounded.fullStdoutBytes > 1_048_576, expected: "> 1048576", actual: bounded.fullStdoutBytes },
+      { name: "full 1 MiB stdout retained in file with exact byte count and SHA-256", ok: bounded.fullStdoutBytes === 1_048_576 && fullStdoutSha === expectedFullStdoutSha, expected: { bytes: 1_048_576, sha256: expectedFullStdoutSha }, actual: { bytes: bounded.fullStdoutBytes, sha256: fullStdoutSha } },
     );
 
     const stream = await sb.files.read("/run/qaas/out/big-artifact.bin", { format: "stream" });
@@ -254,20 +258,42 @@ export async function runSpike10(ctx: ProbeContext): Promise<CheckResult> {
       maxChunk = Math.max(maxChunk, value.byteLength);
     }
     const actualSha = hash.digest("hex");
+    recordSandboxBytes(ctx, sb.id, "bytesIn", total);
     measurements.artifactTransfer = { totalBytes: total, maxChunkBytes: maxChunk, expectedSha, actualSha };
     assertions.push(
-      { name: ">8 MiB artifact streamed back intact with matching SHA-256", ok: total === 12 * 1024 * 1024 && actualSha === expectedSha, expected: expectedSha, actual: { total, actualSha } },
+      { name: ">8 MiB artifact streamed back intact with exact 12,582,912 bytes and matching SHA-256", ok: total === 12 * 1024 * 1024 && actualSha === expectedSha, expected: { bytes: 12 * 1024 * 1024, sha256: expectedSha }, actual: { bytes: total, sha256: actualSha } },
       { name: "stream chunking stays small (no whole-file buffering)", ok: maxChunk <= 1_048_576, expected: "<= 1 MiB chunks", actual: maxChunk },
     );
 
-    const scrollbackProbe = await sb.exec("python3 -c \"import sys; sys.stdout.write('B'*9000000); sys.stdout.flush()\"", { maxOutputBytes: 1_000_000 });
+    const lineCount = 150_000;
+    const lineBytes = 65;
+    const emittedBytes = lineCount * lineBytes;
+    const seqScript = `import sys\nfor i in range(${lineCount}): sys.stdout.write(f"{i:08d}:" + "B"*56 + "\\n")\nsys.stdout.flush()\nsys.stderr.write("EMITTED=${emittedBytes}")\n`;
+    const scrollHandle = sb.exec(["python3", "-c", seqScript].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" "), { maxOutputBytes: emittedBytes + 65_536 });
+    const scrollSession = await scrollHandle.sessionName;
+    const scrollResult = await scrollHandle;
+    const reconnected = await Sandbox.connect(sb.id, sdkAuth(ctx));
+    const reattached = await reconnected.exec({ sessionName: scrollSession }, { maxOutputBytes: emittedBytes + 65_536 });
+    const gapReport = analyzeSequenceLines(reattached.stdout, lineBytes, lineCount);
+    const emittedConfirmed = scrollResult.stderr.includes(`EMITTED=${emittedBytes}`);
+    const scrollbackIncompleteIfGapped = classifyShardOutcome({
+      exitCode: reattached.exitCode,
+      expectedArtifacts: ["complete-scrollback"],
+      presentArtifacts: gapReport.gapDetected ? [] : ["complete-scrollback"],
+    });
     measurements.durableScrollbackObservation = {
-      emittedBytes: 9_000_000,
-      maxOutputBytes: 1_000_000,
-      returnedStdoutBytes: Buffer.byteLength(scrollbackProbe.stdout),
-      truncated: scrollbackProbe.truncated,
-      note: "Durable server-side scrollback retains ~8 MiB for reattach; file-based artifact capture avoids silent mid-stream gaps on reattach.",
+      emittedBytes,
+      clientMaxOutputBytes: emittedBytes + 65_536,
+      directReturnedBytes: Buffer.byteLength(scrollResult.stdout),
+      directTruncated: scrollResult.truncated,
+      reattached: gapReport,
+      scrollbackIncompleteIfGapped,
+      note: "Durable scrollback retains ~8 MiB; any prefix/mid-stream gap is detected by sequence analysis and classified incomplete, while the 12 MiB file artifact remains byte-exact.",
     };
+    assertions.push(
+      { name: "9.75 MB sequence probe emitted exact byte count", ok: emittedConfirmed, expected: `EMITTED=${emittedBytes}`, actual: scrollResult.stderr.trim() },
+      { name: "durable scrollback reattach returned output and any gap is explicitly detected and classified incomplete", ok: gapReport.receivedBytes > 0 && (gapReport.gapDetected ? scrollbackIncompleteIfGapped === "incomplete" : gapReport.receivedBytes === emittedBytes && gapReport.contiguous), expected: "lossless or explicit gap -> incomplete", actual: { gapDetected: gapReport.gapDetected, contiguous: gapReport.contiguous, receivedBytes: gapReport.receivedBytes, missingLines: gapReport.missingLines, classification: scrollbackIncompleteIfGapped } },
+    );
   } catch (error) {
     assertions.push({ name: "bounded output/artifact probe executed", ok: false, expected: "success", actual: error instanceof Error ? error.message : String(error) });
   } finally {

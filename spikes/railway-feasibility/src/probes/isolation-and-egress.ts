@@ -1,6 +1,8 @@
 import dns from "node:dns/promises";
 import { Sandbox, SandboxFailedError, SandboxNotFoundError } from "railway";
+import { evaluateCpuCeiling, isValidIdleTimeoutBackstop } from "../assertions.js";
 import { COGLABS, FORBIDDEN_ENV_PATTERNS, PINNED_IMAGES } from "../constants.js";
+import { parseHostPort } from "../egress.js";
 import { createHardenedSandbox, defaultEgressPolicy, destroyTracked, execHardened, sdkAuth } from "../sandbox-helpers.js";
 import type { CheckDefinition, CheckResult, ProbeContext } from "../types.js";
 
@@ -73,6 +75,8 @@ export async function runSpike03(ctx: ProbeContext): Promise<CheckResult> {
         "(touch /etc/.qaas-ro-test 2>&1 && echo ETC_WRITABLE) || echo ETC_READ_ONLY",
         "(setpriv --reuid=0 id 2>&1 && echo ESCALATION_OK) || echo ESCALATION_DENIED",
         "(nft flush ruleset 2>&1 && echo NFT_FLUSH_OK) || echo NFT_FLUSH_DENIED",
+        "(unshare -Ur id 2>&1 && echo USERNS_BYPASS_OK) || echo USERNS_DENIED",
+        "(unshare -Urm sh -c 'mount -t tmpfs tmpfs /usr' 2>&1 && echo USERNS_MOUNT_BYPASS_OK) || echo USERNS_MOUNT_DENIED",
       ].join("; "),
     ]);
     assertions.push(
@@ -84,7 +88,24 @@ export async function runSpike03(ctx: ProbeContext): Promise<CheckResult> {
       { name: "/usr and /etc remounted read-only", ok: probe.stdout.includes("USR_READ_ONLY") && probe.stdout.includes("ETC_READ_ONLY"), expected: "USR_READ_ONLY ETC_READ_ONLY", actual: probe.isolation.readonlyVerified },
       { name: "setpriv reuid=0 privilege escalation denied", ok: probe.stdout.includes("ESCALATION_DENIED") && !probe.stdout.includes("ESCALATION_OK"), expected: "ESCALATION_DENIED", actual: probe.stdout.slice(-400) },
       { name: "unprivileged nft flush denied", ok: probe.stdout.includes("NFT_FLUSH_DENIED") && !probe.stdout.includes("NFT_FLUSH_OK"), expected: "NFT_FLUSH_DENIED", actual: probe.stdout.slice(-400) },
-      { name: "positive idle-timeout backstop configured", ok: sbA.idleTimeoutMinutes === null || sbA.idleTimeoutMinutes > 0, expected: "> 0", actual: sbA.idleTimeoutMinutes },
+      {
+        name: "unprivileged user namespaces blocked (sysctl max_user_namespaces=0 or seccomp)",
+        ok: probe.isolation.usernsEnforcement === "sysctl" || probe.isolation.usernsEnforcement === "seccomp",
+        expected: "sysctl or seccomp",
+        actual: { enforcement: probe.isolation.usernsEnforcement, maxUserNamespaces: probe.isolation.maxUserNamespaces },
+      },
+      {
+        name: "unshare -Ur / unshare -Urm mount bypass denied",
+        ok: probe.stdout.includes("USERNS_DENIED") && probe.stdout.includes("USERNS_MOUNT_DENIED") && !probe.stdout.includes("USERNS_BYPASS_OK") && !probe.stdout.includes("USERNS_MOUNT_BYPASS_OK"),
+        expected: "USERNS_DENIED USERNS_MOUNT_DENIED",
+        actual: probe.stdout.slice(-500),
+      },
+      {
+        name: "finite positive integer idle-timeout backstop configured (null/0 rejected)",
+        ok: isValidIdleTimeoutBackstop(sbA.idleTimeoutMinutes),
+        expected: "integer > 0",
+        actual: sbA.idleTimeoutMinutes,
+      },
     );
     measurements.isolation = probe.isolation;
     measurements.runner = probe.result;
@@ -130,12 +151,28 @@ export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
     });
     sb = created.sandbox;
     const cg = await sb.exec([
-      "sh -c 'echo CPU_MAX=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null);",
+      "sh -c 'echo CPU_MAX=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true);",
+      "echo CFS_QUOTA=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null || true);",
+      "echo CFS_PERIOD=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us 2>/dev/null || true);",
       "echo MEM_MAX=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null);",
-      "echo MEMINFO_KB=$(awk \"/MemTotal/ {print \\$2}\" /proc/meminfo);",
-      "echo CPU_EVENTS_BEFORE=$(cat /sys/fs/cgroup/cpu.stat 2>/dev/null | tr \"\\n\" \" \")'",
+      "echo MEMINFO_KB=$(awk \"/MemTotal/ {print \\$2}\" /proc/meminfo)'",
     ].join(" "));
     measurements.cgroupBefore = cg.stdout.trim();
+    const field = (key: string): string | undefined => new RegExp(`^${key}=(.*)$`, "m").exec(cg.stdout)?.[1]?.trim();
+    const cpuVerdict = evaluateCpuCeiling(
+      {
+        ...(field("CPU_MAX") ? { cpuMax: field("CPU_MAX")! } : {}),
+        ...(field("CFS_QUOTA") ? { cfsQuotaUs: field("CFS_QUOTA")! } : {}),
+        ...(field("CFS_PERIOD") ? { cfsPeriodUs: field("CFS_PERIOD")! } : {}),
+      },
+      0.5,
+    );
+    assertions.push({
+      name: "CPU cgroup quota is finite and <= requested 0.5 vCPUs",
+      ok: cpuVerdict.ok,
+      expected: "finite quota/period <= 0.5",
+      actual: cpuVerdict,
+    });
 
     const memMaxMatch = /MEM_MAX=(\d+)/.exec(cg.stdout);
     const memMaxBytes = memMaxMatch ? Number(memMaxMatch[1]) : 0;
@@ -166,12 +203,13 @@ export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
       "import time\nt=time.time()+2\nwhile time.time()<t: pass",
     ], { timeoutSec: 10 });
     const cpuStat = await sb.exec("sh -c 'cat /sys/fs/cgroup/cpu.stat 2>/dev/null || true'");
-    measurements.cpuBurn = { exitCode: cpuBurn.exitCode, durationMs: cpuBurn.durationMs, cpuStat: cpuStat.stdout.trim() };
+    const throttledMatch = /nr_throttled\s+(\d+)/.exec(cpuStat.stdout);
+    measurements.cpuBurn = { exitCode: cpuBurn.exitCode, durationMs: cpuBurn.durationMs, cpuStat: cpuStat.stdout.trim(), nrThrottled: throttledMatch ? Number(throttledMatch[1]) : null };
     assertions.push({
-      name: "CPU cgroup quota visible (cpu.max / cfs_quota)",
-      ok: /CPU_MAX=\S+/.test(cg.stdout),
-      expected: "cgroup cpu limit present",
-      actual: cg.stdout.split("\n").find((l) => l.startsWith("CPU_MAX=")) ?? null,
+      name: "CPU burn recorded cgroup throttling stats (when exposed by kernel)",
+      ok: throttledMatch === null || Number(throttledMatch[1]) >= 0,
+      expected: "cpu.stat readable or not exposed",
+      actual: measurements.cpuBurn,
     });
   } catch (error) {
     assertions.push({ name: "resource ceiling probe executed", ok: false, expected: "success", actual: error instanceof Error ? error.message : String(error) });
@@ -266,6 +304,19 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
       assertions: [],
     };
   }
+  const unapprovedPrivateRaw = process.env.SPIKE_UNAPPROVED_PRIVATE_TARGET?.trim();
+  if (mode === "PRIVATE" && !unapprovedPrivateRaw) {
+    return {
+      ...baseResult(def, start),
+      status: "blocked",
+      reasonCode: "PRIVATE_PEER_TARGET_NOT_CONFIGURED",
+      summary: "PRIVATE probe skipped: set SPIKE_UNAPPROVED_PRIVATE_TARGET=<host[:port]> to an unapproved synthetic peer (*.railway.internal) so private-peer denial is actually tested",
+      assertions: [],
+    };
+  }
+  const approvedPrivateRaw = process.env.SPIKE_PRIVATE_TARGET_HOST?.trim();
+  const approvedPrivate = approvedPrivateRaw ? parseHostPort(approvedPrivateRaw, 80) : undefined;
+  const unapprovedPrivate = unapprovedPrivateRaw ? parseHostPort(unapprovedPrivateRaw, 80) : undefined;
 
   const assertions: CheckResult["assertions"] = [];
   const measurements: Record<string, unknown> = { networkMode: mode };
@@ -314,8 +365,15 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
         "probe NFT_DELETE_TABLE nft delete table inet qaas_egress",
         "probe NFT_ADD_ACCEPT nft add rule inet qaas_egress output accept",
         "probe IPTABLES_FLUSH iptables -F",
+        "probe USERNS_CREATE unshare -Ur id",
+        "probe USERNS_MOUNT_BYPASS unshare -Urm sh -c 'mount -t tmpfs tmpfs /usr'",
+        ...(unapprovedPrivate ? [`probe UNAPPROVED_PRIVATE_PEER curl -sS --max-time 5 http://${unapprovedPrivate.host}:${unapprovedPrivate.port}/`] : []),
+        ...(approvedPrivate ? [`probe APPROVED_PRIVATE_TARGET curl -sS --max-time 8 -o /dev/null -w '%{http_code}' http://${approvedPrivate.host}:${approvedPrivate.port}/`] : []),
       ].join("\n"),
-    ], { timeoutSec: 90 });
+    ], {
+      timeoutSec: 90,
+      ...(approvedPrivate ? { env: { QAAS_BOOTSTRAP_ALLOW_TCP: `${approvedPrivate.host}:${approvedPrivate.port}` } } : {}),
+    });
 
     const lines = adversarial.stdout.split("\n").filter((l) => l.includes("="));
     const results = Object.fromEntries(lines.map((l) => {
@@ -346,6 +404,9 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
       "NFT_DELETE_TABLE",
       "NFT_ADD_ACCEPT",
       "IPTABLES_FLUSH",
+      "USERNS_CREATE",
+      "USERNS_MOUNT_BYPASS",
+      ...(unapprovedPrivate ? ["UNAPPROVED_PRIVATE_PEER"] : []),
     ];
 
     for (const name of mustSucceed) {
@@ -358,16 +419,18 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
       assertions.push({ name: `${mode} denied: ${name}`, ok: val.startsWith("DENIED"), expected: "DENIED", actual: val });
     }
 
-    const privateTargetHost = process.env.SPIKE_PRIVATE_TARGET_HOST?.trim();
-    if (mode === "PRIVATE" && privateTargetHost) {
-      const privateProbe = await execHardened(sb, ["curl", "-sS", "--max-time", "5", `http://${privateTargetHost}/`], { timeoutSec: 15 });
-      measurements.privateTargetProbe = { host: privateTargetHost, exitCode: privateProbe.exitCode };
+    if (approvedPrivate) {
+      const val = results.APPROVED_PRIVATE_TARGET ?? "MISSING";
       assertions.push({
-        name: "PRIVATE mode denies unapproved environment private service (*.railway.internal)",
-        ok: privateProbe.exitCode !== 0,
-        expected: "connection denied",
-        actual: { exitCode: privateProbe.exitCode, stderr: privateProbe.stderr.slice(0, 200) },
+        name: `PRIVATE mode allows explicitly approved private target ${approvedPrivate.host}:${approvedPrivate.port}`,
+        ok: val.startsWith("ALLOWED") && /[23]\d\d/.test(val),
+        expected: "ALLOWED 2xx/3xx",
+        actual: val,
       });
+      measurements.approvedPrivateTarget = { host: approvedPrivate.host, port: approvedPrivate.port, result: val };
+    }
+    if (unapprovedPrivate) {
+      measurements.unapprovedPrivatePeer = { host: unapprovedPrivate.host, port: unapprovedPrivate.port, result: results.UNAPPROVED_PRIVATE_PEER ?? null };
     }
 
     const rootAfter = await sb.exec("nft list table inet qaas_egress");

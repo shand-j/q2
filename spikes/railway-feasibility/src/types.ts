@@ -29,6 +29,7 @@ export type CheckStatus = "passed" | "failed" | "blocked" | "not_run";
 
 export type SuiteStatus =
   | "PASSED"
+  | "PARTIAL"
   | "FAILED"
   | "BLOCKED_MISSING_RAILWAY_CREDENTIALS"
   | "BLOCKED_PROTECTED_ENVIRONMENT"
@@ -37,6 +38,7 @@ export type SuiteStatus =
 export const EXIT_CODES = {
   PASSED: 0,
   FAILED: 1,
+  PARTIAL: 3,
   BLOCKED_MISSING_RAILWAY_CREDENTIALS: 20,
   BLOCKED_PROTECTED_ENVIRONMENT: 21,
   BLOCKED_PREFLIGHT: 22,
@@ -72,6 +74,17 @@ export interface CheckDefinition {
   invariants: InvariantId[];
 }
 
+export interface SandboxUsage {
+  checkId: SpikeId;
+  createdAtMs: number;
+  cpu: number;
+  memoryGB: number;
+  bytesIn: number;
+  bytesOut: number;
+  networkMode: "ISOLATED" | "PRIVATE";
+  image: string;
+}
+
 export interface ProbeContext {
   client: RailwayConnection;
   config: ResolvedConfig;
@@ -79,6 +92,7 @@ export interface ProbeContext {
   runId: string;
   createdSandboxIds: Set<string>;
   metrics: TimingSample[];
+  sandboxUsage?: Map<string, SandboxUsage>;
 }
 
 export interface TimingSample {
@@ -88,6 +102,8 @@ export interface TimingSample {
   durationMs: number;
   cpu?: number;
   memoryGB?: number;
+  bytesIn?: number;
+  bytesOut?: number;
   networkMode?: "ISOLATED" | "PRIVATE";
   image?: string;
 }

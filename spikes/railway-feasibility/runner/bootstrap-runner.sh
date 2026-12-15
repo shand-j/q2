@@ -1,7 +1,7 @@
 #!/bin/sh
-# Trusted VM bootstrap: establish VM-level default-deny egress BEFORE dropping
-# to an unprivileged, capability-stripped, no-new-privs runner.
-# Fail closed (exit 78) if the firewall cannot be installed and verified.
+# Trusted VM bootstrap: establish VM-level default-deny egress AND block unprivileged
+# user/mount namespaces BEFORE dropping to an unprivileged, capability-stripped,
+# no-new-privs runner. Fail closed (exit 78) if either control cannot be enforced.
 set -eu
 
 RUNNER_UID="${QAAS_RUNNER_UID:-10001}"
@@ -12,6 +12,8 @@ OUT_DIR="${QAAS_WORK_DIR:-$RUN_DIR/out}"
 ARTIFACT_FS_MAX_MB="${QAAS_ARTIFACT_FS_MAX_MB:-64}"
 READONLY_PATHS="${QAAS_READONLY_PATHS-/etc /usr /bin /sbin /lib /lib64}"
 HOSTS_PIN_FILE="${QAAS_HOSTS_PIN_FILE:-}"
+SECCOMP_EXEC="${QAAS_SECCOMP_EXEC:-}"
+SECCOMP_ALLOW_USERNS="${QAAS_SECCOMP_ALLOW_USERNS:-0}"
 
 fail_closed() {
   echo "bootstrap-runner: FAIL_CLOSED: $*" >&2
@@ -34,6 +36,23 @@ if [ "$CURRENT_UID" -eq 0 ]; then
   else
     sed -E 's/log prefix "[^"]*"//g' "$RULESET_PATH" | nft -f - || fail_closed "nft -f rejected ruleset (counters-only fallback)"
   fi
+
+  for target in ${QAAS_BOOTSTRAP_ALLOW_TCP:-}; do
+    t_host=${target%:*}
+    t_port=${target##*:}
+    case "$t_port" in (*[!0-9]*|"") fail_closed "invalid QAAS_BOOTSTRAP_ALLOW_TCP port in $target";; esac
+    [ "$t_port" -ge 1 ] && [ "$t_port" -le 65535 ] || fail_closed "out-of-range port in $target"
+    case "$t_host" in (*[!a-zA-Z0-9._-]*|"") fail_closed "invalid QAAS_BOOTSTRAP_ALLOW_TCP host in $target";; esac
+    resolved=$(getent ahostsv4 "$t_host" 2>/dev/null | awk '{print $1}' | sort -u || true)
+    [ -n "$resolved" ] || fail_closed "could not resolve bootstrap-allowed host $t_host inside VM"
+    for ip in $resolved; do
+      case "$ip" in (*[!0-9.]*|"") fail_closed "invalid resolved IPv4 for $t_host";; esac
+      nft add element inet qaas_egress allowed_tcp_v4 "{ $ip . $t_port }" || fail_closed "failed to allow $ip:$t_port"
+      if [ -n "$HOSTS_PIN_FILE" ] && ! grep -q "[[:space:]]$t_host\$" /etc/hosts 2>/dev/null; then
+        echo "$ip $t_host" >> /etc/hosts
+      fi
+    done
+  done
 else
   command -v nft >/dev/null 2>&1 || fail_closed "non-root bootstrap cannot verify nft binary"
 fi
@@ -42,19 +61,66 @@ LOADED=$(nft list table inet qaas_egress 2>/dev/null) || fail_closed "qaas_egres
 echo "$LOADED" | grep -q 'hook output' || fail_closed "qaas_egress output hook missing"
 echo "$LOADED" | grep -q 'policy drop' || fail_closed "qaas_egress default policy is not drop"
 
-if [ -n "$HOSTS_PIN_FILE" ] && [ -f "$HOSTS_PIN_FILE" ] && [ "$CURRENT_UID" -eq 0 ]; then
-  cat "$HOSTS_PIN_FILE" >> /etc/hosts
+append_hosts_pins() {
+  pin_file="$1"
+  [ -n "$pin_file" ] && [ -f "$pin_file" ] || return 0
+  was_ro=0
+  if [ ! -w /etc/hosts ]; then
+    was_ro=1
+    mount -o remount,bind,rw /etc/hosts 2>/dev/null || true
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    grep -qxF "$line" /etc/hosts 2>/dev/null || echo "$line" >> /etc/hosts
+  done < "$pin_file"
   chown root:root /etc/hosts 2>/dev/null || true
   chmod 0644 /etc/hosts 2>/dev/null || true
+  if [ "$was_ro" -eq 1 ]; then
+    mount -o remount,bind,ro /etc/hosts 2>/dev/null || true
+  fi
+}
+
+if [ "$CURRENT_UID" -eq 0 ]; then
+  append_hosts_pins "$HOSTS_PIN_FILE"
 fi
 
 RO_VERIFIED=""
 RO_SKIPPED=""
-USERNS_RESTRICTED=0
+MAX_USER_NS="-1"
+USERNS_ENFORCEMENT="none"
+SECCOMP_ENABLED=0
+PROC_SYS_LOCKED=0
+
+if [ -z "$SECCOMP_EXEC" ]; then
+  for candidate in "$RUN_DIR/seccomp-exec" /opt/qaas/seccomp-exec; do
+    if [ -x "$candidate" ]; then
+      SECCOMP_EXEC="$candidate"
+      break
+    fi
+  done
+fi
+
 if [ "$CURRENT_UID" -eq 0 ]; then
-  if sysctl -w kernel.unprivileged_userns_clone=0 >/dev/null 2>&1; then
-    USERNS_RESTRICTED=1
+  sysctl -w kernel.unprivileged_userns_clone=0 >/dev/null 2>&1 || true
+  if [ -w /proc/sys/user/max_user_namespaces ]; then
+    echo 0 > /proc/sys/user/max_user_namespaces 2>/dev/null || true
   fi
+  MAX_USER_NS=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo "-1")
+
+  if [ "$MAX_USER_NS" = "0" ]; then
+    USERNS_ENFORCEMENT="sysctl"
+    if mount --rbind /proc/sys /proc/sys 2>/dev/null && mount -o remount,bind,ro /proc/sys 2>/dev/null; then
+      PROC_SYS_LOCKED=1
+    fi
+  elif [ "${QAAS_ALLOW_UNRESTRICTED_USERNS:-0}" = "1" ]; then
+    USERNS_ENFORCEMENT="unrestricted-test-override"
+  elif [ -n "$SECCOMP_EXEC" ] && [ -x "$SECCOMP_EXEC" ]; then
+    USERNS_ENFORCEMENT="seccomp"
+    SECCOMP_ENABLED=1
+  else
+    fail_closed "unprivileged user namespaces are enabled (user.max_user_namespaces=$MAX_USER_NS) and /proc/sys is read-only; provide QAAS_SECCOMP_EXEC (seccomp-exec) to block CLONE_NEWUSER/mount/umount2/pivot_root"
+  fi
+
   if [ -n "$READONLY_PATHS" ]; then
     for p in $READONLY_PATHS; do
       [ -d "$p" ] || continue
@@ -70,9 +136,7 @@ if [ "$CURRENT_UID" -eq 0 ]; then
       fi
     done
   fi
-fi
 
-if [ "$CURRENT_UID" -eq 0 ]; then
   mkdir -p "$OUT_DIR"
   mount -t tmpfs -o "size=${ARTIFACT_FS_MAX_MB}m,uid=${RUNNER_UID},gid=${RUNNER_GID},mode=0700,nosuid,nodev" tmpfs "$OUT_DIR" 2>/dev/null || chmod 0777 "$OUT_DIR"
   if ! id "$RUNNER_UID" >/dev/null 2>&1; then
@@ -85,12 +149,26 @@ if [ "$CURRENT_UID" -eq 0 ]; then
     fi
   fi
   chown -R "$RUNNER_UID:$RUNNER_GID" "$OUT_DIR" 2>/dev/null || true
+
+  if [ -z "${QAAS_MAX_ARTIFACT_BYTES:-}" ]; then
+    SAFE_ARTIFACT_BYTES=$(( (ARTIFACT_FS_MAX_MB * 1048576 - 4194304) / 2 ))
+    if [ "$SAFE_ARTIFACT_BYTES" -lt 262144 ]; then
+      SAFE_ARTIFACT_BYTES=262144
+    fi
+    QAAS_MAX_ARTIFACT_BYTES="$SAFE_ARTIFACT_BYTES"
+    export QAAS_MAX_ARTIFACT_BYTES
+  fi
+else
+  MAX_USER_NS=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo "-1")
+  if [ "$MAX_USER_NS" != "0" ] && [ "${QAAS_ALLOW_UNRESTRICTED_USERNS:-0}" != "1" ]; then
+    grep -q '^Seccomp:[[:space:]]*[12]' /proc/self/status 2>/dev/null || fail_closed "non-root bootstrap without user.max_user_namespaces=0 or active seccomp filter"
+  fi
 fi
 
 [ "$#" -ge 1 ] || fail_closed "no runner command supplied"
 
 cat > "$RUN_DIR/isolation.json" <<EOF
-{"bootstrapUid":$CURRENT_UID,"runnerUid":$RUNNER_UID,"runnerGid":$RUNNER_GID,"nftLogSupported":$NFT_LOG_SUPPORTED,"usernsRestricted":$USERNS_RESTRICTED,"readonlyVerified":"$(echo "$RO_VERIFIED" | sed 's/^ *//')","readonlySkipped":"$(echo "$RO_SKIPPED" | sed 's/^ *//')","rulesetPath":"$RULESET_PATH","networkMode":"${QAAS_NETWORK_MODE:-unknown}"}
+{"bootstrapUid":$CURRENT_UID,"runnerUid":$RUNNER_UID,"runnerGid":$RUNNER_GID,"nftLogSupported":$NFT_LOG_SUPPORTED,"maxUserNamespaces":$MAX_USER_NS,"usernsEnforcement":"$USERNS_ENFORCEMENT","procSysLocked":$PROC_SYS_LOCKED,"seccompEnabled":$SECCOMP_ENABLED,"readonlyVerified":"$(echo "$RO_VERIFIED" | sed 's/^ *//')","readonlySkipped":"$(echo "$RO_SKIPPED" | sed 's/^ *//')","rulesetPath":"$RULESET_PATH","networkMode":"${QAAS_NETWORK_MODE:-unknown}"}
 EOF
 
 if [ "$CURRENT_UID" -eq 0 ]; then
@@ -98,6 +176,18 @@ if [ "$CURRENT_UID" -eq 0 ]; then
   USER="qaasrunner"
   LOGNAME="qaasrunner"
   export HOME USER LOGNAME
+
+  if [ "$SECCOMP_ENABLED" -eq 1 ]; then
+    if [ "$SECCOMP_ALLOW_USERNS" = "1" ]; then
+      exec "$SECCOMP_EXEC" --allow-userns setpriv \
+        --reuid="$RUNNER_UID" --regid="$RUNNER_GID" --clear-groups --no-new-privs \
+        --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"
+    fi
+    exec "$SECCOMP_EXEC" setpriv \
+      --reuid="$RUNNER_UID" --regid="$RUNNER_GID" --clear-groups --no-new-privs \
+      --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"
+  fi
+
   exec setpriv \
     --reuid="$RUNNER_UID" \
     --regid="$RUNNER_GID" \
