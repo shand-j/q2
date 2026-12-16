@@ -249,7 +249,7 @@ class ResumableUploadManager:
                     byte_offset=offset,
                     size_bytes=len(data),
                     digest=part_digest,
-                    storage_key="",
+                    storage_key="retry-probe",
                     created_at=utc_now(),
                 ),
             )
@@ -547,7 +547,7 @@ class ResumableUploadManager:
         check_adapter_version(request.contract_version)
         identity = request.identity
         session = (
-            await self._require_upload(request.provider_handle)
+            await self._require_upload(request.provider_handle.removeprefix("upl_"))
             if request.provider_handle
             else await self.store.get_upload_by_identity(
                 identity.instance_id,
@@ -642,12 +642,13 @@ class ResumableUploadManager:
             )
             await self.store.update_upload(resumed)
             session = resumed
-        if session.state == UploadState.RUNNING and (
-            session.bytes_received == session.spec.size_bytes
+        if (
+            session.state
+            in (UploadState.ACCEPTED, UploadState.RUNNING, UploadState.SUCCEEDED)
+            and session.bytes_received == session.spec.size_bytes
         ):
-            artifact = await self.finalize(session.upload_id, identity=identity)
-            if artifact.status == ArtifactStatus.VERIFIED:
-                session = await self._require_upload(session.upload_id)
+            await self.finalize(session.upload_id, identity=identity)
+            session = await self._require_upload(session.upload_id)
         return self._operation_result(request.contract_version, identity, session)
 
     async def health(self, contract_version: str = CONTRACT_VERSION) -> HealthResult:

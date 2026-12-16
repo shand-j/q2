@@ -188,10 +188,13 @@ class CompletenessEvaluator:
         requested_status: RunStatus,
         completeness: Completeness,
         shards: Sequence[ShardResult],
+        has_quarantined_artifacts: bool = False,
     ) -> RunStatus:
         """Derive a terminal RunStatus that can never pass with missing evidence."""
         shard_statuses = {shard.terminal_classification for shard in shards}
         if not completeness.complete:
+            if has_quarantined_artifacts or ShardStatus.QUARANTINED in shard_statuses:
+                return RunStatus.QUARANTINED
             for candidate in (
                 ShardStatus.QUARANTINED,
                 ShardStatus.FAILED,

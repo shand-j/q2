@@ -165,6 +165,9 @@ class EvidenceRegistry:
                 requested_status=requested_status,
                 completeness=completeness,
                 shards=shards,
+                has_quarantined_artifacts=any(
+                    item.status == ArtifactStatus.QUARANTINED for item in artifacts
+                ),
             )
             evidence_id = new_id()
             for missing_key, reason in zip(
@@ -217,7 +220,13 @@ class EvidenceRegistry:
                 "ended_at": ended_at,
                 "completeness": completeness.model_dump(mode="json"),
             }
-            document = {**unsigned, "bundle_sha256": canonical_sha256(unsigned)}
+            candidate = EvidenceBundle.model_validate(
+                {**unsigned, "bundle_sha256": "sha256:" + "0" * 64}
+            )
+            bundle_digest = compute_bundle_sha256(candidate)
+            document = bundle_to_wire(
+                candidate.model_copy(update={"bundle_sha256": bundle_digest})
+            )
             validation = validate_contract("EvidenceBundle", document)
             if not validation.valid:
                 msg = f"EvidenceBundle failed contract validation: {validation.errors}"
@@ -254,14 +263,12 @@ class EvidenceRegistry:
 
     @staticmethod
     def _verify_record(record: BundleRecord) -> EvidenceBundle:
-        unsigned = {
-            key: value for key, value in record.bundle.items() if key != "bundle_sha256"
-        }
-        expected = canonical_sha256(unsigned)
+        model = EvidenceBundle.model_validate(record.bundle)
+        expected = compute_bundle_sha256(model)
         if record.bundle.get("bundle_sha256") != expected:
             msg = f"EvidenceBundle {record.evidence_id} failed integrity verification"
             raise DigestMismatchError(msg)
-        return EvidenceBundle.model_validate(record.bundle)
+        return model
 
     async def verify_artifact_digest(
         self, *, instance_id: str, artifact_id: str
@@ -298,6 +305,7 @@ class EvidenceRegistry:
         artifact_id: str,
         permissions: frozenset[str],
         inline: bool = False,
+        on_artifact_origin: bool = False,
     ) -> SafeDownload:
         """Read an artifact with safe separate-origin headers after digest checks.
 
@@ -306,7 +314,9 @@ class EvidenceRegistry:
             artifact_id: Logical artifact identifier.
             permissions: Caller permissions; ``artifact:read`` is required and
                 quarantined artifacts additionally require ``artifact:quarantine_read``.
-            inline: Request inline rendering on the separate artifact origin.
+            inline: Request inline rendering (honored only on the artifact origin).
+            on_artifact_origin: True only when served from the separate artifact
+                origin; control-plane reads always force ``attachment``.
 
         Returns:
             Verified bytes, media type, safe headers, and artifact-origin URL.
@@ -338,7 +348,6 @@ class EvidenceRegistry:
             msg = f"artifact {artifact_id} failed SHA-256 verification on read"
             raise DigestMismatchError(msg)
 
-        on_artifact_origin = inline
         headers = build_safe_download_headers(
             filename=artifact.filename,
             media_type=artifact.media_type,
@@ -428,9 +437,44 @@ class EvidenceRegistry:
         return plan
 
 
+_OPTIONAL_ENV_FIELDS = frozenset(
+    {
+        "sandbox_vm_id",
+        "image_digest",
+        "region",
+        "resource_size",
+        "network_mode",
+        "node_pool",
+    }
+)
+
+
+def bundle_to_wire(bundle: EvidenceBundle) -> dict[str, Any]:
+    """Return the canonical EvidenceBundle wire mapping without unset optionals."""
+    data = bundle.model_dump(mode="json")
+    data["environment"] = {
+        key: value
+        for key, value in data["environment"].items()
+        if not (key in _OPTIONAL_ENV_FIELDS and value is None)
+    }
+    return data
+
+
+def compute_bundle_sha256(bundle: EvidenceBundle) -> str:
+    """Compute the canonical SHA-256 over an EvidenceBundle excluding its digest."""
+    unsigned = {
+        key: value
+        for key, value in bundle_to_wire(bundle).items()
+        if key != "bundle_sha256"
+    }
+    return canonical_sha256(unsigned)
+
+
 __all__ = [
     "FINALIZE_PERMISSION",
     "QUARANTINE_READ_PERMISSION",
     "READ_PERMISSION",
     "EvidenceRegistry",
+    "bundle_to_wire",
+    "compute_bundle_sha256",
 ]

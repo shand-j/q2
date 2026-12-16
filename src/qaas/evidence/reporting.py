@@ -302,12 +302,12 @@ class AllureViewGenerator:
         classification: ShardStatus,
         detail: str | None = None,
     ) -> dict[str, Any]:
-        if (
-            classification == ShardStatus.PASSED
-            and bundle.completeness.complete
-            and bundle.status == RunStatus.PASSED
-        ):
-            status = "passed"
+        if classification == ShardStatus.PASSED:
+            status = (
+                "passed"
+                if bundle.completeness.complete and bundle.status == RunStatus.PASSED
+                else "broken"
+            )
         elif classification in (ShardStatus.INCOMPLETE, ShardStatus.QUARANTINED):
             status = "broken"
         elif classification == ShardStatus.CANCELLED:

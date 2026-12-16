@@ -52,8 +52,11 @@ def normalize_storage_key(key: str) -> str:
     if not key or "\\" in key or "\x00" in key or key.startswith("/"):
         msg = f"unsafe storage key: {key!r}"
         raise ValueError(msg)
+    if any(part in ("", ".", "..") for part in key.split("/")):
+        msg = f"unsafe storage key: {key!r}"
+        raise ValueError(msg)
     path = PurePosixPath(key)
-    if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+    if path.is_absolute():
         msg = f"unsafe storage key: {key!r}"
         raise ValueError(msg)
     for part in path.parts:

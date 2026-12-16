@@ -8,6 +8,7 @@ so client-supplied instance IDs are never trusted without verification.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Coroutine
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -58,6 +59,15 @@ class Principal(BaseModel):
     permissions: frozenset[str] = Field(default_factory=frozenset)
 
 
+class StartUploadRequest(BaseModel):
+    """Request body for starting or resuming an artifact upload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    identity: IdempotencyIdentity
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
 class FinalizeRunRequest(BaseModel):
     """Request body for finalizing a run attempt's EvidenceBundle."""
 
@@ -100,15 +110,38 @@ class RestoreRequest(BaseModel):
 AuthenticateDep = Callable[[Request], Awaitable[Principal]]
 
 
+async def _principal_from_state(request: Request) -> Principal:
+    principal: Principal | None = getattr(request.state, "evidence_principal", None)
+    if principal is None:
+        raise CrossInstanceAccessError("unauthenticated evidence request")
+    return principal
+
+
+PrincipalDep = Annotated[Principal, Depends(_principal_from_state)]
+
+
 class EvidenceRoute(APIRoute):
-    """Route class mapping domain errors to redacted HTTP problem responses."""
+    """Route class authenticating callers and mapping EvidenceError responses."""
+
+    def __init__(
+        self,
+        path: str,
+        endpoint: Callable[..., Any],
+        *,
+        authenticate: AuthenticateDep,
+        **kwargs: Any,
+    ) -> None:
+        """Bind the router's injected authenticator to each route."""
+        self._authenticate = authenticate
+        super().__init__(path, endpoint, **kwargs)
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        """Wrap the endpoint handler with EvidenceError translation."""
+        """Authenticate the request and translate EvidenceError to HTTP."""
         original = super().get_route_handler()
 
         async def _handler(request: Request) -> Response:
             try:
+                request.state.evidence_principal = await self._authenticate(request)
                 return await original(request)
             except EvidenceError as exc:
                 return _error_response(exc)
@@ -157,11 +190,10 @@ def build_evidence_router(
 ) -> APIRouter:
     """Build the evidence API router with injected authentication and authorization."""
     router = APIRouter(
-        prefix="/v1/evidence", tags=["evidence"], route_class=EvidenceRoute
+        prefix="/v1/evidence",
+        tags=["evidence"],
+        route_class=partial(EvidenceRoute, authenticate=authenticate),
     )
-
-    async def _principal(request: Request) -> Principal:
-        return await authenticate(request)
 
     def _require(actor: Principal, permission: str) -> None:
         if permission not in actor.permissions:
@@ -169,9 +201,7 @@ def build_evidence_router(
             raise CrossInstanceAccessError(msg)
 
     @router.post("/plans", status_code=status.HTTP_201_CREATED)
-    async def create_plan(
-        plan: RunEvidencePlan, actor: Annotated[Principal, Depends(_principal)]
-    ) -> dict[str, Any]:
+    async def create_plan(plan: RunEvidencePlan, actor: PrincipalDep) -> dict[str, Any]:
         """Create a run evidence plan bound to the actor's instance."""
         _require(actor, PLAN_PERMISSION)
         if plan.instance_id != actor.instance_id:
@@ -186,7 +216,7 @@ def build_evidence_router(
         run_id: Identifier,
         attempt: int,
         result: ShardExecutionResult,
-        actor: Annotated[Principal, Depends(_principal)],
+        actor: PrincipalDep,
     ) -> Response:
         """Record a terminal shard classification."""
         _require(actor, PLAN_PERMISSION)
@@ -204,7 +234,7 @@ def build_evidence_router(
         run_id: Identifier,
         attempt: int,
         body: FinalizeRunRequest,
-        actor: Annotated[Principal, Depends(_principal)],
+        actor: PrincipalDep,
     ) -> dict[str, Any]:
         """Finalize the EvidenceBundle for a run attempt."""
         _require(actor, FINALIZE_PERMISSION)
@@ -220,7 +250,7 @@ def build_evidence_router(
 
     @router.get("/bundles/{evidence_id}")
     async def get_bundle(
-        evidence_id: Identifier, actor: Annotated[Principal, Depends(_principal)]
+        evidence_id: Identifier, actor: PrincipalDep
     ) -> dict[str, Any]:
         """Fetch a finalized EvidenceBundle."""
         _require(actor, BUNDLE_READ_PERMISSION)
@@ -233,7 +263,7 @@ def build_evidence_router(
 
     @router.post("/bundles/{evidence_id}/allure")
     async def project_allure(
-        evidence_id: Identifier, actor: Annotated[Principal, Depends(_principal)]
+        evidence_id: Identifier, actor: PrincipalDep
     ) -> dict[str, Any]:
         """Build or return the replaceable Allure per-run projection."""
         _require(actor, BUNDLE_READ_PERMISSION)
@@ -246,17 +276,16 @@ def build_evidence_router(
 
     @router.post("/uploads/start", status_code=status.HTTP_202_ACCEPTED)
     async def start_upload(
-        identity: IdempotencyIdentity,
-        actor: Annotated[Principal, Depends(_principal)],
-        payload: Annotated[dict[str, Any] | None, Body()] = None,
+        body: StartUploadRequest,
+        actor: PrincipalDep,
     ) -> dict[str, Any]:
         """Start or resume an idempotent artifact upload."""
         _require(actor, WRITE_PERMISSION)
         result = await service.start_upload(
             instance_id=actor.instance_id,
-            identity=identity,
+            identity=body.identity,
             deadline=Deadline(timeout_seconds=300),
-            payload=payload or {},
+            payload=body.payload,
             permissions=actor.permissions,
         )
         return result.model_dump(mode="json")
@@ -264,7 +293,7 @@ def build_evidence_router(
     @router.put("/uploads/{upload_id}/chunks")
     async def write_chunk(
         upload_id: str,
-        actor: Annotated[Principal, Depends(_principal)],
+        actor: PrincipalDep,
         data: Annotated[bytes, Body(media_type="application/octet-stream")],
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict[str, Any]:
@@ -279,9 +308,7 @@ def build_evidence_router(
         return progress.model_dump(mode="json")
 
     @router.post("/uploads/{upload_id}/finalize")
-    async def finalize_upload(
-        upload_id: str, actor: Annotated[Principal, Depends(_principal)]
-    ) -> dict[str, Any]:
+    async def finalize_upload(upload_id: str, actor: PrincipalDep) -> dict[str, Any]:
         """Verify, sanitize, and finalize one logical artifact."""
         artifact: StoredArtifact = await service.finalize_upload(
             instance_id=actor.instance_id,
@@ -293,7 +320,7 @@ def build_evidence_router(
     @router.get("/artifacts/{artifact_id}")
     async def read_artifact(
         artifact_id: Identifier,
-        actor: Annotated[Principal, Depends(_principal)],
+        actor: PrincipalDep,
         inline: Annotated[bool, Query()] = False,
     ) -> Response:
         """Download a verified artifact with separate-origin safe headers."""
@@ -306,9 +333,7 @@ def build_evidence_router(
         return Response(content=download.content, headers=download.headers)
 
     @router.post("/holds", status_code=status.HTTP_201_CREATED)
-    async def place_hold(
-        body: HoldRequest, actor: Annotated[Principal, Depends(_principal)]
-    ) -> dict[str, Any]:
+    async def place_hold(body: HoldRequest, actor: PrincipalDep) -> dict[str, Any]:
         """Place a legal, quarantine, security, or proposal hold."""
         _require(actor, RETENTION_PERMISSION)
         hold = await service.registry.place_hold(
@@ -323,7 +348,7 @@ def build_evidence_router(
 
     @router.post("/retention/run")
     async def run_retention(
-        actor: Annotated[Principal, Depends(_principal)],
+        actor: PrincipalDep,
     ) -> RetentionReport:
         """Evaluate and apply retention for the instance."""
         _require(actor, RETENTION_PERMISSION)
@@ -333,7 +358,7 @@ def build_evidence_router(
 
     @router.post("/exports", status_code=status.HTTP_201_CREATED)
     async def export_bundles(
-        body: ExportRequest, actor: Annotated[Principal, Depends(_principal)]
+        body: ExportRequest, actor: PrincipalDep
     ) -> ExportManifest:
         """Export bundles and original objects independently of Allure."""
         return await service.export_bundles(
@@ -346,7 +371,7 @@ def build_evidence_router(
 
     @router.post("/restores")
     async def restore_export(
-        body: RestoreRequest, actor: Annotated[Principal, Depends(_principal)]
+        body: RestoreRequest, actor: PrincipalDep
     ) -> RestoreReport:
         """Restore and verify a portable export."""
         _require(actor, RESTORE_PERMISSION)
@@ -359,4 +384,10 @@ def build_evidence_router(
     return router
 
 
-__all__ = ["AuthenticateDep", "Principal", "build_evidence_router"]
+__all__ = [
+    "AuthenticateDep",
+    "EvidenceRoute",
+    "Principal",
+    "PrincipalDep",
+    "build_evidence_router",
+]

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="pytest" tests="2" failures="0" errors="0">
+  <testsuite name="unit" tests="2" failures="0" errors="0" time="0.50">
+    <testcase classname="tests.unit.test_totals" name="test_subtotal" time="0.20"/>
+    <testcase classname="tests.unit.test_totals" name="test_tax_rounding" time="0.30"/>
+  </testsuite>
+</testsuites>

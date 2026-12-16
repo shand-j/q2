@@ -200,7 +200,7 @@ _TOKEN_ASSIGNMENT_RE = re.compile(
     r"(?i)\b(api[_-]?key|client[_-]?secret|secret[_-]?key|access[_-]?token|"
     r"auth[_-]?token|password|passwd|authorization|cookie)\b"
     r"(\s*[:=]\s*)([\"']?)(?!\[REDACTED\]|secret://|vault://|env-ref://)"
-    r"([A-Za-z0-9._~+/=-]{6,})\3"
+    r"([^\s\"']{6,})\3"
 )
 _URL_PASSWORD_RE = re.compile(
     r"\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)"
@@ -434,6 +434,13 @@ def _is_archive_name(name: str) -> bool:
     return lowered.endswith(ARCHIVE_SUFFIXES)
 
 
+def _looks_like_archive(data: bytes | bytearray) -> bool:
+    raw = bytes(data)
+    return raw.startswith((b"PK\x03\x04", b"PK\x05\x06", b"\x1f\x8b")) or (
+        len(raw) > 262 and raw[257:262] == b"ustar"
+    )
+
+
 def _check_expansion(
     uncompressed: int, compressed: int, policy: SafetyPolicy, kind: str
 ) -> None:
@@ -470,10 +477,11 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                     msg = f"encrypted zip entry rejected: {info.filename!r}"
                     raise HostileArtifactError(msg, code="archive_bomb")
                 mode = (info.external_attr >> 16) & 0xFFFF
-                if mode and stat.S_ISLNK(mode):
+                file_type = stat.S_IFMT(mode)
+                if file_type == stat.S_IFLNK:
                     msg = f"zip symlink rejected: {info.filename!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
-                if mode and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
                     msg = f"zip special file rejected: {info.filename!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if info.is_dir():
@@ -494,6 +502,7 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                 if info.is_dir():
                     continue
                 entry_size = 0
+                entry_probe = bytearray()
                 nested_buffer = (
                     io.BytesIO()
                     if depth < policy.max_archive_depth
@@ -522,10 +531,22 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                         )
                         if nested_buffer is not None:
                             nested_buffer.write(chunk)
+                        if len(entry_probe) < 512:
+                            entry_probe.extend(chunk[: 512 - len(entry_probe)])
                 if nested_buffer is not None:
                     _inspect_nested(
                         nested_buffer.getvalue(), info.filename, policy, depth + 1
                     )
+                elif (
+                    _is_archive_name(info.filename)
+                    and depth >= policy.max_archive_depth
+                    and _looks_like_archive(entry_probe)
+                ):
+                    msg = (
+                        f"nested archive {info.filename!r} exceeds "
+                        f"max depth {policy.max_archive_depth}"
+                    )
+                    raise HostileArtifactError(msg, code="archive_bomb")
     except zipfile.BadZipFile as exc:
         msg = "corrupt or invalid zip archive"
         raise HostileArtifactError(msg, code="mime_mismatch") from exc
@@ -574,6 +595,9 @@ def _inspect_gzip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
         msg = "invalid gzip stream"
         raise HostileArtifactError(msg, code="mime_mismatch") from exc
     if keep_sample and decompressed and len(decompressed) <= 32 * 1024 * 1024:
+        if depth >= policy.max_archive_depth and _looks_like_archive(decompressed):
+            msg = f"nested gzip payload exceeds max depth {policy.max_archive_depth}"
+            raise HostileArtifactError(msg, code="archive_bomb")
         _inspect_nested(bytes(decompressed), "payload.tar", policy, depth + 1)
 
 
@@ -661,7 +685,7 @@ def _sniff_media_type(data: bytes, declared: str, filename: str) -> str:
     elif len(data) > 262 and data[257:262] == b"ustar":
         sniffed = "application/x-tar"
     else:
-        sniffed = normalized
+        sniffed = "unknown"
 
     if normalized in _RASTER_MAGIC:
         if sniffed != normalized:
@@ -681,34 +705,19 @@ def _sniff_media_type(data: bytes, declared: str, filename: str) -> str:
         msg = "declared tar does not match tar signature"
         raise HostileArtifactError(msg, code="mime_mismatch")
     if normalized == "application/octet-stream":
-        lowered = filename.lower()
-        if sniffed != normalized:
-            return sniffed
-        if lowered.endswith(".tar") and sniffed == "application/x-tar":
-            return "application/x-tar"
-        return "application/octet-stream"
+        return sniffed if sniffed != "unknown" else "application/octet-stream"
     if normalized in TEXT_MEDIA_TYPES:
-        if sniffed in {
-            "image/png",
-            "image/jpeg",
-            "image/webp",
-            "application/zip",
-            "application/gzip",
-            "application/x-tar",
-        }:
+        if sniffed != "unknown":
             msg = f"declared {normalized} contains binary signature {sniffed}"
             raise HostileArtifactError(msg, code="mime_mismatch")
         return normalized
-    return sniffed if normalized == "application/octet-stream" else normalized
+    return normalized
 
 
 def sanitize_filename(filename: str) -> str:
-    """Return a header-safe ASCII filename without path separators or CR/LF."""
+    """Return a header-safe ASCII filename without separators, spaces, or CR/LF."""
     base = PurePosixPath(filename.replace("\\", "/")).name
-    cleaned = "".join(
-        ch if 0x20 <= ord(ch) < 0x7F and ch not in {'"', "'", "`", ";"} else "_"
-        for ch in base
-    ).strip(". ")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip(". ")
     return (cleaned or "artifact")[:180]
 
 

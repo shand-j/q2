@@ -184,8 +184,12 @@ class EvidenceService:
             run_id=run_id,
             attempt=attempt,
             ended_at=ended_at,
-            requested_status=requested_status,
+            requested_status=RunStatus(requested_status),
         )
+
+    async def assert_passing(self, bundle: EvidenceBundle) -> None:
+        """Enforce that only complete, verified, all-passed bundles pass."""
+        await self.registry.assert_passing(bundle)
 
     async def get_bundle(
         self, *, instance_id: str, evidence_id: str, permissions: frozenset[str]
@@ -203,6 +207,7 @@ class EvidenceService:
         artifact_id: str,
         permissions: frozenset[str],
         inline: bool = False,
+        on_artifact_origin: bool = False,
     ) -> SafeDownload:
         """Read an artifact with separate-origin safe headers."""
         return await self.registry.read_artifact(
@@ -210,6 +215,7 @@ class EvidenceService:
             artifact_id=artifact_id,
             permissions=permissions,
             inline=inline,
+            on_artifact_origin=on_artifact_origin,
         )
 
     async def run_retention(

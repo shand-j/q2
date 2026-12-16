@@ -24,7 +24,11 @@ from qaas.evidence.export_restore import (
     RestoreReport,
 )
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
-from qaas.evidence.registry import EvidenceRegistry
+from qaas.evidence.registry import (
+    EvidenceRegistry,
+    bundle_to_wire,
+    compute_bundle_sha256,
+)
 from qaas.evidence.reporting import AllureViewGenerator, ReportingAdapter
 from qaas.evidence.retention import RetentionEngine, RetentionPolicy
 from qaas.evidence.safety import ArtifactSafetyInspector, SafetyPolicy
@@ -93,4 +97,6 @@ __all__ = [
     "StoredArtifact",
     "UploadConflictError",
     "assert_passing_qualification",
+    "bundle_to_wire",
+    "compute_bundle_sha256",
 ]

@@ -26,12 +26,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from qaas.contracts.canonical import (
-    canonical_json,
-    canonical_sha256,
-    run_spec_sha256,
-)
+from qaas.contracts.canonical import canonical_json, canonical_sha256, run_spec_sha256
 from qaas.contracts.common import CONTRACT_VERSION, parse_utc_timestamp
+from qaas.contracts.models import EvidenceBundle
 from qaas.contracts.validation import validate_contract
 from qaas.evidence.errors import (
     CrossInstanceAccessError,
@@ -39,7 +36,7 @@ from qaas.evidence.errors import (
     ExportIntegrityError,
 )
 from qaas.evidence.models import ArtifactStatus
-from qaas.evidence.registry import EvidenceRegistry
+from qaas.evidence.registry import EvidenceRegistry, compute_bundle_sha256
 from qaas.evidence.safety import DEFAULT_MAX_ARTIFACT_BYTES, sanitize_filename
 from qaas.evidence.specs import (
     BundleRecord,
@@ -579,13 +576,11 @@ class EvidenceRestorer:
                         f"{validation.errors}"
                     )
                     raise ExportIntegrityError(msg)
-                unsigned = {
-                    key: value for key, value in doc.items() if key != "bundle_sha256"
-                }
                 if (
                     doc["evidence_id"] != entry.evidence_id
                     or doc["bundle_sha256"] != entry.bundle_sha256
-                    or canonical_sha256(unsigned) != entry.bundle_sha256
+                    or compute_bundle_sha256(EvidenceBundle.model_validate(doc))
+                    != entry.bundle_sha256
                 ):
                     msg = (
                         f"restored bundle {entry.evidence_id} canonical digest mismatch"
@@ -816,8 +811,9 @@ def _remap_bundle(
     remapped["instance_id"] = target_instance
     if run_digest is not None:
         remapped["run_spec_sha256"] = run_digest
-    unsigned = {key: value for key, value in remapped.items() if key != "bundle_sha256"}
-    remapped["bundle_sha256"] = canonical_sha256(unsigned)
+    remapped["bundle_sha256"] = compute_bundle_sha256(
+        EvidenceBundle.model_validate(remapped)
+    )
     return remapped
 
 
