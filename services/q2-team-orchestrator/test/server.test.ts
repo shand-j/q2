@@ -15,24 +15,23 @@ describe("server", () => {
     kimiCodeHome: "/tmp/kimi",
     xdgConfigHome: "/tmp/config",
     kimiDisableTelemetry: true,
+    kimiDisableExtraUsage: true,
     agentSwarmMaxConcurrency: 12,
     larkAppId: "cli_abab0ccd05b8de27",
     requiredSecretNames: {
-      kimiModelApiKey: "KIMI_MODEL_API_KEY",
       githubAppId: "GITHUB_APP_ID",
       githubAppInstallationId: "GITHUB_APP_INSTALLATION_ID",
       githubAppPrivateKey: "GITHUB_APP_PRIVATE_KEY",
       larkAppSecret: "LARK_APP_SECRET",
     },
-    kimiModelApiBase: null,
-    kimiModelName: null,
+    kimiHomeMode: 0o700,
   };
 
   before(async () => {
     server = createServer({
       cfg,
-      status: () => "waiting-for-credentials",
-      missingCredentials: () => ["KIMI_MODEL_API_KEY"],
+      status: () => "waiting-for-kimi-oauth",
+      missingCredentials: () => [],
       state: () => null,
     });
     await new Promise<void>((resolve, reject) => {
@@ -58,19 +57,17 @@ describe("server", () => {
     return { status: res.status, body };
   }
 
-  it("returns healthy while waiting for credentials", async () => {
+  it("returns healthy while waiting for Kimi OAuth", async () => {
     const res = await get("/healthz");
     assert.equal(res.status, 200);
-    assert.equal((res.body as { status: string }).status, "waiting-for-credentials");
+    assert.equal((res.body as { status: string }).status, "waiting-for-kimi-oauth");
     assert.equal((res.body as { healthy: boolean }).healthy, true);
   });
 
   it("lists missing credential names without values", async () => {
     const res = await get("/status");
     assert.equal(res.status, 200);
-    assert.deepEqual((res.body as { missing_credentials: string[] }).missing_credentials, [
-      "KIMI_MODEL_API_KEY",
-    ]);
+    assert.deepEqual((res.body as { missing_credentials: string[] }).missing_credentials, []);
   });
 
   it("rejects unknown paths", async () => {

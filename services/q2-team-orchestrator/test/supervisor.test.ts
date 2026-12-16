@@ -7,6 +7,7 @@ import { createSupervisor } from "../src/supervisor.js";
 import { createStateManager } from "../src/state.js";
 import { createLocker } from "../src/lock.js";
 import { createQuotaMonitor } from "../src/quota.js";
+import { createKimiOAuthManager } from "../src/kimi-oauth.js";
 import type { OrchestratorConfig } from "../src/config.js";
 
 const baseCfg: OrchestratorConfig = {
@@ -17,17 +18,16 @@ const baseCfg: OrchestratorConfig = {
   kimiCodeHome: "/tmp/kimi",
   xdgConfigHome: "/tmp/config",
   kimiDisableTelemetry: true,
+  kimiDisableExtraUsage: true,
   agentSwarmMaxConcurrency: 12,
   larkAppId: null,
   requiredSecretNames: {
-    kimiModelApiKey: "KIMI_MODEL_API_KEY",
     githubAppId: "GITHUB_APP_ID",
     githubAppInstallationId: "GITHUB_APP_INSTALLATION_ID",
     githubAppPrivateKey: "GITHUB_APP_PRIVATE_KEY",
     larkAppSecret: "LARK_APP_SECRET",
   },
-  kimiModelApiBase: null,
-  kimiModelName: null,
+  kimiHomeMode: 0o700,
 };
 
 describe("supervisor", () => {
@@ -46,17 +46,46 @@ describe("supervisor", () => {
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
+    const kimiOAuth = createKimiOAuthManager({
+      kimiCodeHome: path.join(tmpDir, "kimi"),
+      mode: 0o700,
+    });
     const supervisor = createSupervisor({
       cfg,
       stateManager,
       lock,
       quotaMonitor,
+      kimiOAuth,
       credentialsPresent: false,
-      missingCredentials: ["KIMI_MODEL_API_KEY"],
+      missingCredentials: ["GITHUB_APP_ID"],
     });
 
     await supervisor.start();
     assert.equal(supervisor.status, "waiting-for-credentials");
+    await supervisor.shutdown("SIGTERM");
+  });
+
+  it("waits for Kimi OAuth when non-Kimi credentials are present", async () => {
+    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0, larkWebhookPort: 0 };
+    const stateManager = createStateManager(tmpDir);
+    const lock = await createLocker().acquire(tmpDir);
+    const quotaMonitor = createQuotaMonitor(async () => true);
+    const kimiOAuth = createKimiOAuthManager({
+      kimiCodeHome: path.join(tmpDir, "kimi"),
+      mode: 0o700,
+    });
+    const supervisor = createSupervisor({
+      cfg,
+      stateManager,
+      lock,
+      quotaMonitor,
+      kimiOAuth,
+      credentialsPresent: true,
+      missingCredentials: [],
+    });
+
+    await supervisor.start();
+    assert.equal(supervisor.status, "waiting-for-kimi-oauth");
     await supervisor.shutdown("SIGTERM");
   });
 
@@ -65,13 +94,18 @@ describe("supervisor", () => {
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
+    const kimiOAuth = createKimiOAuthManager({
+      kimiCodeHome: path.join(tmpDir, "kimi"),
+      mode: 0o700,
+    });
     const supervisor = createSupervisor({
       cfg,
       stateManager,
       lock,
       quotaMonitor,
+      kimiOAuth,
       credentialsPresent: false,
-      missingCredentials: ["KIMI_MODEL_API_KEY"],
+      missingCredentials: ["GITHUB_APP_ID"],
     });
 
     await supervisor.start();

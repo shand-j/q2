@@ -14,9 +14,19 @@ describe("config", () => {
     assert.equal(cfg.stateDir, "/var/lib/q2");
     assert.equal(cfg.repository, "shand-j/q2");
     assert.equal(cfg.kimiCodeHome, "/var/lib/q2/kimi");
+    assert.equal(cfg.kimiHomeMode, 0o700);
+    assert.equal(cfg.kimiDisableTelemetry, true);
+    assert.equal(cfg.kimiDisableExtraUsage, true);
   });
 
-  it("reports all required credential names when absent", () => {
+  it("does not require any Kimi API key or direct metered config", () => {
+    const cfg = loadConfig({});
+    assert.equal("kimiModelApiKey" in cfg.requiredSecretNames, false);
+    assert.equal("kimiModelApiBase" in cfg, false);
+    assert.equal("kimiModelName" in cfg, false);
+  });
+
+  it("reports non-Kimi credential names when absent", () => {
     const env = {};
     const cfg = loadConfig(env);
     const missing = missingCredentialNames(cfg, env);
@@ -24,7 +34,6 @@ describe("config", () => {
       "GITHUB_APP_ID",
       "GITHUB_APP_INSTALLATION_ID",
       "GITHUB_APP_PRIVATE_KEY",
-      "KIMI_MODEL_API_KEY",
       "LARK_APP_ID",
       "LARK_APP_SECRET",
     ]);
@@ -32,7 +41,6 @@ describe("config", () => {
 
   it("reports no missing credentials when all are present", () => {
     const env = {
-      KIMI_MODEL_API_KEY: "kimi-key",
       GITHUB_APP_ID: "123",
       GITHUB_APP_INSTALLATION_ID: "456",
       GITHUB_APP_PRIVATE_KEY:
