@@ -1,8 +1,8 @@
 # Railway-First M0/M1 Checkpoint Log (`shand-j/q2`)
 
 Repository: `https://github.com/shand-j/q2`  
-Current `origin/main`: `fa8c233` (PR [#20](https://github.com/shand-j/q2/pull/20), PRD-001 merged)  
-Integration branch: `delivery/m1-integration`  
+Current `origin/main`: `7194721` (PR [#27](https://github.com/shand-j/q2/pull/27), PRD-002 Railway IaC merged 2026-12-16)  
+Integration branch: `delivery/m1-lead-integration`  
 Coordination issue: [#25 — Scale cloud delivery to parallel specialist agents](https://github.com/shand-j/q2/issues/25)  
 Completed M0 issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2) (`Done`)
 
@@ -91,3 +91,49 @@ Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-integr
 3. **Copilot `ACTOR_INELIGIBLE`:** `POST /pulls/{N}/requested_reviewers` for `copilot-pull-request-reviewer[bot]` returns success (HTTP 201) on #18/#19/#23/#24, but GitHub leaves `reviewRequests: []` and submits no Copilot review. Treated as an unresolved merge-gate blocker on every PR until resolved by the CTO/seat admin.
 4. **Coordination PRs #23 and #24 have blocking QA findings:** PR #23 (`26fccfb`) lacks live group-event scope and has outbound `--reply-to` / premature-dedup defects; PR #24 (`ff9dd56`) SIGHUP-kills real resumes at t+6s (exit 129), misses real quota pauses, false-positives on the live Lead session, and retries every 60s uncapped. PR #18 (`409d6f7`) is QA-approved and Lead-reviewed but held for CI + Copilot gate.
 5. **PRD-002..005 incomplete:** No M1 implementation PRs opened yet; prerequisite chain, Wave 5 fresh-context QA rehearsals, export/restore, and signed M1 manifest remain pending.
+
+---
+
+## M1 State Recovery Checkpoint (2026-12-16 UTC, second entry)
+
+Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-lead-integration`, worktree `/root/worktrees/lead-integration`). This entry supersedes stale PR-state records; full M1 gate tracking lives in `docs/release/m1-readiness.md`.
+
+### State Recovered
+
+Delivery tracking docs (`m1-readiness.md`, `prd-issue-map.json`, `backlog-validation.json`) drifted from verified reality after the 2026-12-16 merge wave. Recovered state:
+
+- **Merged on `main`:** PR #17 (backlog bootstrap), #19 (spike/railway-feasibility at `fb9c163`, head `341f99e` — R1–R4 QA remediations approved), #20 (PRD-001 at `fa8c233`), #26 (delivery/m1-integration at `4ac4aad`), #27 (PRD-002 Railway IaC at `7194721`, head `e6e2325` — issue #3 intentionally left open pending live AT-002).
+- **Map data fixes:** RAILWAY-SPIKE PR #19 recorded `OPEN` → `MERGED`; PRD-002 `development.pull_requests` populated with PR #27 `MERGED`; open PRs #28/#29 added to `coordination.open_pull_requests`.
+- **Validator:** `scripts/delivery/validate_backlog.py` now skips the two Project 5 live checks (with recorded reason) only when the GitHub token lacks the `read:project` scope — an auth capability gap in this sandbox, not data drift. With a scoped token they still run fully. Result: **12 passed, 0 failed, 2 skipped (exit 0)**.
+
+### Baseline Gates on `main` `7194721` (independently re-run in this recovery)
+
+| Gate | Result |
+|---|---|
+| `uv run pytest --cov=qaas --cov-branch --cov-fail-under=80` | **331 passed**, **89.71%** branch coverage (gate >=80%) |
+| `uv run ruff check` / `uv run mypy` | green (per Lead verification) |
+| `npm test` | green — local env required `npm ci` for Node deps first |
+| `uv run python scripts/delivery/validate_backlog.py` | Overall: PASS (12 passed, 0 failed, 2 skipped) |
+
+### Active Roster (12 roles under Technical Lead orchestration)
+
+| # | Role | Branch / PR | Status |
+|---|---|---|---|
+| 1 | Technical Lead (orchestration) | — | Coordinating recovery + acceptance harness branches |
+| 2 | Integration, Backlog & Release owner | `delivery/m1-lead-integration` | This sync + checkpoint |
+| 3 | PRD-002 Railway IaC owner | #27 merged `7194721` | Code merged; AT-002 live gates blocked on `RAILWAY_TOKEN` |
+| 4 | PRD-003 Temporal + persistence owner | `feat/prd-003-temporal` | New implementation in flight; no PR yet |
+| 5 | PRD-004 Sandbox broker owner | #29 `17fe234` | Open, CI green, awaiting independent QA |
+| 6 | PRD-005 Evidence owner | #28 `45920e6` | Open, CI red (pytest basename collision), fix in flight |
+| 7 | Spike #16 remediation owner | #19 merged `fb9c163` | R1–R4 merged; live `SPIKE-01..12` blocked |
+| 8 | Quota-recovery owner | #24 `ff9dd56` | QA changes requested (B1 SIGHUP exit 129 et al.), fix in flight |
+| 9 | Lark collaboration owner | #18 `409d6f7` | QA-approved, Lead-reviewed; held for CI + Copilot |
+| 10 | Lark event-router owner | #23 `26fccfb` | QA changes requested (scope, HIGH-1/2), fix in flight |
+| 11 | Independent QA/security reviewer | read-only reviews | Re-review queue: #28, #29, #24, #23 |
+| 12 | Acceptance harness + release manifest tooling owner | tooling branches | In flight under Lead orchestration |
+
+### Current Release Blockers
+
+1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); AT-002/003/004/005 live gates, rehearsals, and M1 sign-off blocked. No live Railway evidence exists or is claimed. Protected `coglabs` website untouched.
+2. **Copilot `ACTOR_INELIGIBLE` seat blocker:** repo collaborators verified (`gh api repos/shand-j/q2/collaborators` — no Copilot reviewer seat); `reviewRequests` verified empty on #29. Merge gate blocked on every PR until the CTO/seat admin resolves it.
+3. **Open PRs needing fixes/QA:** #28 (CI red, basename collision fix in flight), #24 and #23 (QA changes requested), #18 (approved, held for CI + Copilot), #29 (CI green, awaiting QA).

@@ -1,9 +1,9 @@
 # M1 Release Readiness — Deterministic Instance MVP (`shand-j/q2`)
 
 **Milestone:** `M1 — Deterministic instance MVP` (PRD-002..005, building on PRD-001)  
-**Current `origin/main`:** `fa8c233` (PR [#20](https://github.com/shand-j/q2/pull/20), PRD-001)  
+**Current `origin/main`:** `7194721` (PR [#27](https://github.com/shand-j/q2/pull/27), PRD-002 Railway IaC, merged 2026-12-16)  
 **Coordination:** [#25](https://github.com/shand-j/q2/issues/25) · **Project 5:** [Project Zero](https://github.com/users/shand-j/projects/5)  
-**Last updated:** 2026-12-16 UTC (Integration, Backlog & Release owner, `delivery/m1-integration`)
+**Last updated:** 2026-12-16 UTC (Integration, Backlog & Release owner, `delivery/m1-lead-integration`)
 
 > **Release verdict: NO-GO / IN PREPARATION.** M0 contracts and guardrails are merged, and M1 contract-backed preparation is authorized in parallel. M1 cannot be declared complete until all 24 acceptance tests (`AT-001-01..AT-005-05`) pass, live Railway spike #16 proves every isolation/egress/lifecycle gate, export/restore and lifecycle rehearsals pass with zero orphans, the protected website is verified unchanged and healthy, and a signed M1 release manifest is emitted after fresh-context independent QA.
 
@@ -12,9 +12,9 @@
 | Gate | Requirement | Status | Evidence / remaining work |
 |---|---|---|---|
 | **M0 exit** | Contracts, repository skeleton, threat model, and test fixtures are versioned and validated | **MET** (code/contracts) | PR #20 merged at `fa8c233`; PRD bundle v1.1.0 `approved`; 7 canonical schemas + SPIs + fixtures + governance validated; `AT-001-01..05` green; 91.69% branch coverage. Live Railway feasibility (#16) carries forward as a hard M1 gate for PRD-004. |
-| **M1 exit** | A clean instance runs, cancels, and tears down existing tests reproducibly with complete evidence and no agent dependency | **NOT MET** | PRD-002 (#3), PRD-003 (#4), PRD-004 (#5), PRD-005 (#6) are `In progress` / `P0` in preparation; no M1 implementation PRs opened yet; live Railway qualification blocked. |
+| **M1 exit** | A clean instance runs, cancels, and tears down existing tests reproducibly with complete evidence and no agent dependency | **NOT MET** | PRD-002 code merged (PR #27 at `7194721`; issue #3 stays open pending live AT-002). PRD-003 implementation in flight under Lead orchestration (no PR yet). PRD-004 PR #29 open (CI green, awaiting QA). PRD-005 PR #28 open (CI red: pytest basename collision, fix in flight). Live Railway qualification blocked (no scoped token). |
 | **Agents disabled** | `agent_authoring = false`; inference `disabled` / `fail_closed` with no consultancy or public fallback | **ENFORCED IN CONTRACTS** | Validated by `AT-001-01`/`AT-001-02`; must be re-verified in deployed M1 instance (`AT-002-01`, `AT-002-03`, `AT-004-01`). |
-| **Full quality gates** | Ruff lint/format (no `scripts/delivery` exclusion), strict MyPy, pytest branch coverage `>=80%`, contract bundle/codegen/compat/fixtures, OFS validator, `npm test`, backlog validator | **PASS ON `main` + INTEGRATION** | `scripts/delivery` unexcluded and clean (177 files formatted); `validate_backlog.py` 14/14 pass. Must be re-run on final integrated M1 head. |
+| **Full quality gates** | Ruff lint/format (no `scripts/delivery` exclusion), strict MyPy, pytest branch coverage `>=80%`, contract bundle/codegen/compat/fixtures, OFS validator, `npm test`, backlog validator | **PASS ON `main` (`7194721`)** | 331 tests passed, 89.71% branch coverage; ruff/mypy/`npm test` green (local env required `npm ci` for Node deps). `scripts/delivery` unexcluded and clean. `validate_backlog.py` green: 12 passed / 0 failed (2 Project 5 live checks skip when the token lacks `read:project`; they run fully with a scoped token). Must be re-run on final integrated M1 head. |
 | **Export/restore & lifecycle rehearsals** | Backend-independent export/restore, upgrade/rollback history preservation, cancel/reconcile, orphan-free teardown | **PENDING** | Requires PRD-002/003/005 + live Railway (see §4). |
 | **Website unchanged & healthy** | Existing `coglabs` website never read from, mutated, or deployed over; verified healthy before/after | **PROTECTED / UNTOUCHED** | No live Railway mutations performed (no token); preflight refuses protected environment ID (see §5). |
 | **Signed M1 release manifest** | Machine-readable, cryptographically signed manifest covering all M1 exit evidence | **PENDING** | Schema and required contents defined in §6; emitted only after Wave 5 fresh-context QA. |
@@ -30,35 +30,37 @@ Canonical source: `prd/Agentic-QE-PRDs.yaml` v1.1.0 (24 acceptance tests across 
 | PRD-001 | `AT-001-03` | Mock orchestration and execution adapters satisfy identical state/idempotency/error semantics | **PASS** | PR #20 `fa8c233`; 6 cases |
 | PRD-001 | `AT-001-04` | Deterministic outputs; breaking contract changes require major-version migration | **PASS** | PR #20 `fa8c233`; 28 cases |
 | PRD-001 | `AT-001-05` | Every global invariant has implementation/test links; every component has exact license evidence | **PASS** | PR #20 `fa8c233`; 6 cases |
-| **PRD-002** | `AT-002-01` | Consultancy-hosted and client-hosted Railway projects deploy via TypeScript IaC; agents disabled; zero shared client state | **PENDING / BLOCKED (live Railway)** | `feat/prd-002-railway-iac` (#3); requires two clean live deployments |
-| PRD-002 | `AT-002-02` | Cross-engagement project/env/bucket/DB/token/egress reference fails preflight before resource creation | **PENDING** | `feat/prd-002-railway-iac` (#3) |
-| PRD-002 | `AT-002-03` | Unavailable client inference fails closed with no fallback; deterministic execution still works | **PENDING** | `feat/prd-002-railway-iac` (#3) |
-| PRD-002 | `AT-002-04` | PostgreSQL + bucket survive upgrade/rollback; flags do not broaden; teardown leaves zero orphaned Railway resources | **PENDING / BLOCKED (live Railway)** | `feat/prd-002-railway-iac` (#3); live upgrade/rollback/teardown rehearsal |
-| **PRD-003** | `AT-003-01` | Duplicate intent + worker restart yield one run ID and one transition history | **PENDING** | `feat/prd-003-temporal` (#4); gated on PRD-002 |
-| PRD-003 | `AT-003-02` | Post-timeout unknown outcome reconciles original idempotency identity without duplicate purchase/creation | **PENDING / BLOCKED (live Railway)** | `feat/prd-003-temporal` (#4) |
-| PRD-003 | `AT-003-03` | Only allowed infra retries occur; product failures classified; hard budget enforced | **PENDING** | `feat/prd-003-temporal` (#4) |
-| PRD-003 | `AT-003-04` | Human-approval and capacity waits recover durably without holding resources; timeout reject/dormant path | **PENDING** | `feat/prd-003-temporal` (#4) |
-| PRD-003 | `AT-003-05` | Cancellation stops new shards, TERM/KILLs commands, destroys VM, revokes credentials, keeps partial evidence incomplete | **PENDING / BLOCKED (live Railway + spike #16)** | `feat/prd-003-temporal` (#4) |
-| **PRD-004** | `AT-004-01` | Signed `RunSpec` starts one fresh digest-pinned VM; `:latest`, arbitrary shell, host mounts, plaintext secrets, unapproved targets rejected | **PENDING / BLOCKED (PRD-003 + spike #16)** | `feat/prd-004-sandbox-broker` (#5) |
-| PRD-004 | `AT-004-02` | Pinned unit/integration suite reproducibility across source, images, deps, discovered tests, data snapshot, classifications | **PENDING / BLOCKED (spike #16)** | `feat/prd-004-sandbox-broker` (#5) |
-| PRD-004 | `AT-004-03` | Metadata, Railway control API, private-service, privilege-escalation, secret-reading, and unapproved egress probes denied at VM/runner boundary | **PENDING / BLOCKED (spike #16)** | `feat/prd-004-sandbox-broker` (#5); `INV-010` |
-| PRD-004 | `AT-004-04` | Unit, Playwright, k6 deterministic shards; native reports merged; workspace/target concurrency ceilings hold | **PENDING / BLOCKED (live Railway)** | `feat/prd-004-sandbox-broker` (#5) |
-| PRD-004 | `AT-004-05` | Pass, product failure, worker loss, cancellation, missing shard result classified; retries linked; missing result never passes | **PENDING / BLOCKED (PRD-003 + live Railway)** | `feat/prd-004-sandbox-broker` (#5) |
-| **PRD-005** | `AT-005-01` | Multi-shard browser/unit evidence links to exact `RunSpec` and attempt digest | **PENDING / BLOCKED (PRD-004)** | `feat/prd-005-evidence` (#6) |
-| PRD-005 | `AT-005-02` | Interrupted large trace upload retried with same identity yields one verified artifact/manifest entry; digest mismatch rejected | **PENDING** | `feat/prd-005-evidence` (#6); persistence gated on PRD-003 DB patterns |
-| PRD-005 | `AT-005-03` | Missing terminal shard result or absent screenshot explicitly marked incomplete; cannot pass qualification | **PENDING** | `feat/prd-005-evidence` (#6); `INV-013` |
-| PRD-005 | `AT-005-04` | Hostile HTML, archive bomb, disguised executable, synthetic token bounded/rejected/sanitized/quarantined with audit record | **PENDING** | `feat/prd-005-evidence` (#6); `INV-007` |
-| PRD-005 | `AT-005-05` | Retention/holds delete only eligible objects; export restores usable metadata and native objects without reporting backend | **PENDING / BLOCKED (live bucket + DB)** | `feat/prd-005-evidence` (#6) |
+| **PRD-002** | `AT-002-01` | Consultancy-hosted and client-hosted Railway projects deploy via TypeScript IaC; agents disabled; zero shared client state | **PENDING / BLOCKED (live Railway)** | Code merged via PR #27 (`7194721`); issue #3 open pending AT-002; requires two clean live deployments (no `RAILWAY_TOKEN` yet) |
+| PRD-002 | `AT-002-02` | Cross-engagement project/env/bucket/DB/token/egress reference fails preflight before resource creation | **PENDING** | Code merged via PR #27; live preflight qualification pending |
+| PRD-002 | `AT-002-03` | Unavailable client inference fails closed with no fallback; deterministic execution still works | **PENDING** | Code merged via PR #27; live qualification pending |
+| PRD-002 | `AT-002-04` | PostgreSQL + bucket survive upgrade/rollback; flags do not broaden; teardown leaves zero orphaned Railway resources | **PENDING / BLOCKED (live Railway)** | Code merged via PR #27; live upgrade/rollback/teardown rehearsal blocked |
+| **PRD-003** | `AT-003-01` | Duplicate intent + worker restart yield one run ID and one transition history | **PENDING** | Implementation in flight on `feat/prd-003-temporal` (#4); no PR yet; gated on PRD-002 live qualification |
+| PRD-003 | `AT-003-02` | Post-timeout unknown outcome reconciles original idempotency identity without duplicate purchase/creation | **PENDING / BLOCKED (live Railway)** | Implementation in flight on `feat/prd-003-temporal` (#4) |
+| PRD-003 | `AT-003-03` | Only allowed infra retries occur; product failures classified; hard budget enforced | **PENDING** | Implementation in flight on `feat/prd-003-temporal` (#4); no PR yet |
+| PRD-003 | `AT-003-04` | Human-approval and capacity waits recover durably without holding resources; timeout reject/dormant path | **PENDING** | Implementation in flight on `feat/prd-003-temporal` (#4); no PR yet |
+| PRD-003 | `AT-003-05` | Cancellation stops new shards, TERM/KILLs commands, destroys VM, revokes credentials, keeps partial evidence incomplete | **PENDING / BLOCKED (live Railway + spike #16)** | Implementation in flight on `feat/prd-003-temporal` (#4) |
+| **PRD-004** | `AT-004-01` | Signed `RunSpec` starts one fresh digest-pinned VM; `:latest`, arbitrary shell, host mounts, plaintext secrets, unapproved targets rejected | **PENDING / BLOCKED (PRD-003 + spike #16)** | PR #29 open (CI green, awaiting QA) |
+| PRD-004 | `AT-004-02` | Pinned unit/integration suite reproducibility across source, images, deps, discovered tests, data snapshot, classifications | **PENDING / BLOCKED (spike #16)** | PR #29 open (CI green) |
+| PRD-004 | `AT-004-03` | Metadata, Railway control API, private-service, privilege-escalation, secret-reading, and unapproved egress probes denied at VM/runner boundary | **PENDING / BLOCKED (spike #16)** | PR #29 open (CI green); `INV-010` |
+| PRD-004 | `AT-004-04` | Unit, Playwright, k6 deterministic shards; native reports merged; workspace/target concurrency ceilings hold | **PENDING / BLOCKED (live Railway)** | PR #29 open (CI green) |
+| PRD-004 | `AT-004-05` | Pass, product failure, worker loss, cancellation, missing shard result classified; retries linked; missing result never passes | **PENDING / BLOCKED (PRD-003 + live Railway)** | PR #29 open (CI green) |
+| **PRD-005** | `AT-005-01` | Multi-shard browser/unit evidence links to exact `RunSpec` and attempt digest | **PENDING / BLOCKED (PRD-004)** | PR #28 open (CI red: pytest basename collision, fix in flight) |
+| PRD-005 | `AT-005-02` | Interrupted large trace upload retried with same identity yields one verified artifact/manifest entry; digest mismatch rejected | **PENDING** | PR #28 open (CI red, fix in flight); persistence gated on PRD-003 DB patterns |
+| PRD-005 | `AT-005-03` | Missing terminal shard result or absent screenshot explicitly marked incomplete; cannot pass qualification | **PENDING** | PR #28 open (CI red: pytest basename collision, fix in flight); `INV-013` |
+| PRD-005 | `AT-005-04` | Hostile HTML, archive bomb, disguised executable, synthetic token bounded/rejected/sanitized/quarantined with audit record | **PENDING** | PR #28 open (CI red, fix in flight); `INV-007` |
+| PRD-005 | `AT-005-05` | Retention/holds delete only eligible objects; export restores usable metadata and native objects without reporting backend | **PENDING / BLOCKED (live bucket + DB)** | PR #28 open (CI red, fix in flight) |
 
 **Wave 5 fresh-context QA rule:** Even after individual PRs merge, an independent QA reviewer in a fresh context must rerun all of `AT-001..005` with agents disabled against the integrated `main` head before M1 sign-off.
 
 ## 3. Live Railway Spike #16 Qualification Gates
 
-Tracking: Issue [#16](https://github.com/shand-j/q2/issues/16) (Project 5 `Ready` / `P0`) · PR [#19](https://github.com/shand-j/q2/pull/19) (`spike/railway-feasibility`, head `dce65cf`).
+Tracking: Issue [#16](https://github.com/shand-j/q2/issues/16) (Project 5 `Ready` / `P0`) · PR [#19](https://github.com/shand-j/q2/pull/19) (`spike/railway-feasibility`, **MERGED** 2026-12-16T09:31:28Z at `fb9c163`, head `341f99e`).
 
 **Local proof status:** `LOCAL-01`–`LOCAL-09` (111 assertions) pass in Docker; QA verified F1 (userns/mount bypass), F2 (IP×port cross-product), F4 (live-probe false-pass guards), tmpfs `ENOSPC`, and pagination/connection-tracking hardening fixed.
 
-**Live probe status:** `SPIKE-01`–`SPIKE-12` are **BLOCKED** (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`, exit `20`; zero faked passes). Independent QA re-review of `dce65cf` requested changes on **R1**, **R2**, and **R3** (remediation in flight).
+**QA remediation status:** PR #19 merged with independent QA re-review approval after R1 (`setsid`/daemonized-grandchild reaping on supervisor cancel/timeout), R2 (`SPIKE-10` 66-byte scrollback/stdout byte counting), R3 (x32 ABI syscall kills in `seccomp-exec`), and R4 (bounded readiness waits) remediations plus the `LOCAL-06` setsid regression; local evidence regenerated.
+
+**Live probe status:** `SPIKE-01`–`SPIKE-12` are **BLOCKED** (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`, exit `20`; zero faked passes). Issue #16 intentionally stays OPEN until live gates run.
 
 | Required live gate | What live Railway execution must prove | Current status |
 |---|---|---|
@@ -66,12 +68,12 @@ Tracking: Issue [#16](https://github.com/shand-j/q2/issues/16) (Project 5 `Ready
 | **Credential exclusion** | No `RAILWAY_TOKEN`, account token, or project control token inside the sandbox; task-scoped short-lived credentials only, audience-restricted and revoked at termination (`INV-009`) | Local proven; **live blocked** |
 | **Default-deny egress** | VM-level nftables default-drop with exact `(ip, proto, port)` allow tuples (`ISOLATED` default; `PRIVATE` only when narrowly approved); Railway NAT alone is not treated as egress control | Local proven (`LOCAL-02/03`); **live blocked** |
 | **Blocked metadata & provider APIs** | Cloud metadata (`169.254.169.254`), Railway control APIs/backboard, unapproved private peers, and arbitrary internet denied and logged (`INV-010`) | Local proven; **live blocked** |
-| **Timeout / cancel / reconnect / unknown-outcome** | `TERM`→`KILL` escalation, finite idle-timeout backstop, durable scrollback reattach, idempotent reconciliation after ambiguous timeouts, **zero surviving `setsid`/daemonized descendants** | **R1 BLOCKING** (`setsid` grandchildren escape `run-bounded.sh` SIGTERM/timeout at `dce65cf`); live blocked |
-| **Bounded output** | Byte-capped capture without SIGPIPE corruption, tmpfs `ENOSPC` still writes valid `result.json`, accurate `emittedBytes` vs captured/full SHA-256 on reattach | Local proven (`LOCAL-04/08`); **R2 open** (`SPIKE-10` 65 vs 66 byte/line miscount); live blocked |
+| **Timeout / cancel / reconnect / unknown-outcome** | `TERM`→`KILL` escalation, finite idle-timeout backstop, durable scrollback reattach, idempotent reconciliation after ambiguous timeouts, **zero surviving `setsid`/daemonized descendants** | Local proven; **R1 remediated in merged PR #19** (detached runner-UID reaping + `LOCAL-06` regression); **live blocked** |
+| **Bounded output** | Byte-capped capture without SIGPIPE corruption, tmpfs `ENOSPC` still writes valid `result.json`, accurate `emittedBytes` vs captured/full SHA-256 on reattach | Local proven (`LOCAL-04/08`); **R2 remediated in merged PR #19**; live blocked |
 | **Reproducibility** | Digest-pinned base image + signed runner profile produce identical toolchain/shard semantics across repeated runs | Local proven; **live blocked** |
 | **Concurrency** | Parallel sandboxes stay below Railway workspace/project caps without cross-engagement interference or throttling surprises | **Live blocked** |
 | **Measured cost** | Actual vCPU-seconds / GB-seconds from full sandbox lifetime (create→destroy incl. exec) and tracked SDK `bytesIn`/`bytesOut`; no arbitrary budget | Probe instrumentation updated in PR #19; **live blocked** |
-| **Zero-orphan cleanup** | Cancel/timeout/normal exit destroy VMs, processes, networks, and temporary resources; paginated sandbox listing fails closed past 100 pages rather than truncating orphan detection | **R1 open** for in-VM daemonized processes; **R3** x32 syscall-bit hardening recommended; **live blocked** |
+| **Zero-orphan cleanup** | Cancel/timeout/normal exit destroy VMs, processes, networks, and temporary resources; paginated sandbox listing fails closed past 100 pages rather than truncating orphan detection | R1 reaping + R3 x32 hardening remediated in merged PR #19; **live blocked** |
 
 ## 4. Export/Restore & Lifecycle Rehearsals
 
@@ -85,7 +87,7 @@ All rehearsals must run against synthetic validation engagements only, with agen
 6. **Export & backend-independent restore (`AT-005-05`):** Export metadata + native objects from Railway PostgreSQL/bucket and restore into a clean backend without the reporting service; digests, retention/holds, and quarantine state verified.
 7. **Orphan-free teardown (`AT-002-04`, `AT-003-05`):** Teardown reconciles inventory to zero orphaned Railway services, databases, buckets, volumes, domains, tokens, schedules, sandboxes, checkpoints, deployments, or credentials.
 
-**Status:** **PENDING** — blocked on PRD-002..005 implementation and scoped live Railway credentials.
+**Status:** **PENDING** — PRD-002 deployment code is merged (PR #27) but rehearsals require scoped live Railway credentials; PRD-003/004/005 implementations are in flight (#29 open, #28 open, PRD-003 no PR yet). No live rehearsal has been performed.
 
 ## 5. Website-Unchanged & Protected-Resource Verification
 
@@ -110,9 +112,9 @@ The Wave 5 release owner must emit a canonical JSON M1 release manifest (and det
 
 | Blocker | Impact | Owner / next action |
 |---|---|---|
-| **No `RAILWAY_TOKEN` in sandbox** (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`) | Blocks live `SPIKE-01..12`, Issue #16 closure, PRD-002..005 live qualification, rehearsals, and M1 sign-off | CTO / Technical Lead to provision a narrowly scoped validation-environment token; never touch `coglabs` website |
-| **PR #19 R1 fix in flight** (`setsid`/daemonized grandchildren survive `run-bounded.sh` SIGTERM/timeout at `dce65cf`), plus R2 (`SPIKE-10` bytes) and R3 (x32 seccomp bit) | Blocks spike #16 QA approval and PRD-004 unreviewed execution gate | Spike remediation owner pushing fix + `LOCAL-06` `setsid` regression, then independent QA re-review |
-| **Copilot `ACTOR_INELIGIBLE` on repo/seat** | `POST /pulls/{N}/requested_reviewers` returns HTTP 201 for `copilot-pull-request-reviewer[bot]`, but `reviewRequests` stays `[]` and no review arrives; blocks merge gate on every PR (#18, #19, #23, #24, and M1 PRs) | CTO / repo admin to resolve Copilot seat/eligibility; Lead re-requests and verifies actual Copilot review before merge |
-| **PR #24 QA requested changes at `ff9dd56`** (B1: resume executor SIGHUP-kills Kimi at t+6s → exit 129; missed real `goal.update`/`turn.ended` pauses; false-positive resume scheduled against live Lead; uncapped 60s retry) | Quota-recovery automation cannot safely recover paused agents | Quota owner remediates B1 + findings, then independent QA re-review |
+| **No `RAILWAY_TOKEN` in sandbox** (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`) | Blocks live `SPIKE-01..12`, Issue #16 closure, AT-002..005 live qualification, rehearsals, and M1 sign-off | CTO / Technical Lead to provision a narrowly scoped validation-environment token; never touch `coglabs` website |
+| **Copilot `ACTOR_INELIGIBLE` on repo/seat** | `POST /pulls/{N}/requested_reviewers` returns HTTP 201 for `copilot-pull-request-reviewer[bot]`, but `reviewRequests` stays `[]` (verified empty on #29) and no review arrives; blocks merge gate on every PR (#18, #19, #23, #24, #28, #29) | CTO / repo admin to resolve Copilot seat/eligibility; Lead re-requests and verifies actual Copilot review before merge |
+| **PR #28 CI red** (pytest basename collision on `feat/prd-005-evidence`) | PRD-005 evidence cannot merge or receive final QA | Evidence owner fixing test module collision; then independent QA review |
+| **PR #24 QA requested changes at `ff9dd56`** (B1: resume executor SIGHUP-kills Kimi at t+6s → exit 129; missed real `goal.update`/`turn.ended` pauses; false-positive resume scheduled against live Lead; uncapped 60s retry) | Quota-recovery automation cannot safely recover paused agents | Quota owner remediating B1 + findings, then independent QA re-review |
 | **PR #23 QA requested changes at `26fccfb`** (missing live Lark group-message scope + app version publish; HIGH-1 outbound `--reply-to` validation failure; HIGH-2 premature inbound dedup mark) | Blocks Lark group coordination and PR #23 merge | Lark router owner + CTO console scope approval; PR #18 (`409d6f7`) is QA-approved/Lead-reviewed but held for CI + Copilot |
-| **PRD-002..005 implementation PRs not yet opened** | M1 prerequisites, live instance qualification, Wave 5 QA, and signed manifest incomplete | Specialist owners on `feat/prd-002-railway-iac`, `feat/prd-003-temporal`, `feat/prd-004-sandbox-broker`, `feat/prd-005-evidence` |
+| **PRD-003 implementation not yet PR-ready; PRD-004/005 PRs unmerged (#29 green, #28 red)** | M1 prerequisites, live instance qualification, Wave 5 QA, and signed manifest incomplete | PRD-003 owner implementing under Lead orchestration; PRD-004/005 owners driving #29/#28 through QA; acceptance harness + release manifest tooling branches in flight |
