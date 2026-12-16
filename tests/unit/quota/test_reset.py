@@ -1,9 +1,14 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from qaas.quota.models import QuotaType
-from qaas.quota.reset import compute_reset_at, detect_quota_type
+from qaas.quota.reset import (
+    compute_reset_at,
+    detect_quota_type,
+    normalize_utc,
+    parse_timestamp,
+)
 
 
 @pytest.mark.parametrize(
@@ -11,6 +16,7 @@ from qaas.quota.reset import compute_reset_at, detect_quota_type
     [
         ("You've reached your 5-hour usage limit", QuotaType.FIVE_HOUR),
         ("Your monthly quota has been exceeded", QuotaType.MONTHLY),
+        ("monthly usage limit reached", QuotaType.MONTHLY),
         ("weekly quota exhausted", QuotaType.WEEKLY),
         ("something else entirely", QuotaType.UNKNOWN),
     ],
@@ -19,36 +25,55 @@ def test_detect_quota_type(text: str, expected: QuotaType) -> None:
     assert detect_quota_type(text) == expected
 
 
-def test_five_hour_reset_uses_session_creation() -> None:
-    created = datetime(2026, 12, 15, 21, 15, 44, tzinfo=UTC)
+def test_provider_reset_at_is_used_exactly_with_bounded_jitter() -> None:
+    detected = datetime(2026, 12, 16, 2, 25, 7, tzinfo=UTC)
+    provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)
+    reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, provider_reset_at=provider)
+    jitter = (reset - provider).total_seconds()
+    assert 60.0 <= jitter <= 120.0
+    assert (
+        compute_reset_at(QuotaType.FIVE_HOUR, detected, provider_reset_at=provider)
+        == reset
+    )
+
+
+def test_five_hour_fallback_anchors_on_detection_not_session_creation() -> None:
+    created = datetime(2026, 11, 30, 21, 15, 44, tzinfo=UTC)
     detected = datetime(2026, 12, 15, 22, 52, 20, tzinfo=UTC)
     reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, created)
-    assert reset >= created + timedelta(hours=5)
-    assert reset > detected
+    base = detected + timedelta(hours=5)
+    assert base + timedelta(seconds=60) <= reset <= base + timedelta(seconds=120)
 
 
-def test_five_hour_reset_falls_back_to_detection_time() -> None:
-    detected = datetime(2026, 12, 15, 22, 52, 20, tzinfo=UTC)
-    reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, None)
-    assert reset >= detected + timedelta(hours=5)
-
-
-def test_monthly_reset_advances_to_first_of_next_month() -> None:
-    created = datetime(2026, 12, 15, 21, 15, 44, tzinfo=UTC)
+def test_monthly_fallback_uses_detection_month_not_creation_month() -> None:
+    created = datetime(2026, 11, 30, 21, 15, 44, tzinfo=UTC)
     detected = datetime(2026, 12, 15, 22, 52, 20, tzinfo=UTC)
     reset = compute_reset_at(QuotaType.MONTHLY, detected, created)
-    assert reset.year == 2027
-    assert reset.month == 1
-    assert reset.day == 1
+    base = datetime(2027, 1, 1, tzinfo=UTC)
+    assert (reset.year, reset.month, reset.day) == (2027, 1, 1)
+    assert base + timedelta(seconds=60) <= reset <= base + timedelta(seconds=120)
     assert reset > detected
 
 
-def test_weekly_reset_advances_to_sunday() -> None:
-    created = datetime(2026, 12, 15, 21, 15, 44, tzinfo=UTC)  # Tuesday
+def test_monthly_fallback_december_rolls_over_year() -> None:
+    detected = datetime(2026, 12, 31, 23, 0, 0, tzinfo=UTC)
+    reset = compute_reset_at(QuotaType.MONTHLY, detected, None)
+    assert (reset.year, reset.month, reset.day) == (2027, 1, 1)
+
+
+def test_weekly_fallback_on_sunday_detection_schedules_next_week() -> None:
+    sunday = datetime(2026, 12, 20, 14, 0, 0, tzinfo=UTC)
+    reset = compute_reset_at(QuotaType.WEEKLY, sunday, sunday)
+    assert reset.weekday() == 6
+    assert reset.date() == datetime(2026, 12, 27, tzinfo=UTC).date()
+    assert reset > sunday
+
+
+def test_weekly_fallback_midweek_advances_to_sunday() -> None:
     detected = datetime(2026, 12, 15, 22, 52, 20, tzinfo=UTC)
-    reset = compute_reset_at(QuotaType.WEEKLY, detected, created)
-    assert reset.weekday() == 6  # Sunday
-    assert reset > detected
+    reset = compute_reset_at(QuotaType.WEEKLY, detected, None)
+    assert reset.weekday() == 6
+    assert reset.date() == datetime(2026, 12, 20, tzinfo=UTC).date()
 
 
 def test_unknown_quota_gets_short_fallback() -> None:
@@ -57,9 +82,55 @@ def test_unknown_quota_gets_short_fallback() -> None:
     assert reset >= detected + timedelta(minutes=5)
 
 
-def test_jitter_is_bounded() -> None:
-    created = datetime(2026, 12, 15, 21, 15, 44, tzinfo=UTC)
+def test_jitter_varies_and_is_not_constant_60_seconds() -> None:
     detected = datetime(2026, 12, 15, 22, 52, 20, tzinfo=UTC)
-    reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, created)
-    base = created + timedelta(hours=5)
-    assert base + timedelta(seconds=60) <= reset <= base + timedelta(seconds=120)
+    jitters = {
+        (
+            compute_reset_at(QuotaType.MONTHLY, detected + timedelta(seconds=s))
+            - datetime(2027, 1, 1, tzinfo=UTC)
+        ).total_seconds()
+        for s in range(10)
+    }
+    assert len(jitters) > 1
+    assert jitters != {60.0}
+    assert all(60.0 <= j <= 120.0 for j in jitters)
+
+
+def test_naive_and_aware_datetimes_never_raise_type_error() -> None:
+    naive_detected = datetime(2026, 12, 15, 22, 52, 20)
+    aware_provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)
+    reset = compute_reset_at(
+        QuotaType.FIVE_HOUR, naive_detected, provider_reset_at=aware_provider
+    )
+    assert reset.tzinfo is not None
+    assert reset > aware_provider
+
+    plus_two = timezone(timedelta(hours=2))
+    aware_detected = datetime(2026, 12, 16, 0, 52, 20, tzinfo=plus_two)
+    naive_created = datetime(2026, 12, 15, 21, 15, 44)
+    reset2 = compute_reset_at(QuotaType.FIVE_HOUR, aware_detected, naive_created)
+    assert reset2.tzinfo is not None
+
+
+def test_normalize_utc_assumes_utc_for_naive() -> None:
+    naive = datetime(2026, 12, 16, 1, 2, 3)
+    assert normalize_utc(naive) == datetime(2026, 12, 16, 1, 2, 3, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (1797369344904, datetime(2026, 12, 15, 21, 15, 44, 904000, tzinfo=UTC)),
+        ("1797369344904", datetime(2026, 12, 15, 21, 15, 44, 904000, tzinfo=UTC)),
+        ("2026-12-16T05:31:35Z", datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)),
+        ("2026-12-16T05:31:35", datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)),
+        ("not-a-time", None),
+        ("", None),
+        (None, None),
+        (True, None),
+    ],
+)
+def test_parse_timestamp_normalizes_safely(
+    raw: object, expected: datetime | None
+) -> None:
+    assert parse_timestamp(raw) == expected

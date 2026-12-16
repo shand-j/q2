@@ -1,0 +1,6 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1797369344904,"min_protocol_version":"1.5"}
+{"type":"goal.create","agentId":"main","goalId":"11111111-2222-4333-8444-555555555555","objective":"Synthetic worker goal for quota pause fixture","wallClockResumedAt":1797369344904,"time":1797369344904}
+{"type":"profile.bind","agentId":"main","modelAlias":"kimi-code/kimi-for-coding","profileName":"agent","time":1797369344910}
+{"type":"goal.update","agentId":"main","tokensUsed":608,"time":1797369345828}
+{"type":"turn.ended","agentId":"main","turnId":0,"reason":"failed","error":{"code":"provider.api_error","message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends.","name":"APIProviderQuotaExhaustedError","details":{"requestId":null,"statusCode":429,"traceId":"00000000000000000000000000000001"},"retryable":false},"durationMs":3058668,"requestId":"00000000000000000000000000000001","continuation":"none","time":1797369990000}
+{"type":"goal.update","agentId":"main","status":"paused","reason":"Paused after provider API error: You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends.","wallClockMs":3058705,"actor":"runtime","time":1797369990010}

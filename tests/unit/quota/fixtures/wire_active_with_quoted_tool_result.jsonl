@@ -1,0 +1,5 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1797387630375,"min_protocol_version":"1.5"}
+{"type":"goal.create","agentId":"main","goalId":"66666666-7777-4888-8999-000000000000","objective":"Lead the clean shand-j/q2 Railway-first delivery through verified M0/M1 completion.","wallClockResumedAt":1797387630375,"time":1797387630375}
+{"type":"profile.bind","agentId":"main","modelAlias":"kimi-code/kimi-for-coding","profileName":"agent","time":1797387630380}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"tool.result","parentUuid":"77777777-8888-4999-8000-111111111111","toolCallId":"tool_synthetic3","result":{"output":"Review body: TDM session printed Goal [paused]: Paused after provider API error: You have reached your 5-hour usage limit"}},"time":1797387680142}
+{"type":"goal.update","agentId":"main","tokensUsed":4704,"time":1797387680143}

@@ -1,0 +1,6 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1797369344904,"min_protocol_version":"1.5"}
+{"type":"goal.create","agentId":"main","goalId":"33333333-4444-4555-8666-777777777777","objective":"Implement tests that quote pause messages","time":1797369344904}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"tool.result","parentUuid":"44444444-5555-4666-8777-888888888888","toolCallId":"tool_synthetic1","result":{"output":"assert detect_quota_pause(s) == 'Goal [paused]: Paused after provider API error: You have reached your 5-hour usage limit'"}},"time":1797376640621}
+{"type":"goal.update","agentId":"main","status":"complete","wallClockMs":1738295,"actor":"model","time":1797376832625}
+{"type":"goal.clear","agentId":"main","time":1797376832628}
+{"type":"context.append_loop_event","agentId":"main","event":{"type":"tool.result","parentUuid":"55555555-6666-4777-8888-999999999999","toolCallId":"tool_synthetic2","result":{"output":"gh pr view 24: Goal [paused]: Paused after provider API error: You have reached your monthly quota"}},"time":1797376840000}

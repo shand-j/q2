@@ -1,0 +1,180 @@
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from qaas.quota.locks import (
+    get_live_lock_holder,
+    is_kimi_process,
+    is_lock_holder_alive,
+    read_session_lock,
+    session_lock_path,
+)
+
+
+def _write_lock(kimi_dir: Path, session_id: str, payload: object) -> Path:
+    path = session_lock_path(kimi_dir, session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload) if not isinstance(payload, str) else payload)
+    return path
+
+
+def test_read_session_lock_handles_missing_corrupt_and_invalid(tmp_path: Path) -> None:
+    assert read_session_lock(tmp_path, "s1") is None
+    _write_lock(tmp_path, "s1", "{bad json")
+    assert read_session_lock(tmp_path, "s1") is None
+    _write_lock(tmp_path, "s1", "[1, 2]")
+    assert read_session_lock(tmp_path, "s1") is None
+    for bad_pid in (0, -1, "123", True, None):
+        _write_lock(tmp_path, "s1", {"pid": bad_pid})
+        assert read_session_lock(tmp_path, "s1") is None
+    _write_lock(
+        tmp_path,
+        "s1",
+        {
+            "pid": 123,
+            "token": "123:uuid",
+            "hostname": "host",
+            "startedAt": 1797387630375,
+            "clientIdentity": "kimi_code_cli",
+        },
+    )
+    lock = read_session_lock(tmp_path, "s1")
+    assert lock is not None
+    assert lock.pid == 123
+    assert lock.token == "123:uuid"
+    assert lock.started_at_ms == 1797387630375.0
+
+
+def test_session_lock_path_sanitizes_traversal(tmp_path: Path) -> None:
+    path = session_lock_path(tmp_path, "../../etc/passwd")
+    assert path.parent == tmp_path / "locks" / "sessions"
+    assert path.name == "passwd.lock"
+
+
+def test_is_kimi_process_rejects_self_and_missing(tmp_path: Path) -> None:
+    assert is_kimi_process(-1) is False
+    assert is_kimi_process(os.getpid()) is False
+    assert is_kimi_process(99_999_999) is False
+
+
+def test_is_kimi_process_matches_kimi_argv(tmp_path: Path) -> None:
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch(
+            "qaas.quota.locks._read_cmdline",
+            return_value=["/root/.kimi-code/bin/kimi", "-S", "s1"],
+        ),
+    ):
+        assert is_kimi_process(123) is True
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("Z", 1000.0)),
+        patch(
+            "qaas.quota.locks._read_cmdline",
+            return_value=["/root/.kimi-code/bin/kimi"],
+        ),
+    ):
+        assert is_kimi_process(123) is False
+
+
+def test_is_lock_holder_alive_checks_hostname_boot_and_cwd(
+    tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    _write_lock(
+        tmp_path,
+        "s1",
+        {
+            "pid": 4321,
+            "hostname": "other-host",
+            "startedAt": 1797387630375,
+        },
+    )
+    lock = read_session_lock(tmp_path, "s1")
+    assert lock is not None
+    with patch("qaas.quota.locks.is_kimi_process", return_value=True):
+        assert is_lock_holder_alive(lock) is False
+
+    _write_lock(
+        tmp_path,
+        "s1",
+        {
+            "pid": 4321,
+            "hostname": os.uname().nodename,
+            "startedAt": 1000,
+        },
+    )
+    old_lock = read_session_lock(tmp_path, "s1")
+    assert old_lock is not None
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=10_000_000.0),
+    ):
+        assert is_lock_holder_alive(old_lock) is False
+
+    recent = old_lock.__class__(
+        session_id="s1",
+        pid=4321,
+        token=None,
+        hostname=os.uname().nodename,
+        started_at_ms=1797387630375.0,
+        client_identity=None,
+    )
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=1797300000000.0),
+        patch(
+            "qaas.quota.locks._proc_start_time_ms",
+            return_value=("S", 1797387631000.0),
+        ),
+    ):
+        assert is_lock_holder_alive(recent, str(work)) is False
+
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=1797300000000.0),
+        patch(
+            "qaas.quota.locks._proc_start_time_ms",
+            return_value=("S", 1797387630000.0),
+        ),
+        patch("pathlib.Path.readlink", return_value=work),
+    ):
+        assert is_lock_holder_alive(recent, str(work)) is True
+        assert get_live_lock_holder(tmp_path, "s1", str(work)) is None
+
+
+def test_get_live_lock_holder_end_to_end(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    _write_lock(
+        tmp_path,
+        "s1",
+        {
+            "pid": 4321,
+            "hostname": os.uname().nodename,
+            "startedAt": 1797387630375,
+        },
+    )
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=1797300000000.0),
+        patch(
+            "qaas.quota.locks._proc_start_time_ms",
+            return_value=("S", 1797387630000.0),
+        ),
+        patch("pathlib.Path.readlink", return_value=work),
+    ):
+        holder = get_live_lock_holder(tmp_path, "s1", str(work))
+        assert holder is not None
+        assert holder.pid == 4321
+
+
+def test_read_session_lock_ignores_directory(tmp_path: Path) -> None:
+    path = session_lock_path(tmp_path, "s1")
+    path.mkdir(parents=True)
+    with pytest.raises(OSError):
+        path.read_text()
+    assert read_session_lock(tmp_path, "s1") is None

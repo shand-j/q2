@@ -1,35 +1,65 @@
+import os
+import urllib.error
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from qaas.quota import scheduler as scheduler_module
 from qaas.quota.models import (
     QuotaState,
     QuotaType,
+    QuotaWindowUsage,
     Registry,
     ResumeJob,
     ResumeStatus,
     SessionState,
 )
+from qaas.quota.registry import load_registry, save_registry
 from qaas.quota.resume import ResumeError, ResumeExecutor
 from qaas.quota.scheduler import QuotaScheduler, compute_resume_time
+from qaas.quota.server import KimiServerError, ServerInfo
+
+SERVER = ServerInfo("127.0.0.1", 7789, "synthetic-server-token-0123456789")
 
 
 class FakeExecutor(ResumeExecutor):
     """Resume executor that records calls without running a real binary."""
 
-    def __init__(self, returncode: int = 0, raise_error: bool = False) -> None:
+    def __init__(
+        self,
+        returncode: int = 0,
+        raise_error: bool = False,
+        verified: bool = True,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(Path("/nonexistent/kimi"))
         self.calls: list[str] = []
         self._returncode = returncode
         self._raise_error = raise_error
+        self._verified = verified
+        self._extra = extra or {}
+        self.on_run: Any = None
 
-    def run(self, session_id: str) -> dict[str, Any]:
-        self.calls.append(session_id)
+    def run(
+        self,
+        session: SessionState | str,
+        server: ServerInfo | None = None,
+        workspace_root: str | None = None,
+    ) -> dict[str, Any]:
+        sid = session.session_id if isinstance(session, SessionState) else session
+        self.calls.append(sid)
+        if self.on_run is not None:
+            self.on_run()
         if self._raise_error:
             raise ResumeError("simulated failure")
-        return {"returncode": self._returncode, "timed_out": False}
+        return {
+            "returncode": self._returncode,
+            "verified": self._verified,
+            "timed_out": False,
+            **self._extra,
+        }
 
 
 class FakeNotifier:
@@ -38,6 +68,7 @@ class FakeNotifier:
     def __init__(self) -> None:
         self.scheduled: list[dict[str, Any]] = []
         self.recovered: list[dict[str, Any]] = []
+        self.blocked: list[dict[str, Any]] = []
 
     def notify_scheduled(self, **kwargs: Any) -> dict[str, Any]:
         self.scheduled.append(kwargs)
@@ -47,55 +78,68 @@ class FakeNotifier:
         self.recovered.append(kwargs)
         return kwargs
 
+    def notify_blocked(self, **kwargs: Any) -> dict[str, Any]:
+        self.blocked.append(kwargs)
+        return kwargs
 
-@pytest.fixture
-def scheduler(tmp_path: Path) -> QuotaScheduler:
+
+def _make_scheduler(
+    tmp_path: Path,
+    executor: ResumeExecutor | None = None,
+    notifier: FakeNotifier | None = None,
+    **kwargs: Any,
+) -> QuotaScheduler:
     return QuotaScheduler(
         registry_path=tmp_path / "registry.json",
         session_base_dir=tmp_path / "sessions",
         kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        notifier=FakeNotifier(),
+        executor=executor or FakeExecutor(),
+        notifier=notifier or FakeNotifier(),
         poll_interval_seconds=1.0,
+        **kwargs,
     )
+
+
+def _due_job(
+    scheduler: QuotaScheduler,
+    registry: Registry,
+    session_id: str,
+    scheduled_for: datetime | None = None,
+) -> ResumeJob:
+    when = (scheduled_for or datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    job = ResumeJob(
+        job_id=scheduler._job_id(session_id, when),
+        session_id=session_id,
+        scheduled_for=when,
+        status=ResumeStatus.SCHEDULED,
+        created_at=when,
+    )
+    registry.jobs[job.job_id] = job
+    return job
 
 
 def test_compute_resume_time(paused_session: SessionState) -> None:
-    message = "You've reached your 5-hour usage limit"
-    reset_at = compute_resume_time(message, paused_session)
-    parsed = datetime.fromisoformat(reset_at)
-    created = datetime.fromisoformat(paused_session.created_at or "")
-    assert parsed >= created + timedelta(hours=5)
-
-
-def test_deduplicated_job_id_is_deterministic(scheduler: QuotaScheduler) -> None:
-    job1 = scheduler._job_id("session_abc", "2026-12-16T03:52:20+00:00")
-    job2 = scheduler._job_id("session_abc", "2026-12-16T03:52:20+00:00")
-    job3 = scheduler._job_id("session_def", "2026-12-16T03:52:20+00:00")
-    assert job1 == job2
-    assert job1 != job3
-
-
-def test_schedule_resume_creates_job_and_notifies(
-    scheduler: QuotaScheduler,
-) -> None:
-    registry = Registry()
-    quota = QuotaState(
-        session_id="session_abc",
-        quota_type=QuotaType.FIVE_HOUR,
-        detected_at="2026-12-15T22:52:20+00:00",
-        reset_at="2026-12-16T03:52:20+00:00",
-        provider_message="5-hour limit",
+    reset_at = compute_resume_time(
+        "You've reached your 5-hour usage limit", paused_session
     )
-    job = scheduler._schedule_resume(registry, quota)
-    assert job is not None
-    assert job.session_id == quota.session_id
-    assert job.status == ResumeStatus.SCHEDULED
-    assert scheduler.notifier is not None
-    assert len(scheduler.notifier.scheduled) == 1
+    parsed = datetime.fromisoformat(reset_at)
+    now = datetime.now(UTC)
+    assert now + timedelta(hours=5) <= parsed <= now + timedelta(hours=5, minutes=3)
 
 
-def test_schedule_resume_is_deduplicated(scheduler: QuotaScheduler) -> None:
+def test_deduplicated_job_id_is_deterministic(tmp_path: Path) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    assert scheduler._job_id(
+        "session_abc", "2026-12-16T03:52:20+00:00"
+    ) == scheduler._job_id("session_abc", "2026-12-16T03:52:20+00:00")
+    assert scheduler._job_id(
+        "session_abc", "2026-12-16T03:52:20+00:00"
+    ) != scheduler._job_id("session_def", "2026-12-16T03:52:20+00:00")
+
+
+def test_schedule_resume_creates_job_and_notifies(tmp_path: Path) -> None:
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier)
     registry = Registry()
     quota = QuotaState(
         session_id="session_abc",
@@ -106,273 +150,532 @@ def test_schedule_resume_is_deduplicated(scheduler: QuotaScheduler) -> None:
     )
     job1 = scheduler._schedule_resume(registry, quota)
     job2 = scheduler._schedule_resume(registry, quota)
-    assert job1.job_id == job2.job_id
-    assert scheduler.notifier is not None
-    assert len(scheduler.notifier.scheduled) == 1
+    assert job1 is not None and job1.job_id == job2.job_id
+    assert len(notifier.scheduled) == 1
 
 
-def test_run_due_jobs_skips_running_sessions(scheduler: QuotaScheduler) -> None:
-    registry = Registry()
-    session_id = "session_abc"
-    registry.sessions[session_id] = SessionState(
-        session_id=session_id,
-        workspace_id="wd_test",
-        workspace_root="/tmp",
-        is_running=True,
-    )
-    now = datetime.now(UTC)
-    past = (now - timedelta(minutes=1)).isoformat()
-    job = ResumeJob(
-        job_id=scheduler._job_id(session_id, past),
-        session_id=session_id,
-        scheduled_for=past,
-        status=ResumeStatus.SCHEDULED,
-        created_at=past,
-    )
-    registry.jobs[job.job_id] = job
-    scheduler._run_due_jobs(registry)
-    assert job.status == ResumeStatus.SKIPPED
-    assert scheduler.executor is not None
-    assert scheduler.executor.calls == []
-
-
-def test_run_due_jobs_executes_and_notifies(scheduler: QuotaScheduler) -> None:
-    registry = Registry()
-    session_id = "session_abc"
-    registry.sessions[session_id] = SessionState(
-        session_id=session_id,
-        workspace_id="wd_test",
-        workspace_root="/tmp",
-        is_running=False,
-    )
-    now = datetime.now(UTC)
-    past = (now - timedelta(minutes=1)).isoformat()
-    job = ResumeJob(
-        job_id=scheduler._job_id(session_id, past),
-        session_id=session_id,
-        scheduled_for=past,
-        status=ResumeStatus.SCHEDULED,
-        created_at=past,
-    )
-    registry.jobs[job.job_id] = job
-    scheduler._run_due_jobs(registry)
-    assert job.status == ResumeStatus.SUCCEEDED
-    assert scheduler.executor is not None
-    assert scheduler.executor.calls == [session_id]
-    assert scheduler.notifier is not None
-    assert len(scheduler.notifier.recovered) == 1
-
-
-def test_run_due_jobs_marks_failure_on_resume_error(
-    scheduler: QuotaScheduler,
-) -> None:
-    scheduler.executor = FakeExecutor(raise_error=True)
-    registry = Registry()
-    session_id = "session_abc"
-    registry.sessions[session_id] = SessionState(
-        session_id=session_id,
-        workspace_id="wd_test",
-        workspace_root="/tmp",
-        is_running=False,
-    )
-    now = datetime.now(UTC)
-    past = (now - timedelta(minutes=1)).isoformat()
-    job = ResumeJob(
-        job_id=scheduler._job_id(session_id, past),
-        session_id=session_id,
-        scheduled_for=past,
-        status=ResumeStatus.SCHEDULED,
-        created_at=past,
-    )
-    registry.jobs[job.job_id] = job
-    scheduler._run_due_jobs(registry)
-    assert job.status == ResumeStatus.FAILED
-    assert job.result.get("error") == "simulated failure"
-
-
-def test_ensure_server_returns_none_when_start_false(tmp_path: Path) -> None:
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-    )
-    assert scheduler._ensure_server() is None
-
-
-def test_sync_sessions_with_no_server_does_nothing(tmp_path: Path) -> None:
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-    )
-    registry = Registry()
-    scheduler._sync_sessions(registry)
-    assert registry.sessions == {}
-
-
-def test_scan_filesystem_sessions_discovers_wire_jsonl(
-    tmp_path: Path,
-) -> None:
-    sessions_dir = tmp_path / "sessions"
-    workspace = sessions_dir / "wd_test"
-    session_dir = workspace / "session_abc"
-    (session_dir / "agents" / "main").mkdir(parents=True)
-    wire = session_dir / "agents" / "main" / "wire.jsonl"
-    wire.write_text('{"type":"metadata","created_at":1797369344904}\n')
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=sessions_dir,
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-    )
-    registry = Registry()
-    scheduler._scan_filesystem_sessions(registry)
-    assert "session_abc" in registry.sessions
-    assert registry.sessions["session_abc"].workspace_id == "wd_test"
-
-
-def test_wire_created_at_handles_string_and_int(tmp_path: Path) -> None:
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-    )
-    int_wire = tmp_path / "int.jsonl"
-    int_wire.write_text('{"created_at":1797369344904}\n')
-    assert scheduler._wire_created_at(int_wire) is not None
-    str_wire = tmp_path / "str.jsonl"
-    str_wire.write_text('{"created_at":"2026-12-15T21:15:44.904Z"}\n')
-    assert scheduler._wire_created_at(str_wire) == "2026-12-15T21:15:44.904Z"
-    bad_wire = tmp_path / "bad.jsonl"
-    bad_wire.write_text("not json")
-    assert scheduler._wire_created_at(bad_wire) is None
-
-
-def test_role_map_loads_and_assigns_roles(tmp_path: Path) -> None:
+def test_role_map_reloads_dynamically_on_mtime_change(tmp_path: Path) -> None:
     role_map = tmp_path / "roles.json"
-    role_map.write_text('{"session_lead": "lead", "session_lark": "lark-router"}')
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-        role_map_path=role_map,
-    )
+    role_map.write_text('{"session_lead": "lead"}')
+    scheduler = _make_scheduler(tmp_path, role_map_path=role_map)
     assert scheduler._resolve_role("session_lead") == "lead"
-    assert scheduler._resolve_role("session_lark") == "lark-router"
-    assert scheduler._resolve_role("session_unknown") == "unknown"
+    assert scheduler._resolve_role("session_new") == "unknown"
 
-
-def test_role_infers_tdm_from_environment(tmp_path: Path, monkeypatch: Any) -> None:
-    monkeypatch.setenv("KIMI_CODE_SESSION_ID", "session_tdm")
-    monkeypatch.setenv("KIMI_CODE_ROLE", "tdm")
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-    )
-    assert scheduler._resolve_role("session_tdm") == "tdm"
-
-
-def test_pid_verification_matches_cwd(tmp_path: Path) -> None:
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-    )
-    assert scheduler._verify_pid(None, str(tmp_path)) is False
-    assert scheduler._verify_pid(1, "/nonexistent/path") is False
+    role_map.write_text('{"session_new": "worker"}')
+    future = role_map.stat().st_mtime_ns + 1_000_000
+    os.utime(role_map, ns=(future, future))
+    assert scheduler._resolve_role("session_new") == "worker"
+    assert scheduler._resolve_role("session_lead") == "unknown"
 
 
 def test_role_map_corrupt_ignored(tmp_path: Path) -> None:
     role_map = tmp_path / "roles.json"
     role_map.write_text("not json")
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
-        role_map_path=role_map,
-    )
+    scheduler = _make_scheduler(tmp_path, role_map_path=role_map)
     assert scheduler._load_role_map() == {}
 
 
-def test_sync_sessions_marks_mismatched_pid_not_running(
-    tmp_path: Path, monkeypatch: Any
+@pytest.mark.parametrize(
+    ("objective", "expected"),
+    [
+        ("Act as Technical Delivery Manager for shand-j/q2", "tdm"),
+        ("Lead the clean shand-j/q2 Railway-first delivery", "lead"),
+        ("Maintain the lark event router", "lark"),
+        ("Execute as a specialist worker on PRD-002", "worker"),
+    ],
+)
+def test_role_inferred_from_wire_metadata(
+    tmp_path: Path, session_factory: Any, objective: str, expected: str
 ) -> None:
-    from qaas.quota import scheduler as scheduler_module
-    from qaas.quota.server import ServerInfo
-
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=tmp_path / "sessions",
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        start_server=False,
+    session_dir, _ = session_factory(
+        records=[{"type": "goal.create", "goalId": "g1", "objective": objective}]
     )
-    scheduler._server_info = ServerInfo("127.0.0.1", 7789, "token")
+    scheduler = _make_scheduler(tmp_path)
+    assert scheduler._resolve_role(session_dir.name, session_dir) == expected
+
+
+def test_role_infers_tdm_from_environment(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("KIMI_CODE_SESSION_ID", "session_tdm")
+    monkeypatch.setenv("KIMI_CODE_ROLE", "tdm")
+    scheduler = _make_scheduler(tmp_path)
+    assert scheduler._resolve_role("session_tdm") == "tdm"
+
+
+def test_pid_verification_rejects_non_kimi_process(tmp_path: Path) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    assert scheduler._verify_pid(None, str(tmp_path)) is False
+    assert scheduler._verify_pid(os.getpid(), str(tmp_path)) is False
+
+
+def test_pending_interaction_none_string_does_not_block(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.pending_interaction = "none"
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.SUCCEEDED
+    assert executor.calls == [session.session_id]
+
+
+def test_pending_approval_interaction_skips_resume(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.pending_interaction = "approval"
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.SKIPPED
+    assert executor.calls == []
+
+
+def test_running_state_is_persisted_before_executor_runs(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    executor = FakeExecutor()
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+    save_registry(registry, scheduler.registry_path)
+
+    observed: list[tuple[str, int]] = []
+
+    def _inspect_disk() -> None:
+        on_disk = load_registry(scheduler.registry_path)
+        persisted = on_disk.jobs[job.job_id]
+        observed.append((persisted.status.value, persisted.attempts))
+
+    executor.on_run = _inspect_disk
+    scheduler._run_due_jobs(registry)
+    assert observed == [("running", 1)]
+    assert job.status == ResumeStatus.SUCCEEDED
+    assert len(notifier.recovered) == 1
+
+
+def test_unverified_zero_returncode_is_not_marked_succeeded(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    executor = FakeExecutor(returncode=0, verified=False)
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.FAILED
+    assert notifier.recovered == []
+
+
+def test_failed_retries_use_exponential_backoff_cap_and_notify_blocked(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    current = datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC)
+    executor = FakeExecutor(returncode=-1, verified=False, extra={"error": "boom"})
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(
+        tmp_path,
+        executor=executor,
+        notifier=notifier,
+        max_attempts=3,
+        retry_base_seconds=60.0,
+        retry_max_seconds=900.0,
+    )
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: current)
+    monkeypatch.setattr(scheduler, "_ensure_server", lambda: None)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(
+        scheduler, registry, session.session_id, current - timedelta(minutes=1)
+    )
+
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.FAILED
+    assert job.attempts == 1
+    retry1 = datetime.fromisoformat(job.next_retry_at or "")
+    assert 60.0 <= (retry1 - current).total_seconds() <= 70.0
+
+    # Tick before backoff expires must NOT re-run the job.
+    scheduler._run_due_jobs(registry)
+    assert executor.calls == [session.session_id]
+
+    # Advance past first backoff -> attempt 2 gets ~120s backoff.
+    current = retry1 + timedelta(seconds=1)
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.FAILED
+    assert job.attempts == 2
+    retry2 = datetime.fromisoformat(job.next_retry_at or "")
+    assert 120.0 <= (retry2 - current).total_seconds() <= 130.0
+
+    # Advance past second backoff -> attempt 3 exhausts cap and blocks.
+    current = retry2 + timedelta(seconds=1)
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.BLOCKED
+    assert job.attempts == 3
+    assert len(notifier.blocked) == 1
+    assert "3 attempts" in notifier.blocked[0]["reason"]
+
+    # Further ticks never execute or re-notify.
+    current += timedelta(hours=1)
+    scheduler._run_due_jobs(registry)
+    assert len(executor.calls) == 3
+    assert len(notifier.blocked) == 1
+
+
+def test_crash_mid_resume_recovers_running_job_without_blind_reexecute(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    executor = FakeExecutor(returncode=-1, verified=False)
+    scheduler = _make_scheduler(tmp_path, executor=executor, max_attempts=3)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    now = datetime.now(UTC)
+    job = ResumeJob(
+        job_id="qr-crashed",
+        session_id=session.session_id,
+        scheduled_for=(now - timedelta(minutes=5)).isoformat(),
+        status=ResumeStatus.RUNNING,
+        created_at=(now - timedelta(minutes=5)).isoformat(),
+        executed_at=now.isoformat(),
+        attempts=1,
+    )
+    registry = Registry(sessions={session.session_id: session}, jobs={job.job_id: job})
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.FAILED
+    assert job.attempts == 1
+    assert job.result["error"] == "scheduler restarted while job was RUNNING"
+    assert executor.calls == []
+
+
+def test_stale_jobs_cancelled_when_goal_completes_or_resumes(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier)
+    session_dir, session = session_factory(fixture="wire_quota_paused.jsonl")
+    wire = session_dir / "agents" / "main" / "wire.jsonl"
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(
+        scheduler, registry, session.session_id, datetime.now(UTC) + timedelta(hours=1)
+    )
+    monkeypatch.setattr(scheduler, "_ensure_server", lambda: None)
+    monkeypatch.setattr(scheduler, "_fetch_usage", lambda _r: [])
+    save_registry(registry, scheduler.registry_path)
+
+    # Goal completes -> pending job is cancelled on tick.
+    with wire.open("a", encoding="utf-8") as fh:
+        fh.write(
+            '{"type": "goal.update", "status": "complete"}\n{"type": "goal.clear"}\n'
+        )
+    scheduler.tick()
+    loaded = load_registry(scheduler.registry_path)
+    assert loaded.jobs[job.job_id].status == ResumeStatus.CANCELLED
+    assert loaded.jobs[job.job_id].result["cancel_reason"] in (
+        "goal is complete",
+        "goal is cleared",
+    )
+
+
+def test_newer_reset_at_supersedes_and_cancels_older_job(tmp_path: Path) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    registry = Registry()
+    old = QuotaState(
+        session_id="session_abc",
+        quota_type=QuotaType.FIVE_HOUR,
+        detected_at="2026-12-16T01:00:00+00:00",
+        reset_at="2026-12-16T06:00:00+00:00",
+        provider_message="5-hour limit",
+    )
+    new = QuotaState(
+        session_id="session_abc",
+        quota_type=QuotaType.MONTHLY,
+        detected_at="2026-12-16T01:05:00+00:00",
+        reset_at="2026-12-20T00:00:00+00:00",
+        provider_message="monthly limit",
+    )
+    old_job = scheduler._schedule_resume(registry, old)
+    new_job = scheduler._schedule_resume(registry, new)
+    assert old_job is not None and new_job is not None
+    assert old_job.status == ResumeStatus.CANCELLED
+    assert new_job.job_id in old_job.result["cancel_reason"]
+    assert new_job.status == ResumeStatus.SCHEDULED
+
+
+def test_tick_with_usage_schedules_only_paused_not_active_or_completed(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    lead_id = "session_987943b8-74b2-4429-966f-e915d5f595fc"
+    tdm_id = "session_84bc88ca-797f-4f2f-9241-e503e8513602"
+    paused_id = "session_3e43351c-51b1-4b36-8bfb-627799bbca5c"
+
+    session_factory(
+        "session_987943b8-74b2-4429-966f-e915d5f595fc",
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+    )
+    session_factory(tdm_id, fixture="wire_completed_with_quoted_tool_result.jsonl")
+    session_factory(paused_id, fixture="wire_quota_paused.jsonl")
+
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier)
+    scheduler._server_info = SERVER
     monkeypatch.setattr(
         scheduler_module,
         "list_sessions",
         lambda _info: [
             {
-                "id": "session_xyz",
-                "workspace_id": "wd_xyz",
-                "workspace_root": "/tmp",
-                "pid": 123,
-                "activity": "active",
-                "created_at": "2026-12-15T21:15:44Z",
-            }
+                "id": lead_id,
+                "workspace_id": "wd_test",
+                "workspace_root": "/root/q2",
+                "activity": "idle",
+                "pending_interaction": "none",
+            },
+            {
+                "id": tdm_id,
+                "workspace_id": "wd_test",
+                "workspace_root": "/root/q2",
+                "activity": "idle",
+                "pending_interaction": "none",
+                "last_turn_outcome": "completed",
+            },
         ],
     )
-    monkeypatch.setattr(scheduler, "_verify_pid", lambda _pid, _root: False)
-    registry = Registry()
-    scheduler._sync_sessions(registry)
-    assert registry.sessions["session_xyz"].is_running is False
-
-
-def test_tick_detects_quota_pause_and_schedules_job(
-    tmp_path: Path,
-) -> None:
-    sessions_dir = tmp_path / "sessions"
-    workspace = sessions_dir / "wd_test"
-    session_dir = workspace / "session_abc"
-    log_dir = session_dir / "agents" / "main" / "tasks" / "bash-1"
-    log_dir.mkdir(parents=True)
-    log = log_dir / "output.log"
-    log.write_text(
-        "Goal [paused]: Paused after provider API error: "
-        "You've reached your 5-hour usage limit. "
-        "Your quota will reset when the current 5-hour window ends.\n"
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_live_lock_holder",
+        lambda _k, sid, _w: (
+            type("Lock", (), {"pid": 63738})() if sid == lead_id else None
+        ),
     )
-    scheduler = QuotaScheduler(
-        registry_path=tmp_path / "registry.json",
-        session_base_dir=sessions_dir,
-        kimi_dir=tmp_path / ".kimi-code",
-        executor=FakeExecutor(),
-        notifier=FakeNotifier(),
-        start_server=False,
-    )
-    scheduler.registry_path.write_text(
-        '{"version": 1, "sessions": {"session_abc": '
-        '{"session_id": "session_abc", "workspace_id": "wd_test", '
-        '"workspace_root": "/tmp", "role": "tdm", '
-        '"created_at": "2026-12-15T21:15:44.904000+00:00"}}, "jobs": {}}'
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 0.95, "2026-12-16T05:31:35Z", "limit5h"
+            ),
+            QuotaWindowUsage(
+                QuotaType.MONTHLY, 0.62, "2026-12-20T00:00:00Z", "monthTotal"
+            ),
+        ],
     )
     scheduler.tick()
-    registry = scheduler.registry_path.read_text()
-    assert "session_abc" in registry
-    assert "scheduled" in registry
+    registry = load_registry(scheduler.registry_path)
+    target_sessions = {j.session_id for j in registry.jobs.values()}
+    assert lead_id not in target_sessions
+    assert tdm_id not in target_sessions
+    assert target_sessions == {paused_id}
+    job = next(iter(registry.jobs.values()))
+    reset_dt = datetime.fromisoformat(job.scheduled_for)
+    provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)
+    assert 60.0 <= (reset_dt - provider).total_seconds() <= 120.0
+    assert registry.usage["limit5h"]["used_ratio"] == 0.95
+
+
+def test_tick_survives_server_connection_refused_and_recovers_next_tick(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    session_factory(fixture="wire_quota_paused.jsonl")
+    scheduler = _make_scheduler(tmp_path)
+    scheduler._server_info = SERVER
+    err = urllib.error.URLError(ConnectionRefusedError("connection refused"))
+    with monkeypatch.context() as m:
+        m.setattr("urllib.request.urlopen", lambda *a, **k: (_ for _ in ()).throw(err))
+        scheduler.tick()
+    assert scheduler._server_info is None
+
+    calls = {"count": 0}
+
+    def _flaky_list(_info: ServerInfo) -> list[dict[str, Any]]:
+        calls["count"] += 1
+        raise KimiServerError("401 unauthorized")
+
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", _flaky_list)
+    scheduler.tick()
+    assert calls["count"] == 1
+    assert scheduler._server_info is None
+
+
+def test_tick_quarantines_corrupt_registry_and_alerts(tmp_path: Path) -> None:
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier)
+    scheduler.registry_path.write_text("{corrupt")
+    scheduler.tick()
+    assert list(tmp_path.glob("registry.json.corrupt-*"))
+    assert len(notifier.blocked) == 1
+    assert notifier.blocked[0]["session_id"] == "registry"
+
+
+def test_child_stdout_stderr_redacted_before_registry_storage(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    secret = "syntheticregistrysecret987654"
+    executor = FakeExecutor(
+        returncode=-1,
+        verified=False,
+        extra={"stdout": f"Bearer {secret}", "stderr": f"token={secret}"},
+    )
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    scheduler._server_info = ServerInfo("127.0.0.1", 7789, secret)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+    scheduler._run_due_jobs(registry)
+    raw = scheduler.registry_path.read_text()
+    assert secret not in raw
+    assert job.result["stdout"] != f"Bearer {secret}"
+
+
+def test_sync_sessions_without_server_keeps_filesystem_sessions(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    scheduler = _make_scheduler(tmp_path)
+    registry = Registry()
+    scheduler._sync_sessions(registry)
+    assert session.session_id in registry.sessions
+    synced = registry.sessions[session.session_id]
+    assert synced.goal_state == "paused"
+    assert synced.is_running is False
+
+
+def test_ensure_server_handles_runtime_error(tmp_path: Path) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    assert scheduler._ensure_server() is None
+
+
+def test_recover_interrupted_jobs_marks_succeeded_if_wire_became_active(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    session_dir, session = session_factory(
+        records=[
+            {"type": "goal.create", "goalId": "g1", "time": 1797369344904},
+            {"type": "goal.update", "status": "active", "time": 1797369345000},
+        ]
+    )
+    assert session_dir is not None
+    now = datetime.now(UTC)
+    job = ResumeJob(
+        job_id="qr-running-ok",
+        session_id=session.session_id,
+        scheduled_for=now.isoformat(),
+        status=ResumeStatus.RUNNING,
+        created_at=now.isoformat(),
+        attempts=1,
+    )
+    registry = Registry(sessions={session.session_id: session}, jobs={job.job_id: job})
+    scheduler._recover_interrupted_jobs(registry, now)
+    assert job.status == ResumeStatus.SUCCEEDED
+    assert job.result["recovered_after_restart"] is True
+
+
+def test_recover_interrupted_jobs_blocks_when_attempts_exhausted(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier, max_attempts=2)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    now = datetime.now(UTC)
+    job = ResumeJob(
+        job_id="qr-running-blocked",
+        session_id=session.session_id,
+        scheduled_for=now.isoformat(),
+        status=ResumeStatus.RUNNING,
+        created_at=now.isoformat(),
+        attempts=2,
+    )
+    registry = Registry(sessions={session.session_id: session}, jobs={job.job_id: job})
+    scheduler._recover_interrupted_jobs(registry, now)
+    assert job.status == ResumeStatus.BLOCKED
+    assert len(notifier.blocked) == 1
+
+
+def test_run_due_jobs_skips_live_lock_and_cancels_missing_session(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    locked_job = _due_job(scheduler, registry, session.session_id)
+    missing_job = ResumeJob(
+        job_id="qr-missing",
+        session_id="session_gone",
+        scheduled_for=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        status=ResumeStatus.SCHEDULED,
+        created_at=datetime.now(UTC).isoformat(),
+    )
+    registry.jobs[missing_job.job_id] = missing_job
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_live_lock_holder",
+        lambda _k, sid, _w: (
+            type("Lock", (), {"pid": 999})() if sid == session.session_id else None
+        ),
+    )
+    scheduler._run_due_jobs(registry)
+    assert locked_job.status == ResumeStatus.SKIPPED
+    assert locked_job.result["reason"] == "session already running"
+    assert missing_job.status == ResumeStatus.CANCELLED
+    assert executor.calls == []
+
+
+def test_run_due_jobs_handles_resume_error_and_non_retryable_block(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    raising = FakeExecutor(raise_error=True)
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=raising, notifier=notifier)
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+    scheduler._run_due_jobs(registry)
+    assert job.status == ResumeStatus.FAILED
+    assert job.result["error"] == "simulated failure"
+
+    permanent = FakeExecutor(
+        returncode=-1,
+        verified=False,
+        extra={"retryable": False, "reason": "goal_not_resumable"},
+    )
+    scheduler.executor = permanent
+    job2 = _due_job(
+        scheduler,
+        registry,
+        session.session_id,
+        datetime.now(UTC) - timedelta(minutes=2),
+    )
+    scheduler._run_due_jobs(registry)
+    assert job2.status == ResumeStatus.BLOCKED
+    assert len(notifier.blocked) == 1
+
+
+def test_run_loop_ticks_until_interrupted(tmp_path: Path, monkeypatch: Any) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    ticks: list[int] = []
+    monkeypatch.setattr(scheduler, "tick", lambda: ticks.append(1))
+
+    def _stop(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("time.sleep", _stop)
+    with pytest.raises(KeyboardInterrupt):
+        scheduler.run()
+    assert ticks == [1]
