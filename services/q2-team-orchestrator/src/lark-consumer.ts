@@ -2,9 +2,12 @@
  * Official Lark event consumer using `lark-cli event consume`.
  *
  * Spawns `lark-cli event consume im.message.receive_v1 --as bot`, parses the
- * NDJSON stdout stream, detects the ready marker on stderr, and forwards only
- * im.message.receive_v1 events. Credentials are passed through environment
+ * NDJSON stdout stream, detects the exact ready marker on stderr, and forwards
+ * only im.message.receive_v1 events. Credentials are passed through environment
  * variables and never logged.
+ *
+ * The consumer treats stdin EOF as a graceful exit, so we keep stdin open as a
+ * pipe and close it on SIGTERM to allow a clean shutdown.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -39,6 +42,8 @@ export interface LarkConsumer {
   stop(): void;
 }
 
+const READY_MARKER = "[event] ready event_key=im.message.receive_v1";
+
 function isLarkMessageEvent(value: unknown): value is LarkMessageEvent {
   if (typeof value !== "object" || value === null) return false;
   const e = value as Record<string, unknown>;
@@ -51,21 +56,19 @@ function isLarkMessageEvent(value: unknown): value is LarkMessageEvent {
 }
 
 export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
-  const child = spawn(opts.larkBin ?? "lark-cli", [
-    "event",
-    "consume",
-    "im.message.receive_v1",
-    "--as",
-    "bot",
-  ], {
-    env: {
-      ...process.env,
-      LARK_APP_ID: opts.appId,
-      LARK_APP_SECRET: opts.appSecret,
+  const child = spawn(
+    opts.larkBin ?? "lark-cli",
+    ["event", "consume", "im.message.receive_v1", "--as", "bot"],
+    {
+      env: {
+        ...process.env,
+        LARK_APP_ID: opts.appId,
+        LARK_APP_SECRET: opts.appSecret,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: false,
     },
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: false,
-  });
+  );
 
   let ready = false;
   let stdoutBuffer = "";
@@ -94,7 +97,7 @@ export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
     stderrBuffer = lines.pop() ?? "";
     for (const line of lines) {
       if (!line.trim()) continue;
-      if (!ready && /ready|listening|subscribed/i.test(line)) {
+      if (!ready && line.trim() === READY_MARKER) {
         ready = true;
         opts.callbacks.onReady();
       }
@@ -116,6 +119,7 @@ export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
   return {
     child,
     stop() {
+      child.stdin?.end();
       child.kill("SIGTERM");
     },
   };

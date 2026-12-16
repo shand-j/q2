@@ -18,6 +18,7 @@ describe("server", () => {
     agentSwarmMaxConcurrency: 12,
     larkAppId: "cli_abab0ccd05b8de27",
     larkAllowlistChatIds: new Set(),
+    larkAllowlistSenderIds: new Set(),
     requiredSecretNames: {
       githubAppId: "GITHUB_APP_ID",
       githubAppInstallationId: "GITHUB_APP_INSTALLATION_ID",

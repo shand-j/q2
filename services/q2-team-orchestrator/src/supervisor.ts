@@ -178,6 +178,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
 
     const router = createLarkRouter({
       allowedChatIds: opts.cfg.larkAllowlistChatIds,
+      allowedSenderIds: opts.cfg.larkAllowlistSenderIds,
       callbacks: {
         onRoute: (event, target) => {
           const child = children.get(target);

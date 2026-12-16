@@ -21,6 +21,7 @@ const baseCfg: OrchestratorConfig = {
   agentSwarmMaxConcurrency: 12,
   larkAppId: null,
   larkAllowlistChatIds: new Set(),
+  larkAllowlistSenderIds: new Set(),
   requiredSecretNames: {
     githubAppId: "GITHUB_APP_ID",
     githubAppInstallationId: "GITHUB_APP_INSTALLATION_ID",

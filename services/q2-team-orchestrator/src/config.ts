@@ -38,6 +38,8 @@ export interface OrchestratorConfig {
   larkAppId: string | null;
   /** Allowlisted Lark chat IDs for routing; empty set means no chats routed. */
   larkAllowlistChatIds: Set<string>;
+  /** Allowlisted Lark sender IDs (users) for routing. */
+  larkAllowlistSenderIds: Set<string>;
   /** Required sealed credential names (not values). */
   requiredSecretNames: {
     githubAppId: string;
@@ -77,6 +79,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorCo
     larkAppId: env.LARK_APP_ID ?? null,
     larkAllowlistChatIds: new Set(
       (env.LARK_ALLOWLIST_CHAT_IDS ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+    larkAllowlistSenderIds: new Set(
+      (env.LARK_ALLOWLIST_SENDER_IDS ?? "")
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean),
