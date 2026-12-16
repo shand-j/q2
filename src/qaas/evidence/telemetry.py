@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -84,12 +84,12 @@ def trace_operation(
     name: str,
     *,
     kind: SpanKind = SpanKind.INTERNAL,
-    **attributes: Any,
+    attributes: Mapping[str, Any] | None = None,
 ) -> Iterator[Span]:
     """Start a span carrying redacted PRD-005 lineage attributes."""
     clean = {
         key: value
-        for key, value in attributes.items()
+        for key, value in (attributes or {}).items()
         if value is not None and isinstance(value, (str, int, float, bool))
     }
     with get_tracer().start_as_current_span(name, kind=kind, attributes=clean) as span:

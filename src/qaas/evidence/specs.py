@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -295,6 +295,11 @@ class RetentionDecision(EvidenceSpecModel):
     evaluated_at: datetime
 
 
+ProjectionState = Literal[
+    "accepted", "running", "waiting", "succeeded", "failed", "cancelled", "unknown"
+]
+
+
 class ProjectionRecord(EvidenceSpecModel):
     """Replaceable reporting projection state for an EvidenceBundle."""
 
@@ -302,7 +307,7 @@ class ProjectionRecord(EvidenceSpecModel):
     evidence_id: Identifier
     instance_id: Identifier
     projection_kind: str
-    state: str
+    state: ProjectionState
     uri: str | None = None
     error: dict[str, Any] | None = None
     created_at: datetime
@@ -354,6 +359,7 @@ __all__ = [
     "EvidenceHold",
     "EvidenceSpecModel",
     "ProjectionRecord",
+    "ProjectionState",
     "ProposalEvidenceRef",
     "RetentionDecision",
     "RunEvidencePlan",
