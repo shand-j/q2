@@ -1390,7 +1390,7 @@
         "head_sha": "409d6f752afcdef546227d1ae184f028d144c9a1",
         "related_issue": null,
         "scope": "Coglabs Lark collaboration contract and routing configuration",
-        "gate_status": "Independent QA assigned; Copilot review requested (ACTOR_INELIGIBLE)"
+        "gate_status": "QA APPROVE at 409d6f7; Lead review recorded (merge held for CI + Copilot ACTOR_INELIGIBLE)"
       },
       {
         "number": 23,
@@ -1400,7 +1400,7 @@
         "head_sha": "26fccfbda98b0c07e74c3874e7de122f35515e55",
         "related_issue": 21,
         "scope": "Lark incoming-message router",
-        "gate_status": "Independent QA assigned; Copilot review requested (ACTOR_INELIGIBLE)"
+        "gate_status": "QA REQUEST CHANGES at 26fccfb (missing live group-event scope; HIGH-1 --reply-to flag defect; HIGH-2 premature dedup mark); Copilot ACTOR_INELIGIBLE"
       },
       {
         "number": 24,
@@ -1410,7 +1410,7 @@
         "head_sha": "ff9dd56363d8971931b2fbdb542cae901f231091",
         "related_issue": 22,
         "scope": "Cloud quota monitoring and reset-aware resume scheduler",
-        "gate_status": "Independent QA investigating scheduled TDM resume exit 129; Copilot review requested (ACTOR_INELIGIBLE)"
+        "gate_status": "QA REQUEST CHANGES at ff9dd56 (B1 SIGHUP exit 129 at t+6s; missed real quota pauses; false-positive resume on live Lead; uncapped 60s retry); Copilot ACTOR_INELIGIBLE"
       }
     ]
   },

@@ -74,9 +74,9 @@ Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-integr
 
 | # | Role | Owned paths | Branch / Worktree | PR & head | Status |
 |---|---|---|---|---|---|
-| 1 | QA/security reviewer — quota | Read-only review of PR #24 | detached `/root/q2-worktrees/qa-pr-24` | #24 `ff9dd56` | Investigating scheduled TDM resume exit 129 |
-| 2 | QA/security reviewer — Lark router | Read-only review of PR #23 | detached `/root/q2-worktrees/qa-pr-23` | #23 `26fccfb` | Independent QA in progress |
-| 3 | QA reviewer — Lark docs | Read-only review of PR #18 | detached `/root/q2-worktrees/qa-pr-18` | #18 `409d6f7` | Independent QA in progress |
+| 1 | QA/security reviewer — quota | Read-only review of PR #24 | detached `/root/q2-worktrees/qa-pr-24` | #24 `ff9dd56` | QA requested changes (B1 SIGHUP exit 129 at t+6s; missed real pauses; false-positive Lead resume; uncapped 60s retry) |
+| 2 | QA/security reviewer — Lark router | Read-only review of PR #23 | detached `/root/q2-worktrees/qa-pr-23` | #23 `26fccfb` | QA requested changes (missing live group scope; `--reply-to` flag defect; premature dedup mark) |
+| 3 | QA reviewer — Lark docs | Read-only review of PR #18 | detached `/root/q2-worktrees/qa-pr-18` | #18 `409d6f7` | QA approved; Lead review recorded (merge held for CI + Copilot gate) |
 | 4 | Spike #16 remediation owner | `spikes/railway-feasibility/**`, `docs/release/railway-feasibility-spike.md` | `/root/q2-worktrees/railway-feasibility-spike` (`spike/railway-feasibility`) | #19 `dce65cf` | Fixing R1 (`setsid` orphan escape), R2 (`SPIKE-10` bytes), R3 (x32 seccomp) |
 | 5 | PRD-002 Railway IaC owner | `.railway/**`, `src/qaas/deployment/**`, `tests/unit/deployment/**`, `docs/architecture/deployment*.md`, `docs/ADR/007-*` | `/root/worktrees/m1-prd-002-iac` (`feat/prd-002-railway-iac`) | Pending | Contract-backed preparation |
 | 6 | PRD-003 Temporal + persistence owner | `src/qaas/orchestration/**`, `src/qaas/persistence/**`, `src/qaas/api/**`, `migrations/**`, `tests/unit/orchestration/**`, `tests/unit/persistence/**`, `docs/architecture/orchestration*.md` | `/root/worktrees/m1-prd-003-temporal` (`feat/prd-003-temporal`) | Pending | Contract-backed preparation |
@@ -89,4 +89,5 @@ Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-integr
 1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); Issue #16 stays open and PRD-004 unreviewed execution / M1 live qualification remain blocked. Protected `coglabs` website is untouched.
 2. **PR #19 R1 fix in flight:** `setsid`/daemonized grandchildren survive `run-bounded.sh` SIGTERM/timeout at `dce65cf`; R2/R3 fixes also pending before QA re-review.
 3. **Copilot `ACTOR_INELIGIBLE`:** `POST /pulls/{N}/requested_reviewers` for `copilot-pull-request-reviewer[bot]` returns success (HTTP 201) on #18/#19/#23/#24, but GitHub leaves `reviewRequests: []` and submits no Copilot review. Treated as an unresolved merge-gate blocker on every PR until resolved by the CTO/seat admin.
-4. **PRD-002..005 incomplete:** No M1 implementation PRs opened yet; prerequisite chain, Wave 5 fresh-context QA rehearsals, export/restore, and signed M1 manifest remain pending.
+4. **Coordination PRs #23 and #24 have blocking QA findings:** PR #23 (`26fccfb`) lacks live group-event scope and has outbound `--reply-to` / premature-dedup defects; PR #24 (`ff9dd56`) SIGHUP-kills real resumes at t+6s (exit 129), misses real quota pauses, false-positives on the live Lead session, and retries every 60s uncapped. PR #18 (`409d6f7`) is QA-approved and Lead-reviewed but held for CI + Copilot gate.
+5. **PRD-002..005 incomplete:** No M1 implementation PRs opened yet; prerequisite chain, Wave 5 fresh-context QA rehearsals, export/restore, and signed M1 manifest remain pending.

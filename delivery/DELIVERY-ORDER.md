@@ -53,9 +53,9 @@ Per the Technical Lead roster on [#25](https://github.com/shand-j/q2/issues/25) 
 
 | Role | Scope / branch | Worktree | PR |
 |---|---|---|---|
-| QA/security reviewer — quota | Read-only review of `delivery/quota-recovery` | `/root/q2-worktrees/qa-pr-24` | [#24](https://github.com/shand-j/q2/pull/24) (`ff9dd56`) |
-| QA/security reviewer — Lark router | Read-only review of `ops/lark-event-router` | `/root/q2-worktrees/qa-pr-23` | [#23](https://github.com/shand-j/q2/pull/23) (`26fccfb`) |
-| QA reviewer — Lark docs | Read-only review of `ops/lark-collaboration` | `/root/q2-worktrees/qa-pr-18` | [#18](https://github.com/shand-j/q2/pull/18) (`409d6f7`) |
+| QA/security reviewer — quota | Read-only review of `delivery/quota-recovery` | `/root/q2-worktrees/qa-pr-24` | [#24](https://github.com/shand-j/q2/pull/24) (`ff9dd56`) — QA requested changes |
+| QA/security reviewer — Lark router | Read-only review of `ops/lark-event-router` | `/root/q2-worktrees/qa-pr-23` | [#23](https://github.com/shand-j/q2/pull/23) (`26fccfb`) — QA requested changes |
+| QA reviewer — Lark docs | Read-only review of `ops/lark-collaboration` | `/root/q2-worktrees/qa-pr-18` | [#18](https://github.com/shand-j/q2/pull/18) (`409d6f7`) — QA approved; Lead reviewed (merge held) |
 | Spike #16 remediation owner | `spikes/railway-feasibility/**` (`spike/railway-feasibility`) | `/root/q2-worktrees/railway-feasibility-spike` | [#19](https://github.com/shand-j/q2/pull/19) (`dce65cf`) |
 | PRD-002 Railway IaC owner | `.railway/**`, `src/qaas/deployment/**` (`feat/prd-002-railway-iac`) | `/root/worktrees/m1-prd-002-iac` | Pending |
 | PRD-003 Temporal + persistence owner | `src/qaas/orchestration/**`, `persistence/**`, `api/**` (`feat/prd-003-temporal`) | `/root/worktrees/m1-prd-003-temporal` | Pending |
