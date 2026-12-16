@@ -65,6 +65,16 @@ def run_gh(args: list[str]) -> Any:
     return json.loads(proc.stdout) if proc.stdout.strip() else None
 
 
+def is_missing_scope_error(exc: Exception) -> bool:
+    """Detect OAuth/GraphQL scope denials (auth capability, not data drift)."""
+    text = str(exc).lower()
+    return (
+        "missing required scopes" in text
+        or "insufficient_scopes" in text
+        or "not been granted the required scopes" in text
+    )
+
+
 def topo_sort(
     nodes: list[str], edges: dict[str, list[str]]
 ) -> tuple[list[str], list[str]]:
@@ -674,7 +684,13 @@ def check_live_github(
             },
         )
     except Exception as exc:
-        v.record("github_project_fields", [str(exc)])
+        if is_missing_scope_error(exc):
+            v.skip(
+                "github_project_fields",
+                f"GitHub token lacks project scope: {exc}",
+            )
+        else:
+            v.record("github_project_fields", [str(exc)])
 
     try:
         items = run_gh(
@@ -744,7 +760,13 @@ def check_live_github(
             },
         )
     except Exception as exc:
-        v.record("github_project_items", [str(exc)])
+        if is_missing_scope_error(exc):
+            v.skip(
+                "github_project_items",
+                f"GitHub token lacks project scope: {exc}",
+            )
+        else:
+            v.record("github_project_items", [str(exc)])
 
 
 def parse_args() -> argparse.Namespace:

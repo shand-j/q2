@@ -1,7 +1,7 @@
 {
-  "validated_at": "2026-12-16T02:34:07+00:00",
+  "validated_at": "2026-12-16T18:48:02+00:00",
   "validator": "scripts/delivery/validate_backlog.py",
-  "python_version": "3.14.11",
+  "python_version": "3.11.18",
   "repository": "shand-j/q2",
   "project": {
     "owner": "shand-j",
@@ -15,9 +15,9 @@
   },
   "summary": {
     "total_checks": 14,
-    "passed": 14,
+    "passed": 12,
     "failed": 0,
-    "skipped": 0,
+    "skipped": 2,
     "status": "PASS"
   },
   "checks": [
@@ -167,42 +167,18 @@
     },
     {
       "name": "github_project_fields",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "Status": [
-          "Done",
-          "In progress",
-          "Ready",
-          "Todo"
-        ],
-        "Priority": [
-          "P0",
-          "P1",
-          "P2"
-        ],
-        "Size": [
-          "L",
-          "M",
-          "S",
-          "XL",
-          "XS"
-        ]
+        "reason": "GitHub token lacks project scope: gh project field-list 5 --owner shand-j --format json failed (1): error: your authentication token is missing required scopes [read:project]\nTo request it, run:  gh auth refresh -s read:project"
       }
     },
     {
       "name": "github_project_items",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "project_items_total": 18,
-        "expected_items": 15,
-        "status_counts": {
-          "Done": 1,
-          "In progress": 4,
-          "Todo": 9,
-          "Ready": 1
-        }
+        "reason": "GitHub token lacks project scope: gh project item-list 5 --owner shand-j --format json --limit 200 failed (1): error: your authentication token is missing required scopes [read:project]\nTo request it, run:  gh auth refresh -s read:project"
       }
     }
   ]

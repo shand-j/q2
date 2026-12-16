@@ -412,8 +412,20 @@
         "branch": "feat/prd-002-railway-iac",
         "worktree": "/root/worktrees/m1-prd-002-iac",
         "authorized_by": "Technical Lead",
-        "pull_requests": [],
-        "note": "Wave 2 contract-backed preparation authorized by Technical Lead (roster on #25). Completion is gated on PRD-001 (merged), AT-002-01..04, live Railway qualification, independent QA, Lead review, and Copilot disposition."
+        "pull_requests": [
+          {
+            "number": 27,
+            "url": "https://github.com/shand-j/q2/pull/27",
+            "state": "MERGED",
+            "head_ref": "feat/prd-002-railway-iac",
+            "head_sha": "e6e2325dd4ea7eee5478b1d7cdb1689af1c50d6a",
+            "merge_commit": "71947215287de9c400720a30648803196fd09350",
+            "merged_at": "2026-12-16T09:32:43Z",
+            "relationship": "Refs #3",
+            "title": "feat(deployment): PRD-002 independent Railway instance deployment and lifecycle"
+          }
+        ],
+        "note": "PRD-002 code merged via PR #27 (merge commit 7194721, head e6e2325) on 2026-12-16T09:32:43Z after independent QA approval and green CI. Issue #3 intentionally stays OPEN / In progress: AT-002-01..04 require live Railway qualification, which remains BLOCKED on a scoped RAILWAY_TOKEN (no live deployments performed; coglabs website untouched). Completion also awaits Lead re-verification on the integrated head and Copilot disposition."
       }
     },
     {
@@ -1362,14 +1374,16 @@
           {
             "number": 19,
             "url": "https://github.com/shand-j/q2/pull/19",
-            "state": "OPEN",
+            "state": "MERGED",
             "head_ref": "spike/railway-feasibility",
-            "head_sha": "dce65cf750723b576165ea86b9f16bd9fff04a42",
+            "head_sha": "341f99e3bd02eec4e644edaf3aa84b918917f73a",
+            "merge_commit": "fb9c163fe4b8c48b00cc4601f03c2031dc7d70e2",
+            "merged_at": "2026-12-16T09:31:28Z",
             "relationship": "Refs #16",
             "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
           }
         ],
-        "note": "PR #19 passed local Docker default-deny egress proofs (LOCAL-01..09) and remediated F1/F2/F4, but independent QA re-review of dce65cf requested changes: R1 (setsid/daemonized grandchildren survive run-bounded.sh SIGTERM/timeout), R2 (SPIKE-10 emittedBytes off-by-one), R3 (x32 syscall bit hardening in seccomp-exec.c). Remediation is in flight. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched). PRD-004 unreviewed execution remains blocked."
+        "note": "PR #19 merged 2026-12-16T09:31:28Z (merge commit fb9c163, head 341f99e) after independent QA re-review approved the R1 (setsid/daemonized-grandchild reaping), R2 (SPIKE-10 emittedBytes count), R3 (x32 seccomp bit), and R4 (bounded readiness waits) remediations, plus the LOCAL-06 setsid regression. Local Docker proofs LOCAL-01..09 pass with committed evidence. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched); issue #16 intentionally stays OPEN until live gates run. PRD-004 unreviewed execution remains blocked."
       }
     }
   ],
@@ -1410,7 +1424,27 @@
         "head_sha": "ff9dd56363d8971931b2fbdb542cae901f231091",
         "related_issue": 22,
         "scope": "Cloud quota monitoring and reset-aware resume scheduler",
-        "gate_status": "QA REQUEST CHANGES at ff9dd56 (B1 SIGHUP exit 129 at t+6s; missed real quota pauses; false-positive resume on live Lead; uncapped 60s retry); Copilot ACTOR_INELIGIBLE"
+        "gate_status": "QA REQUEST CHANGES at ff9dd56 (B1 SIGHUP exit 129 at t+6s; missed real quota pauses; false-positive resume on live Lead; uncapped 60s retry); fix in flight; Copilot ACTOR_INELIGIBLE"
+      },
+      {
+        "number": 28,
+        "url": "https://github.com/shand-j/q2/pull/28",
+        "state": "OPEN",
+        "head_ref": "feat/prd-005-evidence",
+        "head_sha": "45920e6ca8ce674a4e60450fbb4bacdb339f98fe",
+        "related_issue": 6,
+        "scope": "PRD-005 evidence bundles, artifact storage, and run history preparation",
+        "gate_status": "CI RED (pytest basename collision); fix in flight; Copilot ACTOR_INELIGIBLE"
+      },
+      {
+        "number": 29,
+        "url": "https://github.com/shand-j/q2/pull/29",
+        "state": "OPEN",
+        "head_ref": "feat/prd-004-sandbox-broker",
+        "head_sha": "17fe2345d4b22d4aee6c90e8fa9410d6a44252fc",
+        "related_issue": 5,
+        "scope": "PRD-004 Railway Sandbox broker with fail-closed trust and durable state",
+        "gate_status": "CI green; awaiting independent QA review; unreviewed live execution stays hard-gated on PRD-003 plus live spike #16 (SPIKE-01..12 blocked on RAILWAY_TOKEN); Copilot ACTOR_INELIGIBLE"
       }
     ]
   },
