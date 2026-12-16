@@ -123,17 +123,17 @@ Delivery tracking docs (`m1-readiness.md`, `prd-issue-map.json`, `backlog-valida
 | 2 | Integration, Backlog & Release owner | `delivery/m1-lead-integration` | This sync + checkpoint |
 | 3 | PRD-002 Railway IaC owner | #27 merged `7194721` | Code merged; AT-002 live gates blocked on `RAILWAY_TOKEN` |
 | 4 | PRD-003 Temporal + persistence owner | `feat/prd-003-temporal` | New implementation in flight; no PR yet |
-| 5 | PRD-004 Sandbox broker owner | #29 `17fe234` | Open, CI green, awaiting independent QA |
-| 6 | PRD-005 Evidence owner | #28 `460aeb7` | Open, CI green, QA approved (fix for pytest basename collision landed); merge blocked on Copilot |
+| 5 | PRD-004 Sandbox broker owner | #29 `17fe234` | Open, CI green, QA + Lead approved at `17fe234`; merge blocked on Copilot `ACTOR_INELIGIBLE`, PRD-003 implementation, and live spike #16 gates |
+| 6 | PRD-005 Evidence owner | #28 `460aeb7` | Open, CI green, QA + Lead approved (fix for pytest basename collision landed); merge blocked on Copilot `ACTOR_INELIGIBLE` |
 | 7 | Spike #16 remediation owner | #19 merged `fb9c163` | R1–R4 merged but QA approval of head `341f99e` unrecorded; retrospective QA in flight; live `SPIKE-01..12` blocked |
 | 8 | Quota-recovery owner | #24 `ff9dd56` | QA changes requested (B1 SIGHUP exit 129 et al.), fix in flight |
 | 9 | Lark collaboration owner | #18 `409d6f7` | QA-approved, Lead-reviewed; held for CI + Copilot |
-| 10 | Lark event-router owner | #23 `716a510` | QA-approved at `7779fe4e`; extended fixes at `716a510` pending QA re-review; merge blocked on live group scope + Copilot |
-| 11 | Independent QA/security reviewer | read-only reviews | Re-review queue: #23 (head `716a510`), #29; retrospective QA of spike head via #16; PR #33 review returned REQUEST CHANGES (fixed in this branch) |
+| 10 | Lark event-router owner | #23 `716a510` | QA-approved at `7779fe4e` and re-approved at `716a510` (2026-12-16T19:14Z, no blocking findings); merge blocked on live group scope + Copilot |
+| 11 | Independent QA/security reviewer | read-only reviews | Retrospective QA of spike head via #16; PR #33 review returned REQUEST CHANGES (fixed in this branch) |
 | 12 | Acceptance harness + release manifest tooling owner | tooling branches | In flight under Lead orchestration |
 
 ### Current Release Blockers
 
 1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); AT-002/003/004/005 live gates, rehearsals, and M1 sign-off blocked. No live Railway evidence exists or is claimed. Protected `coglabs` website untouched.
 2. **Copilot `ACTOR_INELIGIBLE` seat blocker:** repo collaborators verified (`gh api repos/shand-j/q2/collaborators` — no Copilot reviewer seat); `reviewRequests` verified empty on #29. Merge gate blocked on every PR until the CTO/seat admin resolves it.
-3. **Open PRs needing fixes/QA:** #24 (QA changes requested, fix in flight), #23 (QA-approved at `7779fe4e`; head advanced to `716a510`, QA re-review pending), #18 (approved, held for CI + Copilot), #29 (CI green, awaiting QA), #28 (CI green at `460aeb7`, QA approved; held for Copilot).
+3. **Open PRs needing fixes/QA:** #24 (QA changes requested, fix in flight), #23 (QA-approved at `7779fe4e` and re-approved at `716a510`; merge blocked on live group scope + Copilot), #18 (approved, held for CI + Copilot), #29 (CI green, QA + Lead approved at `17fe234`; held for Copilot + PRD-003 + live spike #16 gates), #28 (CI green at `460aeb7`, QA + Lead approved; held for Copilot).
