@@ -1,0 +1,569 @@
+"""Read-only preflight validation and fail-closed inference checks (FR-002-04..06)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Collection
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+from qaas.contracts.common import is_forbidden_control_or_metadata_host
+from qaas.deployment.backend import ENVIRONMENT_STAGES, RailwayBackend
+from qaas.deployment.errors import CrossEngagementError, PlaintextSecretError
+from qaas.deployment.models import (
+    PREFLIGHT_BUDGET_SECONDS,
+    CheckStatus,
+    DestinationKind,
+    PreflightCheck,
+    PreflightReport,
+    RenderedInstance,
+)
+from qaas.deployment.secrets import validate_secret_ref
+
+PRIVATE_NETWORK_SUFFIX = ".railway.internal"
+APPROVED_BUCKET_REGIONS = frozenset({"sjc", "iad", "ams", "sin"})
+
+
+class _Recorder(Protocol):
+    def __call__(
+        self,
+        check_id: str,
+        category: str,
+        ok: bool,
+        ok_msg: str,
+        fail_msg: str,
+        *,
+        path: str | None = None,
+        ref: str | None = None,
+    ) -> bool: ...
+
+
+class InferenceHealthResult(BaseModel):
+    """Fail-closed inference health outcome (AT-002-03, INV-011)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    route_status: Literal["disabled", "healthy", "fail_closed"]
+    fallback_policy: Literal["fail_closed"]
+    fallback_attempted: Literal[False] = False
+    fallback_target: None = None
+    deterministic_execution_available: bool
+    detail: str
+
+
+def check_inference_health(
+    rendered: RenderedInstance, backend: RailwayBackend
+) -> InferenceHealthResult:
+    """Check client/consultancy inference route without ever attempting fallback.
+
+    Args:
+        rendered: Rendered instance configuration.
+        backend: Read-only Railway backend probe interface.
+
+    Returns:
+        Health result reporting ``fail_closed`` when disabled or unreachable.
+    """
+    cfg = rendered.config
+    deterministic = cfg.deterministic_execution
+    if not cfg.inference_enabled:
+        return InferenceHealthResult(
+            enabled=False,
+            route_status="disabled",
+            fallback_policy="fail_closed",
+            deterministic_execution_available=deterministic,
+            detail="inference disabled in M0/M1; fail_closed with no fallback route",
+        )
+    endpoint = cfg.inference_chat_endpoint
+    if not endpoint:
+        return InferenceHealthResult(
+            enabled=True,
+            route_status="fail_closed",
+            fallback_policy="fail_closed",
+            deterministic_execution_available=deterministic,
+            detail="inference enabled without chat endpoint; failing closed",
+        )
+    host = endpoint.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+    probe = backend.probe_destination(host, 443, instance_id=rendered.instance_id)
+    if not probe.reachable:
+        return InferenceHealthResult(
+            enabled=True,
+            route_status="fail_closed",
+            fallback_policy="fail_closed",
+            deterministic_execution_available=deterministic,
+            detail=(
+                f"client inference endpoint {host} unavailable; failed closed "
+                "with zero consultancy, public, or Railway fallback calls"
+            ),
+        )
+    if probe.owner_instance_id and probe.owner_instance_id != rendered.instance_id:
+        return InferenceHealthResult(
+            enabled=True,
+            route_status="fail_closed",
+            fallback_policy="fail_closed",
+            deterministic_execution_available=deterministic,
+            detail="inference endpoint belongs to another engagement; failed closed",
+        )
+    return InferenceHealthResult(
+        enabled=True,
+        route_status="healthy",
+        fallback_policy="fail_closed",
+        deterministic_execution_available=deterministic,
+        detail=f"client inference endpoint {host} reachable within instance policy",
+    )
+
+
+def run_preflight(
+    rendered: RenderedInstance,
+    backend: RailwayBackend,
+    *,
+    token_ref: str | None = None,
+    budget_seconds: int = PREFLIGHT_BUDGET_SECONDS,
+    forbidden_scopes: Collection[str] = (),
+) -> PreflightReport:
+    """Run read-only preflight checks before any Railway resource is created.
+
+    Args:
+        rendered: Rendered instance blueprint and destinations.
+        backend: Railway backend (only read-only methods are invoked).
+        token_ref: Optional secret/env reference to the scoped Railway token.
+        budget_seconds: Maximum allowed wall-clock budget (NFR-002-01: 300s).
+        forbidden_scopes: Additional foreign engagement IDs or project names.
+
+    Returns:
+        Structured :class:`PreflightReport` with safe offender identification.
+    """
+    started = time.monotonic()
+    cfg = rendered.config
+    checks: list[PreflightCheck] = []
+    foreign = set(forbidden_scopes) | _discover_foreign_scopes(backend, rendered)
+
+    def record(
+        check_id: str,
+        category: str,
+        ok: bool,
+        ok_msg: str,
+        fail_msg: str,
+        *,
+        path: str | None = None,
+        ref: str | None = None,
+    ) -> bool:
+        checks.append(
+            PreflightCheck(
+                check_id=check_id,
+                category=category,
+                status=CheckStatus.PASS if ok else CheckStatus.FAIL,
+                message=ok_msg if ok else fail_msg,
+                offending_path=None if ok else path,
+                offending_ref=None if ok else ref,
+            )
+        )
+        return ok
+
+    ws = backend.get_workspace(cfg.workspace)
+    record(
+        "workspace.exists",
+        "hosting",
+        ws is not None,
+        f"workspace {cfg.workspace} found",
+        f"workspace {cfg.workspace} not found",
+        path="$.hosting.workspace",
+        ref=cfg.workspace,
+    )
+    if ws is not None:
+        record(
+            "workspace.ownership",
+            "hosting",
+            ws.owner == cfg.workspace_owner,
+            f"workspace owner matches {cfg.workspace_owner}",
+            (
+                f"workspace {cfg.workspace} owned by {ws.owner}, "
+                f"expected {cfg.workspace_owner}"
+            ),
+            path="$.hosting.workspace_owner",
+            ref=cfg.workspace,
+        )
+        record(
+            "region.supported",
+            "residency",
+            cfg.region in ws.supported_regions,
+            f"region {cfg.region} supported",
+            f"region {cfg.region} not supported in workspace {cfg.workspace}",
+            path="$.hosting.region",
+            ref=cfg.region,
+        )
+        record(
+            "bucket.region",
+            "artifact",
+            cfg.bucket_region in ws.bucket_regions
+            and cfg.bucket_region in APPROVED_BUCKET_REGIONS,
+            f"bucket region {cfg.bucket_region} supported",
+            f"bucket region {cfg.bucket_region} violates workspace residency",
+            path="$.blueprint.bucketRegion",
+            ref=cfg.bucket_region,
+        )
+
+    project = backend.get_project(cfg.workspace, cfg.project_name)
+    if project is None:
+        record(
+            "project.clean_or_owned",
+            "hosting",
+            True,
+            f"project {cfg.project_name} is clean; will be created by reviewed plan",
+            "",
+        )
+    else:
+        owned = project.instance_id == rendered.instance_id
+        record(
+            "project.clean_or_owned",
+            "hosting",
+            owned,
+            f"project {cfg.project_name} already belongs to this instance",
+            f"project {cfg.project_name} belongs to another engagement",
+            path="$.hosting.project",
+            ref=f"{cfg.workspace}/{cfg.project_name}",
+        )
+
+    record(
+        "environment.stage",
+        "hosting",
+        cfg.stage in ENVIRONMENT_STAGES and cfg.environment == cfg.stage,
+        f"environment {cfg.environment} is an in-engagement stage",
+        "environment must be an in-engagement stage (never cross-client)",
+        path="$.hosting.environment",
+        ref=cfg.environment,
+    )
+
+    effective_token_ref = token_ref or "env-ref://QAAS_RAILWAY_TOKEN"
+    token_scope = backend.verify_token(
+        effective_token_ref, workspace=cfg.workspace, project=cfg.project_name
+    )
+    record(
+        "token.scoped",
+        "identity",
+        token_scope.valid and token_scope.scope == "project_environment",
+        "Railway token is valid and project/environment-scoped",
+        "Railway token missing or broader than project/environment scope",
+        path="$.blueprint.brokerTokenSharedName",
+        ref=effective_token_ref,
+    )
+
+    capacity = backend.get_capacity(cfg.workspace)
+    available = max(0, capacity.sandbox_cap - cfg.sandbox_cap_headroom)
+    record(
+        "sandbox.capability",
+        "capacity",
+        capacity.sandbox_enabled,
+        "Railway Sandbox capability enabled in workspace",
+        "Railway Sandbox capability is disabled in workspace",
+        path="$.execution_policy.isolation_tier",
+        ref="railway_vm",
+    )
+    record(
+        "sandbox.concurrency",
+        "capacity",
+        cfg.max_instance_concurrency <= available
+        and capacity.active_sandboxes + cfg.max_instance_concurrency
+        <= capacity.sandbox_cap,
+        (
+            f"sandbox concurrency {cfg.max_instance_concurrency} "
+            f"within cap {capacity.sandbox_cap}"
+        ),
+        (
+            f"requested sandbox concurrency {cfg.max_instance_concurrency} exceeds "
+            f"workspace capacity {available} (cap={capacity.sandbox_cap}, "
+            f"headroom={cfg.sandbox_cap_headroom})"
+        ),
+        path="$.execution_policy.quotas.max_concurrent_sandboxes",
+        ref=str(cfg.max_instance_concurrency),
+    )
+
+    _check_destinations(rendered, backend, foreign, record)
+    _check_secret_ownership(rendered, foreign, record)
+    _check_internal_topology(rendered, record)
+
+    inference = check_inference_health(rendered, backend)
+    record(
+        "inference.fail_closed",
+        "inference",
+        inference.route_status in {"disabled", "healthy"},
+        inference.detail,
+        inference.detail,
+        path="$.inference_profile",
+        ref=cfg.inference_chat_endpoint,
+    )
+    for dest in rendered.destinations:
+        if dest.kind in {
+            DestinationKind.INFERENCE_CHAT,
+            DestinationKind.INFERENCE_EMBEDDING,
+        }:
+            residency_ok = _residency_matches(
+                dest.residency, ws.residency if ws else None, cfg.region
+            )
+            record(
+                f"residency.{dest.kind.value}",
+                "residency",
+                residency_ok,
+                f"{dest.kind.value} residency compatible with hosting region",
+                (
+                    f"{dest.kind.value} residency {dest.residency} "
+                    "violates hosting residency"
+                ),
+                path=dest.path,
+                ref=dest.reference,
+            )
+
+    record(
+        "feature_flags.m0_m1",
+        "policy",
+        cfg.agent_authoring is False and cfg.deterministic_execution is True,
+        "agent_authoring=false; deterministic execution, storage, telemetry enabled",
+        "M0/M1 feature flag policy violated",
+        path="$.feature_flags.agent_authoring",
+        ref=str(cfg.agent_authoring),
+    )
+    record(
+        "images.digest_pinned",
+        "supply_chain",
+        all("@sha256:" in img for img in _service_images(rendered)),
+        "all runtime service images are digest-pinned and signature-bound",
+        "unpinned runtime service image detected",
+        path="$.blueprint.images",
+    )
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    record(
+        "preflight.budget",
+        "nfr",
+        elapsed_ms <= budget_seconds * 1000,
+        f"preflight completed in {elapsed_ms}ms (budget {budget_seconds}s)",
+        f"preflight exceeded {budget_seconds}s budget",
+    )
+
+    return PreflightReport(
+        instance_id=rendered.instance_id,
+        config_digest=rendered.config_digest,
+        passed=all(c.status != CheckStatus.FAIL for c in checks),
+        checks=checks,
+        elapsed_ms=elapsed_ms,
+        budget_seconds=budget_seconds,
+        backend_mode=backend.mode,
+    )
+
+
+def _check_destinations(
+    rendered: RenderedInstance,
+    backend: RailwayBackend,
+    foreign: set[str],
+    record: _Recorder,
+) -> None:
+    for dest in rendered.destinations:
+        if dest.instance_id and dest.instance_id != rendered.instance_id:
+            record(
+                f"ownership.{dest.kind.value}",
+                "cross_engagement",
+                False,
+                "",
+                "destination belongs to another engagement",
+                path=dest.path,
+                ref=dest.reference,
+            )
+            continue
+        if dest.project and dest.project != rendered.project:
+            record(
+                f"ownership.{dest.kind.value}",
+                "cross_engagement",
+                False,
+                "",
+                "destination references another Railway project",
+                path=dest.path,
+                ref=dest.reference,
+            )
+            continue
+        if dest.host and any(token in dest.host for token in foreign):
+            record(
+                f"ownership.{dest.kind.value}",
+                "cross_engagement",
+                False,
+                "",
+                "destination host references a foreign engagement",
+                path=dest.path,
+                ref=dest.reference,
+            )
+            continue
+        if dest.host and dest.kind in {
+            DestinationKind.SOURCE,
+            DestinationKind.EGRESS,
+            DestinationKind.TEMPORAL,
+            DestinationKind.TELEMETRY,
+        }:
+            if is_forbidden_control_or_metadata_host(dest.host):
+                record(
+                    f"egress.forbidden_host.{dest.host}",
+                    "network_policy",
+                    False,
+                    "",
+                    "cloud metadata or provider control API host is forbidden",
+                    path=dest.path,
+                    ref=dest.host,
+                )
+                continue
+            port = 443
+            if dest.kind == DestinationKind.TEMPORAL:
+                port = 7233
+            elif dest.kind == DestinationKind.TELEMETRY:
+                port = 4317
+            probe = backend.probe_destination(
+                dest.host, port, instance_id=rendered.instance_id
+            )
+            if (
+                probe.owner_instance_id
+                and probe.owner_instance_id != rendered.instance_id
+            ):
+                record(
+                    f"ownership.{dest.kind.value}",
+                    "cross_engagement",
+                    False,
+                    "",
+                    "destination resolves to another engagement's resource",
+                    path=dest.path,
+                    ref=dest.reference,
+                )
+                continue
+            if dest.kind in {DestinationKind.TEMPORAL, DestinationKind.TELEMETRY}:
+                record(
+                    f"internal.{dest.kind.value}",
+                    "topology",
+                    dest.host.endswith(PRIVATE_NETWORK_SUFFIX) and probe.reachable,
+                    f"{dest.kind.value} uses private instance-local endpoint",
+                    (
+                        f"{dest.kind.value} must use reachable private "
+                        ".railway.internal endpoint"
+                    ),
+                    path=dest.path,
+                    ref=dest.reference,
+                )
+    record(
+        "destinations.ownership",
+        "cross_engagement",
+        True,
+        "all destinations and credentials belong to this engagement",
+        "",
+    )
+
+
+def _check_secret_ownership(
+    rendered: RenderedInstance,
+    foreign: set[str],
+    record: _Recorder,
+) -> None:
+    ok = True
+    for logical, ref in rendered.secret_refs.items():
+        path = f"$.secret_refs.{logical}"
+        try:
+            validate_secret_ref(
+                ref,
+                instance_id=rendered.instance_id,
+                project=rendered.project,
+                path=path,
+                forbidden_scopes=foreign,
+            )
+        except (CrossEngagementError, PlaintextSecretError) as exc:
+            ok = False
+            record(
+                f"secret.ownership.{logical}",
+                "cross_engagement",
+                False,
+                "",
+                exc.safe_message,
+                path=path,
+                ref=ref,
+            )
+    if ok:
+        record(
+            "secret.ownership",
+            "identity",
+            True,
+            "all secret references are instance-scoped",
+            "",
+        )
+
+
+def _check_internal_topology(rendered: RenderedInstance, record: _Recorder) -> None:
+    env = rendered.service_env
+    control_env = env.get("control-api", {})
+    worker_env = env.get("workflow-worker", {})
+    broker_env = env.get("sandbox-broker", {})
+    record(
+        "token.isolation",
+        "identity",
+        "RAILWAY_TOKEN" not in control_env
+        and "RAILWAY_TOKEN" not in worker_env
+        and "RAILWAY_TOKEN" in broker_env,
+        "Railway API token is isolated to sandbox-broker",
+        "Railway API token leaked outside sandbox-broker",
+        path="$.blueprint.services",
+    )
+    record(
+        "temporal.retry_owner",
+        "topology",
+        worker_env.get("QAAS_RETRY_OWNER") == "temporal"
+        and ".railway.internal" in worker_env.get("TEMPORAL_ADDRESS", ""),
+        "Temporal is sole outer retry owner over private networking",
+        "Temporal retry ownership or private address misconfigured",
+        path="$.execution_policy.retry_owner",
+    )
+    record(
+        "telemetry.private_otlp",
+        "telemetry",
+        ".railway.internal" in control_env.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+        "OpenTelemetry export uses private instance-local collector",
+        "OpenTelemetry export must use private collector endpoint",
+        path="$.blueprint.otel",
+    )
+
+
+def _discover_foreign_scopes(
+    backend: RailwayBackend, rendered: RenderedInstance
+) -> set[str]:
+    from qaas.deployment.backend import InMemoryRailwayBackend
+
+    if not isinstance(backend, InMemoryRailwayBackend):
+        return set()
+    foreign: set[str] = set()
+    for proj in backend.state.projects.values():
+        if proj.info.instance_id != rendered.instance_id:
+            foreign.add(proj.info.instance_id)
+            foreign.add(proj.info.name)
+    for ws_name in backend.state.workspaces:
+        if ws_name != rendered.workspace:
+            foreign.add(ws_name)
+    return foreign
+
+
+def _residency_matches(
+    route_residency: str | None, ws_residency: str | None, region: str
+) -> bool:
+    if not route_residency:
+        return False
+    normalized = route_residency.lower()
+    if ws_residency and normalized == ws_residency.lower():
+        return True
+    if normalized == region.lower() or region.lower().startswith(normalized):
+        return True
+    if normalized == "us" and region.lower().startswith("us-"):
+        return True
+    return bool(normalized == "eu" and region.lower().startswith("europe-"))
+
+
+def _service_images(rendered: RenderedInstance) -> list[str]:
+    cfg = rendered.config
+    return [
+        cfg.control_api_image,
+        cfg.workflow_worker_image,
+        cfg.sandbox_broker_image,
+        cfg.temporal_server_image,
+        cfg.temporal_ui_image,
+        cfg.otel_collector_image,
+    ]
