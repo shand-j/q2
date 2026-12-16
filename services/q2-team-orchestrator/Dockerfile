@@ -31,7 +31,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     XDG_CONFIG_HOME=/var/lib/q2/config \
     KIMI_DISABLE_TELEMETRY=1 \
     KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12 \
-    LARK_APP_ID=cli_abab0ccd05b8de27
+    LARK_APP_ID=cli_abab0ccd05b8de27 \
+    RAILWAY_RUN_UID=0
 
 # Install system dependencies: git, Python, pip, GitHub CLI, and curl for uv.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -39,6 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     gh \
+    gosu \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*

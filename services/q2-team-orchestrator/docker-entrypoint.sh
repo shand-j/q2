@@ -1,9 +1,12 @@
 #!/bin/bash
 set -e
 
-# The Railway-supplied persistent volume is mounted at /var/lib/q2 and is
-# root-owned when first attached. Fix ownership so the runtime user can write
-# state and OAuth credentials, then drop privileges before running Node.
-chown -R q2:q2 /var/lib/q2
+# Railway persistent volumes are mounted as root. When running as root, fix
+# ownership of the data directory so the runtime user can persist state and
+# OAuth credentials, then drop to the q2 user before starting Node.
+if [[ "$(id -u)" == "0" ]]; then
+    chown -R q2:q2 /var/lib/q2
+    exec gosu q2:q2 node dist/src/index.js "$@"
+fi
 
-exec setpriv --reuid=q2 --regid=q2 --clear-groups -- node dist/src/index.js "$@"
+exec node dist/src/index.js "$@"
