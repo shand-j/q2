@@ -202,6 +202,19 @@ class ResumeExecutor:
     ) -> dict[str, Any]:
         """Execute pre-flight checks and dispatch to API or PTY resume."""
         root = Path(session.workspace_root)
+        resolved = root.resolve()
+        if (
+            resolved == Path("/root/q-agent")
+            or Path("/root/q-agent") in resolved.parents
+        ):
+            return {
+                "session_id": session.session_id,
+                "returncode": -1,
+                "verified": False,
+                "skipped": True,
+                "retryable": False,
+                "reason": "forbidden legacy workspace",
+            }
         if not root.is_dir():
             return {
                 "session_id": session.session_id,

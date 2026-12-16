@@ -1,3 +1,4 @@
+import json
 import os
 import urllib.error
 from datetime import UTC, datetime, timedelta
@@ -367,6 +368,9 @@ def test_stale_jobs_cancelled_when_goal_completes_or_resumes(
     session_dir, session = session_factory(fixture="wire_quota_paused.jsonl")
     wire = session_dir / "agents" / "main" / "wire.jsonl"
     session.is_running = False
+    role_map = tmp_path / "roles.json"
+    role_map.write_text(json.dumps({session.session_id: "tdm"}))
+    scheduler.role_map_path = role_map
     registry = Registry(sessions={session.session_id: session})
     job = _due_job(
         scheduler, registry, session.session_id, datetime.now(UTC) + timedelta(hours=1)
@@ -421,12 +425,39 @@ def test_tick_with_usage_schedules_only_paused_not_active_or_completed(
     tdm_id = "session_84bc88ca-797f-4f2f-9241-e503e8513602"
     paused_id = "session_3e43351c-51b1-4b36-8bfb-627799bbca5c"
 
-    session_factory(
-        "session_987943b8-74b2-4429-966f-e915d5f595fc",
-        fixture="wire_active_with_quoted_tool_result.jsonl",
-    )
+    session_factory(lead_id, fixture="wire_active_with_quoted_tool_result.jsonl")
     session_factory(tdm_id, fixture="wire_completed_with_quoted_tool_result.jsonl")
     session_factory(paused_id, fixture="wire_quota_paused.jsonl")
+    unregistered_id = "session_unregistered_paused"
+    session_factory(unregistered_id, fixture="wire_quota_paused.jsonl")
+    session_factory(
+        "session_legacy_paused",
+        fixture="wire_quota_paused.jsonl",
+    )
+    kimi_dir = tmp_path / ".kimi-code"
+    kimi_dir.mkdir(parents=True, exist_ok=True)
+    (kimi_dir / "session_index.jsonl").write_text(
+        json.dumps(
+            {
+                "sessionId": "session_legacy_paused",
+                "sessionDir": str(
+                    tmp_path / "sessions" / "wd_test" / "session_legacy_paused"
+                ),
+                "workDir": "/root/q-agent",
+            }
+        )
+        + "\n"
+    )
+    (kimi_dir / "quota-roles.json").write_text(
+        json.dumps(
+            {
+                lead_id: "lead",
+                tdm_id: "tdm",
+                paused_id: "worker",
+                "session_legacy_paused": "worker",
+            }
+        )
+    )
 
     notifier = FakeNotifier()
     scheduler = _make_scheduler(tmp_path, notifier=notifier)
@@ -476,6 +507,8 @@ def test_tick_with_usage_schedules_only_paused_not_active_or_completed(
     target_sessions = {j.session_id for j in registry.jobs.values()}
     assert lead_id not in target_sessions
     assert tdm_id not in target_sessions
+    assert unregistered_id not in target_sessions
+    assert "session_legacy_paused" not in target_sessions
     assert target_sessions == {paused_id}
     job = next(iter(registry.jobs.values()))
     reset_dt = datetime.fromisoformat(job.scheduled_for)
@@ -665,6 +698,33 @@ def test_run_due_jobs_handles_resume_error_and_non_retryable_block(
     scheduler._run_due_jobs(registry)
     assert job2.status == ResumeStatus.BLOCKED
     assert len(notifier.blocked) == 1
+
+
+def test_schedule_resume_tolerates_small_provider_reset_fluctuation(
+    tmp_path: Path,
+) -> None:
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier)
+    registry = Registry()
+    first = QuotaState(
+        session_id="session_abc",
+        quota_type=QuotaType.FIVE_HOUR,
+        detected_at="2026-12-16T02:00:00+00:00",
+        reset_at="2026-12-16T05:31:35+00:00",
+        provider_message="5-hour limit",
+    )
+    fluctuated = QuotaState(
+        session_id="session_abc",
+        quota_type=QuotaType.FIVE_HOUR,
+        detected_at="2026-12-16T02:01:00+00:00",
+        reset_at="2026-12-16T05:31:34+00:00",
+        provider_message="5-hour limit",
+    )
+    job1 = scheduler._schedule_resume(registry, first)
+    job2 = scheduler._schedule_resume(registry, fluctuated)
+    assert job1 is job2
+    assert job1 is not None and job1.status == ResumeStatus.SCHEDULED
+    assert len(notifier.scheduled) == 1
 
 
 def test_run_loop_ticks_until_interrupted(tmp_path: Path, monkeypatch: Any) -> None:

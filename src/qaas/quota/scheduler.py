@@ -35,6 +35,9 @@ from qaas.quota.server import (
 
 logger = logging.getLogger(__name__)
 
+FORBIDDEN_WORKSPACE_ROOTS: Final[tuple[str, ...]] = ("/root/q-agent",)
+RESET_SUPERSEDE_TOLERANCE_SECONDS: Final[float] = 30.0
+
 _ROLE_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
     (r"technical\s+delivery\s+manager|delivery-quota-recovery|\btdm\b", "tdm"),
     (r"technical\s+lead|technical-lead\.txt|\blead\s+the\s+clean\b", "lead"),
@@ -188,6 +191,24 @@ class QuotaScheduler:
         except OSError:
             return False
         return os.path.realpath(cwd) == os.path.realpath(workspace_root)
+
+    @staticmethod
+    def _is_forbidden_workspace(workspace_root: str) -> bool:
+        """Return True for legacy workspaces that must never be resumed."""
+        if not workspace_root:
+            return False
+        resolved = os.path.realpath(workspace_root)
+        return any(
+            resolved == root or resolved.startswith(f"{root}/")
+            for root in FORBIDDEN_WORKSPACE_ROOTS
+        )
+
+    def _is_registered_role(self, session_id: str) -> bool:
+        """Return True if the session is registered in the role map or env."""
+        if session_id in self._load_role_map():
+            return True
+        env_sid = os.environ.get("KIMI_CODE_SESSION_ID")
+        return env_sid is not None and session_id == env_sid
 
     def _utc_now(self) -> datetime:
         """Return the current UTC datetime."""
@@ -431,6 +452,24 @@ class QuotaScheduler:
         if existing is not None:
             return existing
 
+        new_reset = parse_timestamp(quota.reset_at)
+        for other in registry.jobs.values():
+            if (
+                other.session_id == quota.session_id
+                and other.job_id != job_id
+                and other.status
+                in (ResumeStatus.SCHEDULED, ResumeStatus.FAILED, ResumeStatus.RUNNING)
+            ):
+                other_reset = parse_timestamp(other.scheduled_for)
+                if (
+                    new_reset is not None
+                    and other_reset is not None
+                    and other.quota_type == quota.quota_type
+                    and abs((other_reset - new_reset).total_seconds())
+                    <= RESET_SUPERSEDE_TOLERANCE_SECONDS
+                ):
+                    return other
+
         now = self._utc_now().isoformat()
         job = ResumeJob(
             job_id=job_id,
@@ -473,7 +512,11 @@ class QuotaScheduler:
             if session is None:
                 self._cancel_job(job, "session no longer exists")
                 continue
-            if session.goal_state in ("complete", "cleared", "none"):
+            if self._is_forbidden_workspace(session.workspace_root):
+                self._cancel_job(job, "forbidden legacy workspace")
+            elif not self._is_registered_role(job.session_id):
+                self._cancel_job(job, "session is not a registered role")
+            elif session.goal_state in ("complete", "cleared", "none"):
                 self._cancel_job(job, f"goal is {session.goal_state}")
             elif session.is_running or session.goal_state == "active":
                 self._cancel_job(job, "session resumed or is running")
@@ -568,6 +611,9 @@ class QuotaScheduler:
             session = registry.sessions.get(job.session_id)
             if session is None:
                 self._cancel_job(job, "session not found")
+                continue
+            if self._is_forbidden_workspace(session.workspace_root):
+                self._cancel_job(job, "forbidden legacy workspace")
                 continue
             holder = get_live_lock_holder(
                 self.kimi_dir, session.session_id, session.workspace_root
@@ -667,6 +713,10 @@ class QuotaScheduler:
 
             active_quota_ids: set[str] = set()
             for session in list(registry.sessions.values()):
+                if self._is_forbidden_workspace(session.workspace_root):
+                    continue
+                if not self._is_registered_role(session.session_id):
+                    continue
                 quota = detect_quota_pause(
                     session, self.session_base_dir, usage=usage, now=now
                 )

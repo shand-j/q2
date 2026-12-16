@@ -96,6 +96,26 @@ def test_jitter_varies_and_is_not_constant_60_seconds() -> None:
     assert all(60.0 <= j <= 120.0 for j in jitters)
 
 
+def test_jitter_seed_keeps_preventive_schedule_stable_across_polls() -> None:
+    provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)
+    t1 = datetime(2026, 12, 16, 2, 50, 27, 123456, tzinfo=UTC)
+    t2 = datetime(2026, 12, 16, 2, 51, 28, 654321, tzinfo=UTC)
+    r1 = compute_reset_at(
+        QuotaType.FIVE_HOUR, t1, provider_reset_at=provider, jitter_seed="s1:limit5h"
+    )
+    r2 = compute_reset_at(
+        QuotaType.FIVE_HOUR, t2, provider_reset_at=provider, jitter_seed="s1:limit5h"
+    )
+    assert r1 == r2
+
+
+def test_slightly_past_provider_reset_does_not_fall_back_five_hours() -> None:
+    detected = datetime(2026, 12, 16, 5, 32, 0, tzinfo=UTC)
+    provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)
+    reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, provider_reset_at=provider)
+    assert reset < detected + timedelta(minutes=5)
+
+
 def test_naive_and_aware_datetimes_never_raise_type_error() -> None:
     naive_detected = datetime(2026, 12, 15, 22, 52, 20)
     aware_provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)

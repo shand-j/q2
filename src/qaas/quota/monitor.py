@@ -369,7 +369,10 @@ def detect_quota_pause(
             if reset_dt is None:
                 return None
             reset_at = compute_reset_at(
-                latest.quota_type, current, provider_reset_at=reset_dt
+                latest.quota_type,
+                current,
+                provider_reset_at=reset_dt,
+                jitter_seed=f"{session.session_id}:{latest.source_key}",
             )
             return QuotaState(
                 session_id=session.session_id,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -88,12 +89,18 @@ def _from_epoch(value: float) -> datetime | None:
         return None
 
 
-def _add_jitter(dt: datetime, detected_at: datetime) -> datetime:
-    """Add a deterministic 60-120s offset from untruncated reset + detection."""
+def _add_jitter(
+    dt: datetime, detected_at: datetime, jitter_seed: str | None = None
+) -> datetime:
+    """Add a deterministic 60-120s offset from untruncated reset + seed."""
     base = normalize_utc(dt)
-    detected = normalize_utc(detected_at)
     span = _JITTER_SECONDS_MAX - _JITTER_SECONDS_MIN + 1
-    mixed = int(base.timestamp() * 1000) ^ (int(detected.timestamp() * 1_000_000) * 31)
+    if jitter_seed is not None:
+        seed = int.from_bytes(hashlib.sha256(jitter_seed.encode()).digest()[:8], "big")
+    else:
+        detected = normalize_utc(detected_at)
+        seed = int(detected.timestamp() * 1_000_000) * 31
+    mixed = int(base.timestamp() * 1000) ^ seed
     seconds = _JITTER_SECONDS_MIN + (mixed % span)
     return base + timedelta(seconds=seconds)
 
@@ -103,13 +110,15 @@ def compute_reset_at(
     error_detected_at: datetime,
     session_created_at: datetime | None = None,
     provider_reset_at: datetime | None = None,
+    jitter_seed: str | None = None,
 ) -> datetime:
     """Compute the safe resume time after the quota window resets.
 
-    Provider ``resetAt`` is authoritative when present and in the future.
-    Fallback windows are anchored on ``error_detected_at`` in UTC rather than
-    session creation time. A deterministic 60-120s jitter is added before any
-    second-level truncation so jitter is never constant.
+    Provider ``resetAt`` is authoritative when present (within a 5-minute
+    grace window if slightly past). Fallback windows are anchored on
+    ``error_detected_at`` in UTC rather than session creation time. A
+    deterministic 60-120s jitter is added from the untruncated reset time and
+    optional ``jitter_seed`` so jitter is bounded and stable across polls.
 
     Args:
         quota_type: The detected quota window type.
@@ -117,6 +126,8 @@ def compute_reset_at(
         session_created_at: Accepted for backward compatibility; not used as
             a reset anchor because sessions routinely outlive quota windows.
         provider_reset_at: Exact reset timestamp reported by the provider.
+        jitter_seed: Optional stable seed (e.g. session + window) so periodic
+            preventive checks do not churn the scheduled second.
 
     Returns:
         An aware UTC datetime shortly after the reset boundary.
@@ -125,8 +136,8 @@ def compute_reset_at(
     detected = normalize_utc(error_detected_at)
     provider = normalize_utc(provider_reset_at) if provider_reset_at else None
 
-    if provider is not None and provider > detected:
-        base = provider
+    if provider is not None and provider >= detected - timedelta(minutes=5):
+        base = provider if provider >= detected else detected
     elif quota_type == QuotaType.FIVE_HOUR:
         base = detected + timedelta(hours=5)
     elif quota_type == QuotaType.MONTHLY:
@@ -148,4 +159,4 @@ def compute_reset_at(
     else:
         base = detected + timedelta(hours=1)
 
-    return _add_jitter(base, detected)
+    return _add_jitter(base, detected, jitter_seed)

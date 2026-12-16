@@ -398,6 +398,20 @@ for line in sys.stdin:
     assert result["returncode"] == -1
 
 
+def test_legacy_q_agent_workspace_is_refused(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.workspace_root = "/root/q-agent"
+    executor = ResumeExecutor(
+        tmp_path / "kimi", kimi_dir=tmp_path, session_base_dir=tmp_path / "sessions"
+    )
+    result = executor.run(session, server=SERVER)
+    assert result["skipped"] is True
+    assert result["retryable"] is False
+    assert result["reason"] == "forbidden legacy workspace"
+
+
 def test_pty_redacts_secrets_in_child_output(
     tmp_path: Path, session_factory: Any
 ) -> None:
