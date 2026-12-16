@@ -175,7 +175,8 @@ if [ "$CURRENT_UID" -eq 0 ]; then
   HOME="${QAAS_RUNNER_HOME:-/tmp}"
   USER="qaasrunner"
   LOGNAME="qaasrunner"
-  export HOME USER LOGNAME
+  QAAS_RUNNER_UID="$RUNNER_UID"
+  export HOME USER LOGNAME QAAS_RUNNER_UID
 
   if [ "$SECCOMP_ENABLED" -eq 1 ]; then
     if [ "$SECCOMP_ALLOW_USERNS" = "1" ]; then

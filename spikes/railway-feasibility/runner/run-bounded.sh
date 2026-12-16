@@ -1,7 +1,8 @@
 #!/bin/sh
-# POSIX-sh bounded exec supervisor: exact exit code, process-group TERM->KILL deadline,
-# signal-forwarding/cleanup traps, per-stream bounded capture without SIGPIPE,
-# disk-bounded artifact capture (ENOSPC-safe result.json), and actual byte counts.
+# POSIX-sh bounded exec supervisor: exact exit code, process-group + runner-UID TERM->KILL deadline,
+# detached (setsid/daemon) process reaping on cancel/timeout/exit, signal-forwarding/cleanup traps,
+# per-stream bounded capture without SIGPIPE, disk-bounded artifact capture (ENOSPC-safe result.json),
+# and actual byte counts.
 set -u
 
 TIMEOUT_SEC="${QAAS_TIMEOUT_SEC:-120}"
@@ -20,6 +21,8 @@ if [ "$MAX_ARTIFACT_BYTES" -lt 4096 ] 2>/dev/null; then
   MAX_ARTIFACT_BYTES=4096
 fi
 
+KILL_AFTER_MS=$(awk -v s="$KILL_AFTER_SEC" 'BEGIN { if (s ~ /^[0-9]+([.][0-9]+)?$/) printf "%d", s * 1000; else print 5000 }')
+
 mkdir -p "$WORK_DIR" || { echo "run-bounded: cannot create $WORK_DIR" >&2; exit 70; }
 FIFO_OUT="$WORK_DIR/.stdout.raw.fifo"
 FIFO_ERR="$WORK_DIR/.stderr.raw.fifo"
@@ -31,6 +34,19 @@ rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND
 mkfifo "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" || exit 70
 
 START_MS=$(date +%s%3N 2>/dev/null || echo 0)
+SELF_PID=$$
+SUPERVISOR_UID=$(id -u 2>/dev/null || echo 0)
+REAP_UID="${QAAS_RUNNER_UID:-$SUPERVISOR_UID}"
+UID_SWEEP_ENABLED=1
+if [ "$REAP_UID" = "0" ] && [ "${QAAS_ALLOW_ROOT_UID_SWEEP:-0}" != "1" ]; then
+  UID_SWEEP_ENABLED=0
+  echo "run-bounded: WARNING running as uid=0; UID-wide detached-process reaping disabled (use bootstrap-runner.sh)" >&2
+fi
+BASELINE_PIDS=" $$ "
+if [ "$UID_SWEEP_ENABLED" -eq 1 ]; then
+  EXISTING_RUNNER_PIDS=$(awk -v uid="$REAP_UID" '/^Uid:/ { if ($2 == uid || $3 == uid || $4 == uid) { split(FILENAME, p, "/"); printf "%s ", p[3] } }' /proc/[0-9]*/status 2>/dev/null || true)
+  BASELINE_PIDS="$BASELINE_PIDS $EXISTING_RUNNER_PIDS "
+fi
 CHILD_PID=""
 READER_OUT_PID=""
 READER_ERR_PID=""
@@ -38,14 +54,118 @@ ESCALATOR_PID=""
 RESULT_WRITTEN=0
 CANCELLED=0
 CANCEL_RC=0
+CANCEL_START_MS=0
+
+get_self_pid() {
+  GOT_SELF_PID=""
+  while read -r gs_key gs_val gs_rest; do
+    if [ "$gs_key" = "Pid:" ]; then
+      GOT_SELF_PID="$gs_val"
+      break
+    fi
+  done < /proc/self/status 2>/dev/null || true
+}
+
+add_descendants() {
+  for ad_root in "$@"; do
+    [ -n "$ad_root" ] || continue
+    for ad_child in $(cat "/proc/$ad_root/task/$ad_root/children" 2>/dev/null || true); do
+      case "$excluded" in *" $ad_child "*) continue ;; esac
+      excluded="$excluded $ad_child "
+      add_descendants "$ad_child"
+    done
+  done
+}
+
+build_excluded_pids() {
+  get_self_pid
+  excluded=" 1 $GOT_SELF_PID $SELF_PID $PPID $BASELINE_PIDS $READER_OUT_PID $READER_ERR_PID $ESCALATOR_PID "
+  be_p="$SELF_PID"
+  while [ -n "$be_p" ] && [ "$be_p" -gt 1 ] 2>/dev/null; do
+    case "$excluded" in *" $be_p "*) ;; *) excluded="$excluded $be_p " ;; esac
+    be_p=$(awk '/^PPid:/ {print $2}' "/proc/$be_p/status" 2>/dev/null || echo 1)
+  done
+  for be_c in $(cat "/proc/$SELF_PID/task/$SELF_PID/children" 2>/dev/null || true); do
+    if [ "$be_c" != "$CHILD_PID" ]; then
+      case "$excluded" in *" $be_c "*) ;; *) excluded="$excluded $be_c " ;; esac
+    fi
+  done
+  add_descendants "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"
+}
+
+list_runner_pids() {
+  awk -v uid="$1" '
+    /^State:/ { state = $2 }
+    /^Uid:/ {
+      if ($2 == uid || $3 == uid || $4 == uid) {
+        if (state != "Z" && state != "X") {
+          split(FILENAME, parts, "/")
+          printf "%s ", parts[3]
+        }
+      }
+    }
+  ' /proc/[0-9]*/status 2>/dev/null || true
+}
+
+pid_is_live_runner() {
+  [ -r "/proc/$1/status" ] || return 1
+  pil_state=$(awk '/^State:/ {print $2}' "/proc/$1/status" 2>/dev/null || echo Z)
+  case "$pil_state" in ""|Z|X) return 1 ;; esac
+  return 0
+}
+
+has_runner_processes() {
+  if [ "$UID_SWEEP_ENABLED" -eq 1 ]; then
+    build_excluded_pids
+    hrp_candidates=$(list_runner_pids "$REAP_UID")
+    for hrp_pid in $hrp_candidates; do
+      case "$excluded" in *" $hrp_pid "*) continue ;; esac
+      pid_is_live_runner "$hrp_pid" || continue
+      return 0
+    done
+    return 1
+  fi
+  for hrp_c in $(cat "/proc/$CHILD_PID/task/$CHILD_PID/children" 2>/dev/null || true); do
+    pid_is_live_runner "$hrp_c" && return 0
+  done
+  return 1
+}
+
+signal_runner_processes() {
+  srp_sig="$1"
+  if [ "$UID_SWEEP_ENABLED" -eq 1 ]; then
+    srp_pass=0
+    while [ "$srp_pass" -lt 5 ]; do
+      srp_pass=$((srp_pass + 1))
+      build_excluded_pids
+      srp_candidates=$(list_runner_pids "$REAP_UID")
+      srp_killed=0
+      for srp_pid in $srp_candidates; do
+        case "$excluded" in *" $srp_pid "*) continue ;; esac
+        pid_is_live_runner "$srp_pid" || continue
+        kill "-$srp_sig" "$srp_pid" 2>/dev/null || true
+        srp_killed=1
+      done
+      [ "$srp_killed" -eq 0 ] && break
+      [ "$srp_sig" = "KILL" ] || break
+    done
+  fi
+  for srp_root in "$CHILD_PID"; do
+    [ -n "$srp_root" ] || continue
+    for srp_child in $(cat "/proc/$srp_root/task/$srp_root/children" 2>/dev/null || true); do
+      kill "-$srp_sig" -- "-$srp_child" 2>/dev/null || kill "-$srp_sig" "$srp_child" 2>/dev/null || true
+    done
+  done
+}
 
 kill_tree() {
-  for pid in "$CHILD_PID" "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"; do
-    [ -n "$pid" ] || continue
-    for child in $(cat "/proc/$pid/task/$pid/children" 2>/dev/null || true); do
-      kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true
+  signal_runner_processes KILL
+  for kt_pid in "$CHILD_PID" "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"; do
+    [ -n "$kt_pid" ] || continue
+    for kt_child in $(cat "/proc/$kt_pid/task/$kt_pid/children" 2>/dev/null || true); do
+      kill -KILL -- "-$kt_child" 2>/dev/null || kill -KILL "$kt_child" 2>/dev/null || true
     done
-    kill -KILL "$pid" 2>/dev/null || true
+    kill -KILL "$kt_pid" 2>/dev/null || true
   done
 }
 
@@ -126,14 +246,14 @@ on_signal() {
   sig="$1"
   [ "$CANCELLED" -eq 0 ] || return 0
   CANCELLED=1
+  CANCEL_START_MS=$(date +%s%3N 2>/dev/null || echo 0)
   if [ "$sig" = "INT" ]; then CANCEL_RC=130; else CANCEL_RC=143; fi
   if [ -n "$CHILD_PID" ]; then
     kill -TERM "$CHILD_PID" 2>/dev/null || true
+    signal_runner_processes TERM
     (
       sleep "$KILL_AFTER_SEC" 2>/dev/null || sleep 5
-      for child in $(cat "/proc/$CHILD_PID/task/$CHILD_PID/children" 2>/dev/null || true); do
-        kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true
-      done
+      signal_runner_processes KILL
     ) &
     ESCALATOR_PID=$!
   fi
@@ -143,6 +263,8 @@ on_exit() {
   rc=$?
   trap - EXIT TERM INT HUP
   if [ "$RESULT_WRITTEN" -eq 0 ]; then
+    signal_runner_processes KILL
+    wait "$READER_OUT_PID" "$READER_ERR_PID" 2>/dev/null || true
     kill_tree
     CHILD_RC="${CHILD_RC:-$rc}"
     write_result || true
@@ -203,13 +325,29 @@ fi
 wait "$CHILD_PID" 2>/dev/null || CHILD_RC=$?
 if [ "$CANCELLED" -eq 1 ]; then
   CHILD_RC="$CANCEL_RC"
+  signal_runner_processes TERM
+  while has_runner_processes; do
+    now_ms=$(date +%s%3N 2>/dev/null || echo 0)
+    if [ "$CANCEL_START_MS" -gt 0 ] && [ "$now_ms" -ge "$((CANCEL_START_MS + KILL_AFTER_MS))" ]; then
+      break
+    fi
+    sleep 0.05 2>/dev/null || sleep 1
+  done
 fi
+
+# Reap detached (setsid/daemonized) runner-UID processes before waiting on FIFO readers so
+# inherited stdio write ends are closed and readers observe EOF instead of stalling.
+signal_runner_processes KILL
 
 wait "$READER_OUT_PID" "$READER_ERR_PID" 2>/dev/null || true
 if [ -n "$ESCALATOR_PID" ]; then
-  kill "$ESCALATOR_PID" 2>/dev/null || true
+  for esc_child in $(cat "/proc/$ESCALATOR_PID/task/$ESCALATOR_PID/children" 2>/dev/null || true); do
+    kill -KILL "$esc_child" 2>/dev/null || true
+  done
+  kill -KILL "$ESCALATOR_PID" 2>/dev/null || true
   wait "$ESCALATOR_PID" 2>/dev/null || true
 fi
+signal_runner_processes KILL
 
 write_result
 head -c "$MAX_OUTPUT_BYTES" "$WORK_DIR/stdout.captured" 2>/dev/null || true
