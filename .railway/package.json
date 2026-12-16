@@ -1,0 +1,15 @@
+{
+  "name": "@qaas/railway-iac",
+  "version": "1.0.0",
+  "private": true,
+  "description": "QaaS per-engagement Railway TypeScript IaC blueprint (PRD-002)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "plan": "railway config plan --file railway.ts",
+    "apply": "railway config apply --file railway.ts"
+  }
+}
