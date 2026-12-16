@@ -1,7 +1,6 @@
 # q2-team-orchestrator Recovery and Rollback
 
-This document covers recovery, rollback, and operational runbook procedures for
- the durable Railway `q2-team-orchestrator` service.
+This document covers recovery, rollback, and operational runbook procedures for the durable Railway `q2-team-orchestrator` service.
 
 ## Approved infrastructure
 
@@ -14,19 +13,31 @@ This document covers recovery, rollback, and operational runbook procedures for
 
 ## Required sealed variables
 
-The service stays healthy in `waiting-for-credentials` until all of these are
-set. Missing names are reported on `/status`; values are never logged or exposed.
+The service stays healthy in `waiting-for-credentials` until all of these are set. Missing names are reported on `/status`; values are never logged or exposed.
 
-- `KIMI_MODEL_API_KEY`
 - `GITHUB_APP_ID`
 - `GITHUB_APP_INSTALLATION_ID`
 - `GITHUB_APP_PRIVATE_KEY`
 - `LARK_APP_SECRET`
 
+Kimi authentication does **not** use `KIMI_MODEL_API_KEY` or direct Moonshot metered billing. It uses managed subscription OAuth persisted under `/var/lib/q2/kimi`.
+
 Non-secret defaults are already provided: `Q2_STATE_DIR=/var/lib/q2`,
 `Q2_REPOSITORY=shand-j/q2`, `KIMI_CODE_HOME=/var/lib/q2/kimi`,
-`XDG_CONFIG_HOME=/var/lib/q2/config`, `KIMI_DISABLE_TELEMETRY=1`,
+`KIMI_HOME_MODE=700`, `XDG_CONFIG_HOME=/var/lib/q2/config`,
+`KIMI_DISABLE_TELEMETRY=1`, `KIMI_DISABLE_EXTRA_USAGE=1`,
 `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12`, `LARK_APP_ID=cli_abab0ccd05b8de27`.
+
+## Kimi managed OAuth setup
+
+1. Deploy the service with the non-Kimi credentials above.
+2. `/status` will report `waiting-for-kimi-oauth`.
+3. Open a shell in the running service (e.g., Railway shell).
+4. Run the Kimi CLI `/login` device-code flow and complete cloud OAuth.
+5. The credential is written under `/var/lib/q2/kimi`, which is on the persistent volume and restricted to the service user (`0700`).
+6. The service detects the credential, transitions to `ready`, and boots the Lead/TDM.
+
+Never copy an OAuth file from another machine or from a dispatcher session. The credential must be created fresh inside this service.
 
 ## Single-writer locking
 
@@ -52,6 +63,12 @@ If `/status` reports `waiting-for-credentials`, set the missing sealed variables
 in the Railway dashboard and redeploy. The service remains running; no agents
 are launched until all credentials are present.
 
+### Kimi OAuth missing or expired
+
+If `/status` reports `waiting-for-kimi-oauth`, open a shell in the service and
+complete a fresh `/login` flow. The new credential persists on the volume. Do
+not copy OAuth files from outside the service.
+
 ### Persistent state corruption
 
 1. Scale the service to zero replicas.
@@ -64,16 +81,12 @@ are launched until all credentials are present.
 1. Revert the merge commit on `main` or open a PR that restores the previous
    `services/q2-team-orchestrator/` tree.
 2. Railway will rebuild from `main` using the `railway.json` watch patterns.
-3. The volume is preserved across rollbacks; session state remains intact.
+3. The volume is preserved across rollbacks; Kimi OAuth credentials and session
+   state remain intact.
 
 ### Quota pause
 
 When Kimi quota is exhausted the orchestrator records `quotaPaused: true` in
-state and enters `degraded`. Recovery is advisory-only in M0/M1: an operator
-must confirm quota reset before clearing the flag or redeploying.
-
-### Lark group event verification
-
-The Lark event listener verifies signatures with the app secret. Group event
-subscription scopes must be confirmed in the Lark admin console; any missing
-scope is recorded as a blocker on `/status` and does not crash the service.
+state and enters `degraded`. Extra Usage remains disabled; recovery is
+advisory-only in M0/M1. An operator must confirm quota reset before clearing the
+flag or redeploying. The service checkpoints state before pausing.
