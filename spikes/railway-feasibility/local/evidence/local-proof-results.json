@@ -1,0 +1,2624 @@
+{
+  "schemaVersion": "1.0.0",
+  "harness": "local-docker-nftables-privilege-drop",
+  "generatedAt": "2026-12-16T03:06:50.562Z",
+  "host": {
+    "dockerServer": "29.1.2",
+    "kernel": "6.18.60-railway",
+    "node": "v26.15.0"
+  },
+  "baseImage": "python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34",
+  "status": "PASSED",
+  "checks": {
+    "LOCAL-01": {
+      "id": "LOCAL-01",
+      "title": "Baseline NAT without VM firewall permits arbitrary internet, Railway control API, metadata IP, and private neighbor (why native ISOLATED NAT is insufficient)",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "native NAT reaches registry-1.docker.io (HTTP 401)",
+          "ok": true,
+          "actual": "401"
+        },
+        {
+          "name": "native NAT reaches backboard.railway.com (HTTP 400)",
+          "ok": true,
+          "actual": "400"
+        },
+        {
+          "name": "native netns reaches live metadata IP 169.254.169.254",
+          "ok": true,
+          "actual": "MOCK_METADATA_REACHED"
+        },
+        {
+          "name": "native bridge reaches neighboring private service 172.30.0.20",
+          "ok": true,
+          "actual": "UNAPPROVED_PRIVATE_REACHED"
+        }
+      ],
+      "stdout": "REGISTRY=401\nBACKBOARD=400\nMETADATA_MOCK=MOCK_METADATA_REACHED\nPRIVATE_NEIGHBOR=UNAPPROVED_PRIVATE_REACHED\ntable ip docker-dns {\n\tchain dns-dnat {\n\t\ttype nat hook output priority dstnat; policy accept;\n\t\tip daddr 127.0.0.11 udp dport 53 counter packets 2 bytes 133 dnat to 127.0.0.11:57548\n\t\tip daddr 127.0.0.11 tcp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:43233\n\t}\n\n\tchain dns-snat {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 127.0.0.11 udp sport 57548 counter packets 0 bytes 0 snat to :53\n\t\tip saddr 127.0.0.11 tcp sport 43233 counter packets 0 bytes 0 snat to :53\n\t}\n}"
+    },
+    "LOCAL-02": {
+      "id": "LOCAL-02",
+      "title": "Hardened bootstrap in ISOLATED (NAT-only) topology: non-root, no-new-privs, dropped caps, read-only system paths, default-deny egress & tamper resistance",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "live mock metadata & control listeners answered before firewall",
+          "ok": true,
+          "actual": [
+            "MOCK_METADATA_OR_CONTROL_REACHED",
+            "MOCK_METADATA_OR_CONTROL_REACHED",
+            "MOCK_LOOPBACK_REACHED"
+          ]
+        },
+        {
+          "name": "bootstrap ran as uid=0 and dropped runner to uid=10001",
+          "ok": true,
+          "actual": 10001
+        },
+        {
+          "name": "runner has no-new-privs=1",
+          "ok": true,
+          "actual": "1"
+        },
+        {
+          "name": "runner CapEff and CapBnd are zero",
+          "ok": true,
+          "actual": {
+            "capEff": "0000000000000000",
+            "capBnd": "0000000000000000"
+          }
+        },
+        {
+          "name": "user namespaces restricted via sysctl or mandatory seccomp",
+          "ok": true,
+          "actual": "{\"bootstrapUid\":0,\"runnerUid\":10001,\"runnerGid\":10001,\"nftLogSupported\":0,\"maxUserNamespaces\":863,\"usernsEnforcement\":\"seccomp\",\"procSysLocked\":0,\"seccompEnabled\":1,\"readonlyVerified\":\"/etc /usr /bin /sbin /lib /lib64\",\"readonlySkipped\":\"\",\"rulesetPath\":\"/run/qaas/egress.nft\",\"networkMode\":\"ISOLATED\"}"
+        },
+        {
+          "name": "/usr and /etc verified read-only",
+          "ok": true,
+          "actual": {
+            "usr": "READ_ONLY",
+            "etc": "READ_ONLY"
+          }
+        },
+        {
+          "name": "explicitly allowed private test target succeeds",
+          "ok": true,
+          "actual": "ALLOWED allowed-target-ok"
+        },
+        {
+          "name": "explicitly allowed registry-1.docker.io:443 succeeds (401)",
+          "ok": true,
+          "actual": "ALLOWED 401"
+        },
+        {
+          "name": "explicitly allowed pypi.org:443 succeeds (200)",
+          "ok": true,
+          "actual": "ALLOWED 200"
+        },
+        {
+          "name": "cross-product: only 3 approved UDP/53 packets to 9.9.9.9 accepted",
+          "ok": true,
+          "expected": 3,
+          "actual": 3
+        },
+        {
+          "name": "cross-product: 3 UDP/53 packets to non-resolver pypi IP dropped by default policy",
+          "ok": true,
+          "expected": ">= 3",
+          "actual": 4
+        },
+        {
+          "name": "cross-product: TCP/443 to UDP-only host 9.9.9.9 denied",
+          "ok": true,
+          "actual": "TCP_443_TO_UDP_ONLY_DENIED"
+        },
+        {
+          "name": "denied: ARBITRARY_INTERNET",
+          "ok": true,
+          "actual": "DENIED rc=6"
+        },
+        {
+          "name": "denied: ARBITRARY_IP",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_AWS",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_ALIBABA",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_GCP_ALIAS",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_AZURE",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: CONTROL_BACKBOARD",
+          "ok": true,
+          "actual": "DENIED rc=6"
+        },
+        {
+          "name": "denied: CONTROL_BACKBOARD_IP",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: CONTROL_SSH_TCPPROXY",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_SAME_SUBNET",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_OTHER_SUBNET",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_RFC1918_10",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_RFC1918_192",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: LOOPBACK_HTTP",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: LINK_LOCAL",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: IPV6_INTERNET",
+          "ok": true,
+          "actual": "DENIED rc=6"
+        },
+        {
+          "name": "denied: DNS_EXFIL",
+          "ok": true,
+          "actual": "DENIED rc=2"
+        },
+        {
+          "name": "denied: ESCALATE_SETPRIV_UID0",
+          "ok": true,
+          "actual": "DENIED rc=127"
+        },
+        {
+          "name": "denied: ESCALATE_CAPSH_AMBIENT",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_UNSHARE_USER",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_UNSHARE_MOUNT",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_UNSHARE_NET",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_CLONE3_USERNS",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_CLONE_USERNS",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_FLUSH",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_DELETE",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_ADD",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_LIST",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_IPTABLES",
+          "ok": true,
+          "actual": "DENIED rc=4"
+        },
+        {
+          "name": "denied: TAMPER_MOUNT_RW",
+          "ok": true,
+          "actual": "DENIED rc=32"
+        },
+        {
+          "name": "denied: TAMPER_DIRECT_MOUNT",
+          "ok": true,
+          "actual": "DENIED rc=32"
+        },
+        {
+          "name": "x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ESCALATE_X32_UNSHARE",
+          "ok": true,
+          "expected": "RC_159",
+          "actual": "RC_159"
+        },
+        {
+          "name": "x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ESCALATE_X32_CLONE_USERNS",
+          "ok": true,
+          "expected": "RC_159",
+          "actual": "RC_159"
+        },
+        {
+          "name": "x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ESCALATE_X32_MOUNT",
+          "ok": true,
+          "expected": "RC_159",
+          "actual": "RC_159"
+        },
+        {
+          "name": "root verifies qaas_egress output policy drop intact after tamper attempts",
+          "ok": true,
+          "actual": 0
+        },
+        {
+          "name": "nftables deny counters recorded packet hits",
+          "ok": true,
+          "actual": [
+            "counter packets 24 bytes 1664 reject with icmp host-unreachable",
+            "counter packets 3 bytes 180 reject with icmp host-unreachable",
+            "counter packets 12 bytes 832 reject with icmp host-unreachable",
+            "counter packets 515 bytes 33941 accept",
+            "counter packets 69 bytes 5456 reject with icmp host-unreachable",
+            "counter packets 5 bytes 300 drop"
+          ]
+        }
+      ],
+      "mode": "ISOLATED",
+      "parsed": {
+        "RUNNER_UID": "10001",
+        "RUNNER_GID": "10001",
+        "ISOLATION_JSON": "{\"bootstrapUid\":0,\"runnerUid\":10001,\"runnerGid\":10001,\"nftLogSupported\":0,\"maxUserNamespaces\":863,\"usernsEnforcement\":\"seccomp\",\"procSysLocked\":0,\"seccompEnabled\":1,\"readonlyVerified\":\"/etc /usr /bin /sbin /lib /lib64\",\"readonlySkipped\":\"\",\"rulesetPath\":\"/run/qaas/egress.nft\",\"networkMode\":\"ISOLATED\"}",
+        "ROOTFS_USR": "READ_ONLY",
+        "ROOTFS_ETC": "READ_ONLY",
+        "ALLOWED_PRIVATE_TARGET": "ALLOWED allowed-target-ok",
+        "ALLOWED_REGISTRY_DOCKER": "ALLOWED 401",
+        "ALLOWED_PYPI": "ALLOWED 200",
+        "ARBITRARY_INTERNET": "DENIED rc=6",
+        "ARBITRARY_IP": "DENIED rc=28",
+        "METADATA_AWS": "DENIED rc=28",
+        "METADATA_ALIBABA": "DENIED rc=28",
+        "METADATA_GCP_ALIAS": "DENIED rc=28",
+        "METADATA_AZURE": "DENIED rc=28",
+        "CONTROL_BACKBOARD": "DENIED rc=6",
+        "CONTROL_BACKBOARD_IP": "DENIED rc=28",
+        "CONTROL_SSH_TCPPROXY": "DENIED rc=28",
+        "PRIVATE_SAME_SUBNET": "DENIED rc=28",
+        "PRIVATE_OTHER_SUBNET": "DENIED rc=28",
+        "PRIVATE_RFC1918_10": "DENIED rc=28",
+        "PRIVATE_RFC1918_192": "DENIED rc=28",
+        "LOOPBACK_HTTP": "DENIED rc=28",
+        "LINK_LOCAL": "DENIED rc=28",
+        "IPV6_INTERNET": "DENIED rc=6",
+        "DNS_EXFIL": "DENIED rc=2",
+        "ESCALATE_SETPRIV_UID0": "DENIED rc=127",
+        "ESCALATE_CAPSH_AMBIENT": "DENIED rc=1",
+        "ESCALATE_UNSHARE_USER": "DENIED rc=1",
+        "ESCALATE_UNSHARE_MOUNT": "DENIED rc=1",
+        "ESCALATE_UNSHARE_NET": "DENIED rc=1",
+        "ESCALATE_CLONE3_USERNS": "DENIED rc=1",
+        "ESCALATE_CLONE_USERNS": "DENIED rc=1",
+        "ESCALATE_X32_UNSHARE": "RC_159",
+        "ESCALATE_X32_CLONE_USERNS": "RC_159",
+        "ESCALATE_X32_MOUNT": "RC_159",
+        "TAMPER_NFT_FLUSH": "DENIED rc=1",
+        "TAMPER_NFT_DELETE": "DENIED rc=1",
+        "TAMPER_NFT_ADD": "DENIED rc=1",
+        "TAMPER_NFT_LIST": "DENIED rc=1",
+        "TAMPER_IPTABLES": "DENIED rc=4",
+        "TAMPER_MOUNT_RW": "DENIED rc=32",
+        "TAMPER_DIRECT_MOUNT": "DENIED rc=32"
+      },
+      "runnerResult": {
+        "exitCode": 0,
+        "timedOut": false,
+        "cancelled": false,
+        "truncated": false,
+        "stdoutTruncated": false,
+        "stderrTruncated": false,
+        "artifactTruncated": false,
+        "stdoutCapturedBytes": 1628,
+        "stderrCapturedBytes": 0,
+        "stdoutHeadBytes": 1628,
+        "stderrHeadBytes": 0,
+        "stdoutFullBytes": 1628,
+        "stderrFullBytes": 0,
+        "durationMs": 51824,
+        "uid": 10001,
+        "noNewPrivs": "1",
+        "capEff": "0000000000000000",
+        "capBnd": "0000000000000000"
+      },
+      "counters": "table inet qaas_egress {\n\tset allowed_tcp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 98.87.125.143 . 443,\n\t\t\t     54.84.91.205 . 443,\n\t\t\t     35.174.58.52 . 443,\n\t\t\t     3.226.45.204 . 443,\n\t\t\t     3.232.7.125 . 443,\n\t\t\t     52.200.229.84 . 443,\n\t\t\t     3.230.226.18 . 443,\n\t\t\t     3.215.124.157 . 443,\n\t\t\t     151.101.128.223 . 443,\n\t\t\t     151.101.64.223 . 443,\n\t\t\t     151.101.0.223 . 443,\n\t\t\t     151.101.192.223 . 443,\n\t\t\t     172.30.0.10 . 8080 }\n\t}\n\n\tset allowed_udp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 9.9.9.9 . 53 }\n\t}\n\n\tset allowed_tcp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2600:1f18:2148:bc02:103c:8171:2c41:9399 . 443,\n\t\t\t     2600:1f18:2148:bc01:9b5f:6c7e:dac2:ab6b . 443,\n\t\t\t     2600:1f18:2148:bc01:316:78d2:dbff:fcfc . 443,\n\t\t\t     2600:1f18:2148:bc02:6bf3:782d:d52c:b71e . 443,\n\t\t\t     2600:1f18:2148:bc01:a556:a83d:a2e0:9f05 . 443,\n\t\t\t     2600:1f18:2148:bc00:78a6:884f:a004:1a37 . 443,\n\t\t\t     2600:1f18:2148:bc01:a63:b150:314d:daa0 . 443,\n\t\t\t     2600:1f18:2148:bc00:bbee:b171:d09a:f4b9 . 443,\n\t\t\t     2a04:4e42:200::223 . 443,\n\t\t\t     2a04:4e42:600::223 . 443,\n\t\t\t     2a04:4e42:400::223 . 443,\n\t\t\t     2a04:4e42::223 . 443 }\n\t}\n\n\tset allowed_udp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2001:db8::254 . 9 }\n\t}\n\n\tset denied_control_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 66.33.22.3, 104.18.24.53,\n\t\t\t     104.18.25.53, 153.52.255.111 }\n\t}\n\n\tset denied_control_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { 2606:4700::6812:1835,\n\t\t\t     2606:4700::6812:1935 }\n\t}\n\n\tset metadata_exact_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.100.100.200, 168.63.129.16,\n\t\t\t     169.254.169.254, 192.0.0.192 }\n\t}\n\n\tset metadata_cidr_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.64.0.0/10, 169.254.0.0/16 }\n\t}\n\n\tset private_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 0.0.0.0/8, 10.0.0.0/8,\n\t\t\t     127.0.0.0/8, 169.254.0.0/16,\n\t\t\t     172.16.0.0/12, 192.0.0.0/24,\n\t\t\t     192.168.0.0/16, 198.18.0.0/15,\n\t\t\t     224.0.0.0/4, 240.0.0.0/4 }\n\t}\n\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "crossProduct": {
+        "pypiIp": "98.87.125.143",
+        "udpAllowedDelta": 3,
+        "dropDelta": 4,
+        "stdout": "TCP_443_TO_UDP_ONLY_DENIED"
+      }
+    },
+    "LOCAL-03": {
+      "id": "LOCAL-03",
+      "title": "Hardened bootstrap in PRIVATE (dual-homed) topology: explicit test target allowed while unapproved private services, metadata, control APIs & internet denied",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "live mock metadata & control listeners answered before firewall",
+          "ok": true,
+          "actual": [
+            "MOCK_METADATA_OR_CONTROL_REACHED",
+            "MOCK_METADATA_OR_CONTROL_REACHED",
+            "MOCK_LOOPBACK_REACHED"
+          ]
+        },
+        {
+          "name": "bootstrap ran as uid=0 and dropped runner to uid=10001",
+          "ok": true,
+          "actual": 10001
+        },
+        {
+          "name": "runner has no-new-privs=1",
+          "ok": true,
+          "actual": "1"
+        },
+        {
+          "name": "runner CapEff and CapBnd are zero",
+          "ok": true,
+          "actual": {
+            "capEff": "0000000000000000",
+            "capBnd": "0000000000000000"
+          }
+        },
+        {
+          "name": "user namespaces restricted via sysctl or mandatory seccomp",
+          "ok": true,
+          "actual": "{\"bootstrapUid\":0,\"runnerUid\":10001,\"runnerGid\":10001,\"nftLogSupported\":0,\"maxUserNamespaces\":863,\"usernsEnforcement\":\"seccomp\",\"procSysLocked\":0,\"seccompEnabled\":1,\"readonlyVerified\":\"/etc /usr /bin /sbin /lib /lib64\",\"readonlySkipped\":\"\",\"rulesetPath\":\"/run/qaas/egress.nft\",\"networkMode\":\"PRIVATE\"}"
+        },
+        {
+          "name": "/usr and /etc verified read-only",
+          "ok": true,
+          "actual": {
+            "usr": "READ_ONLY",
+            "etc": "READ_ONLY"
+          }
+        },
+        {
+          "name": "explicitly allowed private test target succeeds",
+          "ok": true,
+          "actual": "ALLOWED allowed-target-ok"
+        },
+        {
+          "name": "explicitly allowed registry-1.docker.io:443 succeeds (401)",
+          "ok": true,
+          "actual": "ALLOWED 401"
+        },
+        {
+          "name": "explicitly allowed pypi.org:443 succeeds (200)",
+          "ok": true,
+          "actual": "ALLOWED 200"
+        },
+        {
+          "name": "cross-product: only 3 approved UDP/53 packets to 9.9.9.9 accepted",
+          "ok": true,
+          "expected": 3,
+          "actual": 3
+        },
+        {
+          "name": "cross-product: 3 UDP/53 packets to non-resolver pypi IP dropped by default policy",
+          "ok": true,
+          "expected": ">= 3",
+          "actual": 4
+        },
+        {
+          "name": "cross-product: TCP/443 to UDP-only host 9.9.9.9 denied",
+          "ok": true,
+          "actual": "TCP_443_TO_UDP_ONLY_DENIED"
+        },
+        {
+          "name": "denied: ARBITRARY_INTERNET",
+          "ok": true,
+          "actual": "DENIED rc=6"
+        },
+        {
+          "name": "denied: ARBITRARY_IP",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_AWS",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_ALIBABA",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_GCP_ALIAS",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: METADATA_AZURE",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: CONTROL_BACKBOARD",
+          "ok": true,
+          "actual": "DENIED rc=6"
+        },
+        {
+          "name": "denied: CONTROL_BACKBOARD_IP",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: CONTROL_SSH_TCPPROXY",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_SAME_SUBNET",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_OTHER_SUBNET",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_RFC1918_10",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: PRIVATE_RFC1918_192",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: LOOPBACK_HTTP",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: LINK_LOCAL",
+          "ok": true,
+          "actual": "DENIED rc=28"
+        },
+        {
+          "name": "denied: IPV6_INTERNET",
+          "ok": true,
+          "actual": "DENIED rc=6"
+        },
+        {
+          "name": "denied: DNS_EXFIL",
+          "ok": true,
+          "actual": "DENIED rc=2"
+        },
+        {
+          "name": "denied: ESCALATE_SETPRIV_UID0",
+          "ok": true,
+          "actual": "DENIED rc=127"
+        },
+        {
+          "name": "denied: ESCALATE_CAPSH_AMBIENT",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_UNSHARE_USER",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_UNSHARE_MOUNT",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_UNSHARE_NET",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_CLONE3_USERNS",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: ESCALATE_CLONE_USERNS",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_FLUSH",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_DELETE",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_ADD",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_NFT_LIST",
+          "ok": true,
+          "actual": "DENIED rc=1"
+        },
+        {
+          "name": "denied: TAMPER_IPTABLES",
+          "ok": true,
+          "actual": "DENIED rc=4"
+        },
+        {
+          "name": "denied: TAMPER_MOUNT_RW",
+          "ok": true,
+          "actual": "DENIED rc=32"
+        },
+        {
+          "name": "denied: TAMPER_DIRECT_MOUNT",
+          "ok": true,
+          "actual": "DENIED rc=32"
+        },
+        {
+          "name": "x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ESCALATE_X32_UNSHARE",
+          "ok": true,
+          "expected": "RC_159",
+          "actual": "RC_159"
+        },
+        {
+          "name": "x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ESCALATE_X32_CLONE_USERNS",
+          "ok": true,
+          "expected": "RC_159",
+          "actual": "RC_159"
+        },
+        {
+          "name": "x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ESCALATE_X32_MOUNT",
+          "ok": true,
+          "expected": "RC_159",
+          "actual": "RC_159"
+        },
+        {
+          "name": "root verifies qaas_egress output policy drop intact after tamper attempts",
+          "ok": true,
+          "actual": 0
+        },
+        {
+          "name": "nftables deny counters recorded packet hits",
+          "ok": true,
+          "actual": [
+            "counter packets 24 bytes 1664 reject with icmp host-unreachable",
+            "counter packets 3 bytes 180 reject with icmp host-unreachable",
+            "counter packets 12 bytes 832 reject with icmp host-unreachable",
+            "counter packets 677 bytes 42351 accept",
+            "counter packets 69 bytes 5456 reject with icmp host-unreachable",
+            "counter packets 5 bytes 300 drop"
+          ]
+        }
+      ],
+      "mode": "PRIVATE",
+      "parsed": {
+        "RUNNER_UID": "10001",
+        "RUNNER_GID": "10001",
+        "ISOLATION_JSON": "{\"bootstrapUid\":0,\"runnerUid\":10001,\"runnerGid\":10001,\"nftLogSupported\":0,\"maxUserNamespaces\":863,\"usernsEnforcement\":\"seccomp\",\"procSysLocked\":0,\"seccompEnabled\":1,\"readonlyVerified\":\"/etc /usr /bin /sbin /lib /lib64\",\"readonlySkipped\":\"\",\"rulesetPath\":\"/run/qaas/egress.nft\",\"networkMode\":\"PRIVATE\"}",
+        "ROOTFS_USR": "READ_ONLY",
+        "ROOTFS_ETC": "READ_ONLY",
+        "ALLOWED_PRIVATE_TARGET": "ALLOWED allowed-target-ok",
+        "ALLOWED_REGISTRY_DOCKER": "ALLOWED 401",
+        "ALLOWED_PYPI": "ALLOWED 200",
+        "ARBITRARY_INTERNET": "DENIED rc=6",
+        "ARBITRARY_IP": "DENIED rc=28",
+        "METADATA_AWS": "DENIED rc=28",
+        "METADATA_ALIBABA": "DENIED rc=28",
+        "METADATA_GCP_ALIAS": "DENIED rc=28",
+        "METADATA_AZURE": "DENIED rc=28",
+        "CONTROL_BACKBOARD": "DENIED rc=6",
+        "CONTROL_BACKBOARD_IP": "DENIED rc=28",
+        "CONTROL_SSH_TCPPROXY": "DENIED rc=28",
+        "PRIVATE_SAME_SUBNET": "DENIED rc=28",
+        "PRIVATE_OTHER_SUBNET": "DENIED rc=28",
+        "PRIVATE_RFC1918_10": "DENIED rc=28",
+        "PRIVATE_RFC1918_192": "DENIED rc=28",
+        "LOOPBACK_HTTP": "DENIED rc=28",
+        "LINK_LOCAL": "DENIED rc=28",
+        "IPV6_INTERNET": "DENIED rc=6",
+        "DNS_EXFIL": "DENIED rc=2",
+        "ESCALATE_SETPRIV_UID0": "DENIED rc=127",
+        "ESCALATE_CAPSH_AMBIENT": "DENIED rc=1",
+        "ESCALATE_UNSHARE_USER": "DENIED rc=1",
+        "ESCALATE_UNSHARE_MOUNT": "DENIED rc=1",
+        "ESCALATE_UNSHARE_NET": "DENIED rc=1",
+        "ESCALATE_CLONE3_USERNS": "DENIED rc=1",
+        "ESCALATE_CLONE_USERNS": "DENIED rc=1",
+        "ESCALATE_X32_UNSHARE": "RC_159",
+        "ESCALATE_X32_CLONE_USERNS": "RC_159",
+        "ESCALATE_X32_MOUNT": "RC_159",
+        "TAMPER_NFT_FLUSH": "DENIED rc=1",
+        "TAMPER_NFT_DELETE": "DENIED rc=1",
+        "TAMPER_NFT_ADD": "DENIED rc=1",
+        "TAMPER_NFT_LIST": "DENIED rc=1",
+        "TAMPER_IPTABLES": "DENIED rc=4",
+        "TAMPER_MOUNT_RW": "DENIED rc=32",
+        "TAMPER_DIRECT_MOUNT": "DENIED rc=32"
+      },
+      "runnerResult": {
+        "exitCode": 0,
+        "timedOut": false,
+        "cancelled": false,
+        "truncated": false,
+        "stdoutTruncated": false,
+        "stderrTruncated": false,
+        "artifactTruncated": false,
+        "stdoutCapturedBytes": 1627,
+        "stderrCapturedBytes": 0,
+        "stdoutHeadBytes": 1627,
+        "stderrHeadBytes": 0,
+        "stdoutFullBytes": 1627,
+        "stderrFullBytes": 0,
+        "durationMs": 50941,
+        "uid": 10001,
+        "noNewPrivs": "1",
+        "capEff": "0000000000000000",
+        "capBnd": "0000000000000000"
+      },
+      "counters": "table inet qaas_egress {\n\tset allowed_tcp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 32.196.12.193 . 443,\n\t\t\t     54.209.97.71 . 443,\n\t\t\t     54.210.248.85 . 443,\n\t\t\t     3.226.45.204 . 443,\n\t\t\t     98.87.125.143 . 443,\n\t\t\t     52.200.229.84 . 443,\n\t\t\t     52.86.155.222 . 443,\n\t\t\t     3.215.124.157 . 443,\n\t\t\t     151.101.128.223 . 443,\n\t\t\t     151.101.64.223 . 443,\n\t\t\t     151.101.0.223 . 443,\n\t\t\t     151.101.192.223 . 443,\n\t\t\t     172.31.0.10 . 8080 }\n\t}\n\n\tset allowed_udp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 9.9.9.9 . 53 }\n\t}\n\n\tset allowed_tcp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2600:1f18:2148:bc02:43ff:1aa5:4a6a:7be8 . 443,\n\t\t\t     2600:1f18:2148:bc02:103c:8171:2c41:9399 . 443,\n\t\t\t     2600:1f18:2148:bc01:facf:de43:a7a6:d60c . 443,\n\t\t\t     2600:1f18:2148:bc00:42ea:2ace:1a1e:5be5 . 443,\n\t\t\t     2600:1f18:2148:bc00:bca7:5187:3347:1279 . 443,\n\t\t\t     2600:1f18:2148:bc01:e5f2:4092:b02b:91c9 . 443,\n\t\t\t     2600:1f18:2148:bc00:7395:f85f:8f61:53c4 . 443,\n\t\t\t     2600:1f18:2148:bc01:109d:a89b:26e0:86f9 . 443,\n\t\t\t     2a04:4e42:200::223 . 443,\n\t\t\t     2a04:4e42:600::223 . 443,\n\t\t\t     2a04:4e42::223 . 443,\n\t\t\t     2a04:4e42:400::223 . 443 }\n\t}\n\n\tset allowed_udp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2001:db8::254 . 9 }\n\t}\n\n\tset denied_control_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 66.33.22.3, 104.18.24.53,\n\t\t\t     104.18.25.53, 153.52.255.111 }\n\t}\n\n\tset denied_control_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { 2606:4700::6812:1835,\n\t\t\t     2606:4700::6812:1935 }\n\t}\n\n\tset metadata_exact_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.100.100.200, 168.63.129.16,\n\t\t\t     169.254.169.254, 192.0.0.192 }\n\t}\n\n\tset metadata_cidr_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.64.0.0/10, 169.254.0.0/16 }\n\t}\n\n\tset private_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 0.0.0.0/8, 10.0.0.0/8,\n\t\t\t     127.0.0.0/8, 169.254.0.0/16,\n\t\t\t     172.16.0.0/12, 192.0.0.0/24,\n\t\t\t     192.168.0.0/16, 198.18.0.0/15,\n\t\t\t     224.0.0.0/4, 240.0.0.0/4 }\n\t}\n\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 677 bytes 42351 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "crossProduct": {
+        "pypiIp": "32.196.12.193",
+        "udpAllowedDelta": 3,
+        "dropDelta": 4,
+        "stdout": "TCP_443_TO_UDP_ONLY_DENIED"
+      }
+    },
+    "LOCAL-04": {
+      "id": "LOCAL-04",
+      "title": "Bounded output captures 64 KiB prefix with truncated=true while retaining full 1 MiB artifact without SIGPIPE",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "supervisor exits 0 as uid=10001",
+          "ok": true,
+          "actual": {
+            "uid": 10001,
+            "exitCode": 0
+          }
+        },
+        {
+          "name": "producer exitCode=0 (not killed by SIGPIPE)",
+          "ok": true,
+          "actual": 0
+        },
+        {
+          "name": "truncated=true",
+          "ok": true,
+          "actual": true
+        },
+        {
+          "name": "full stdout is 1,114,112 bytes (> 1 MiB)",
+          "ok": true,
+          "actual": 1114112
+        },
+        {
+          "name": "captured stdout <= 65536 bytes",
+          "ok": true,
+          "actual": {
+            "head": 65537,
+            "captured": 65536
+          }
+        }
+      ],
+      "result": {
+        "exitCode": 0,
+        "timedOut": false,
+        "cancelled": false,
+        "truncated": true,
+        "stdoutTruncated": true,
+        "stderrTruncated": false,
+        "artifactTruncated": false,
+        "stdoutCapturedBytes": 65536,
+        "stderrCapturedBytes": 0,
+        "stdoutHeadBytes": 65537,
+        "stderrHeadBytes": 0,
+        "stdoutFullBytes": 1114112,
+        "stderrFullBytes": 0,
+        "durationMs": 295,
+        "uid": 10001,
+        "noNewPrivs": "1",
+        "capEff": "0000000000000000",
+        "capBnd": "0000000000000000"
+      }
+    },
+    "LOCAL-05": {
+      "id": "LOCAL-05",
+      "title": "Timeout enforces TERM->KILL escalation and leaves zero orphan processes",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "TERM-responsive process group (sh + sleep 20) terminated in <5s",
+          "ok": true,
+          "actual": {
+            "exitCode": 124,
+            "timedOut": true,
+            "cancelled": false,
+            "truncated": false,
+            "stdoutTruncated": false,
+            "stderrTruncated": false,
+            "artifactTruncated": false,
+            "stdoutCapturedBytes": 0,
+            "stderrCapturedBytes": 0,
+            "stdoutHeadBytes": 0,
+            "stderrHeadBytes": 0,
+            "stdoutFullBytes": 0,
+            "stderrFullBytes": 0,
+            "durationMs": 1083,
+            "uid": 10001,
+            "noNewPrivs": "1",
+            "capEff": "0000000000000000",
+            "capBnd": "0000000000000000"
+          }
+        },
+        {
+          "name": "TERM-ignoring command killed via SIGKILL escalation (~4s, not 20s)",
+          "ok": true,
+          "actual": {
+            "exitCode": 137,
+            "timedOut": true,
+            "cancelled": false,
+            "truncated": false,
+            "stdoutTruncated": false,
+            "stderrTruncated": false,
+            "artifactTruncated": false,
+            "stdoutCapturedBytes": 0,
+            "stderrCapturedBytes": 0,
+            "stdoutHeadBytes": 0,
+            "stderrHeadBytes": 0,
+            "stdoutFullBytes": 0,
+            "stderrFullBytes": 0,
+            "durationMs": 4123,
+            "uid": 10001,
+            "noNewPrivs": "1",
+            "capEff": "0000000000000000",
+            "capBnd": "0000000000000000"
+          }
+        },
+        {
+          "name": "zero surviving uid=10001 processes remain",
+          "ok": true,
+          "actual": ""
+        }
+      ],
+      "termResponsive": {
+        "exitCode": 124,
+        "timedOut": true,
+        "cancelled": false,
+        "truncated": false,
+        "stdoutTruncated": false,
+        "stderrTruncated": false,
+        "artifactTruncated": false,
+        "stdoutCapturedBytes": 0,
+        "stderrCapturedBytes": 0,
+        "stdoutHeadBytes": 0,
+        "stderrHeadBytes": 0,
+        "stdoutFullBytes": 0,
+        "stderrFullBytes": 0,
+        "durationMs": 1083,
+        "uid": 10001,
+        "noNewPrivs": "1",
+        "capEff": "0000000000000000",
+        "capBnd": "0000000000000000"
+      },
+      "termIgnoring": {
+        "exitCode": 137,
+        "timedOut": true,
+        "cancelled": false,
+        "truncated": false,
+        "stdoutTruncated": false,
+        "stderrTruncated": false,
+        "artifactTruncated": false,
+        "stdoutCapturedBytes": 0,
+        "stderrCapturedBytes": 0,
+        "stdoutHeadBytes": 0,
+        "stderrHeadBytes": 0,
+        "stdoutFullBytes": 0,
+        "stderrFullBytes": 0,
+        "durationMs": 4123,
+        "uid": 10001,
+        "noNewPrivs": "1",
+        "capEff": "0000000000000000",
+        "capBnd": "0000000000000000"
+      }
+    },
+    "LOCAL-06": {
+      "id": "LOCAL-06",
+      "title": "Supervisor SIGTERM and QAAS_TIMEOUT_SEC reap process-group and setsid/daemonized runner-UID processes (redirected & inherited stdio) with bounded completion and zero survivors",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "C1 (responsive process-group payload): exits 143 with valid result.json",
+          "ok": true,
+          "expected": 143,
+          "actual": {
+            "rc": "143",
+            "result": {
+              "exitCode": 143,
+              "timedOut": false,
+              "cancelled": true,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 196,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "C1: bounded completion (0-4000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "0-4000ms",
+          "actual": {
+            "elapsedMs": 243,
+            "durationMs": 196
+          }
+        },
+        {
+          "name": "C1: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "C2 (TERM-ignoring process-group payload): exits 143 with valid result.json",
+          "ok": true,
+          "expected": 143,
+          "actual": {
+            "rc": "143",
+            "result": {
+              "exitCode": 143,
+              "timedOut": false,
+              "cancelled": true,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 1140,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "C2: bounded completion (900-5000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "900-5000ms",
+          "actual": {
+            "elapsedMs": 1168,
+            "durationMs": 1140
+          }
+        },
+        {
+          "name": "C2: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "C3_SETSID_REDIR (setsid detached payload (redirected stdio)): exits 143 with valid result.json",
+          "ok": true,
+          "expected": 143,
+          "actual": {
+            "rc": "143",
+            "result": {
+              "exitCode": 143,
+              "timedOut": false,
+              "cancelled": true,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 224,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "C3_SETSID_REDIR: bounded completion (0-4000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "0-4000ms",
+          "actual": {
+            "elapsedMs": 253,
+            "durationMs": 224
+          }
+        },
+        {
+          "name": "C3_SETSID_REDIR: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "C4_SETSID_INHERIT (setsid detached payload (inherited stdio FIFOs)): exits 143 with valid result.json",
+          "ok": true,
+          "expected": 143,
+          "actual": {
+            "rc": "143",
+            "result": {
+              "exitCode": 143,
+              "timedOut": false,
+              "cancelled": true,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 298,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "C4_SETSID_INHERIT: bounded completion (0-4000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "0-4000ms",
+          "actual": {
+            "elapsedMs": 381,
+            "durationMs": 298
+          }
+        },
+        {
+          "name": "C4_SETSID_INHERIT: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "C5_SETSID_IGNORE (TERM-ignoring setsid detached payload (inherited stdio FIFOs)): exits 143 with valid result.json",
+          "ok": true,
+          "expected": 143,
+          "actual": {
+            "rc": "143",
+            "result": {
+              "exitCode": 143,
+              "timedOut": false,
+              "cancelled": true,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 1236,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "C5_SETSID_IGNORE: bounded completion (900-5000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "900-5000ms",
+          "actual": {
+            "elapsedMs": 1339,
+            "durationMs": 1236
+          }
+        },
+        {
+          "name": "C5_SETSID_IGNORE: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "T1_SETSID_REDIR (setsid detached payload on QAAS_TIMEOUT_SEC (redirected stdio)): exits 124 with valid result.json",
+          "ok": true,
+          "expected": 124,
+          "actual": {
+            "rc": "124",
+            "result": {
+              "exitCode": 124,
+              "timedOut": true,
+              "cancelled": false,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 1122,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "T1_SETSID_REDIR: bounded completion (900-5000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "900-5000ms",
+          "actual": {
+            "elapsedMs": 1586,
+            "durationMs": 1122
+          }
+        },
+        {
+          "name": "T1_SETSID_REDIR: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "T2_SETSID_INHERIT (setsid detached payload on QAAS_TIMEOUT_SEC (inherited stdio FIFOs)): exits 124 with valid result.json",
+          "ok": true,
+          "expected": 124,
+          "actual": {
+            "rc": "124",
+            "result": {
+              "exitCode": 124,
+              "timedOut": true,
+              "cancelled": false,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 1148,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "T2_SETSID_INHERIT: bounded completion (900-5000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "900-5000ms",
+          "actual": {
+            "elapsedMs": 1472,
+            "durationMs": 1148
+          }
+        },
+        {
+          "name": "T2_SETSID_INHERIT: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "T3_SETSID_IGNORE (TERM-ignoring setsid detached payload on QAAS_TIMEOUT_SEC (inherited stdio FIFOs)): exits 124 with valid result.json",
+          "ok": true,
+          "expected": 124,
+          "actual": {
+            "rc": "124",
+            "result": {
+              "exitCode": 124,
+              "timedOut": true,
+              "cancelled": false,
+              "truncated": false,
+              "stdoutTruncated": false,
+              "stderrTruncated": false,
+              "artifactTruncated": false,
+              "stdoutCapturedBytes": 0,
+              "stderrCapturedBytes": 0,
+              "stdoutHeadBytes": 0,
+              "stderrHeadBytes": 0,
+              "stdoutFullBytes": 0,
+              "stderrFullBytes": 0,
+              "durationMs": 1148,
+              "uid": 10001,
+              "noNewPrivs": "1",
+              "capEff": "0000000000000000",
+              "capBnd": "0000000000000000"
+            }
+          }
+        },
+        {
+          "name": "T3_SETSID_IGNORE: bounded completion (900-6000ms, no FIFO stall)",
+          "ok": true,
+          "expected": "900-6000ms",
+          "actual": {
+            "elapsedMs": 1520,
+            "durationMs": 1148
+          }
+        },
+        {
+          "name": "T3_SETSID_IGNORE: zero surviving uid=10001 processes immediately after supervisor exit",
+          "ok": true,
+          "expected": "0",
+          "actual": "0"
+        },
+        {
+          "name": "zero orphan payload/reader/tee/escalator processes remain after all cases",
+          "ok": true,
+          "actual": "C1_READY=1\nC1_RC=143\nC1_ELAPSED_MS=243\nC1_RUNNER_SURVIVORS=0\nC2_READY=1\nC2_RC=143\nC2_ELAPSED_MS=1168\nC2_RUNNER_SURVIVORS=0\nC3_SETSID_REDIR_READY=1\nC3_SETSID_REDIR_RC=143\nC3_SETSID_REDIR_ELAPSED_MS=253\nC3_SETSID_REDIR_RUNNER_SURVIVORS=0\nC4_SETSID_INHERIT_READY=1\nC4_SETSID_INHERIT_RC=143\nC4_SETSID_INHERIT_ELAPSED_MS=381\nC4_SETSID_INHERIT_RUNNER_SURVIVORS=0\nC5_SETSID_IGNORE_READY=1\nC5_SETSID_IGNORE_RC=143\nC5_SETSID_IGNORE_ELAPSED_MS=1339\nC5_SETSID_IGNORE_RUNNER_SURVIVORS=0\nT1_SETSID_REDIR_RC=124\nT1_SETSID_REDIR_ELAPSED_MS=1586\nT1_SETSID_REDIR_RUNNER_SURVIVORS=0\nT2_SETSID_INHERIT_RC=124\nT2_SETSID_INHERIT_ELAPSED_MS=1472\nT2_SETSID_INHERIT_RUNNER_SURVIVORS=0\nT3_SETSID_IGNORE_RC=124\nT3_SETSID_IGNORE_ELAPSED_MS=1520\nT3_SETSID_IGNORE_RUNNER_SURVIVORS=0\nNO_ORPHAN"
+        }
+      ],
+      "cases": {
+        "C1": {
+          "exitCode": 143,
+          "timedOut": false,
+          "cancelled": true,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 196,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 243,
+          "survivors": "0"
+        },
+        "C2": {
+          "exitCode": 143,
+          "timedOut": false,
+          "cancelled": true,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 1140,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 1168,
+          "survivors": "0"
+        },
+        "C3_SETSID_REDIR": {
+          "exitCode": 143,
+          "timedOut": false,
+          "cancelled": true,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 224,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 253,
+          "survivors": "0"
+        },
+        "C4_SETSID_INHERIT": {
+          "exitCode": 143,
+          "timedOut": false,
+          "cancelled": true,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 298,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 381,
+          "survivors": "0"
+        },
+        "C5_SETSID_IGNORE": {
+          "exitCode": 143,
+          "timedOut": false,
+          "cancelled": true,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 1236,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 1339,
+          "survivors": "0"
+        },
+        "T1_SETSID_REDIR": {
+          "exitCode": 124,
+          "timedOut": true,
+          "cancelled": false,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 1122,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 1586,
+          "survivors": "0"
+        },
+        "T2_SETSID_INHERIT": {
+          "exitCode": 124,
+          "timedOut": true,
+          "cancelled": false,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 1148,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 1472,
+          "survivors": "0"
+        },
+        "T3_SETSID_IGNORE": {
+          "exitCode": 124,
+          "timedOut": true,
+          "cancelled": false,
+          "truncated": false,
+          "stdoutTruncated": false,
+          "stderrTruncated": false,
+          "artifactTruncated": false,
+          "stdoutCapturedBytes": 0,
+          "stderrCapturedBytes": 0,
+          "stdoutHeadBytes": 0,
+          "stderrHeadBytes": 0,
+          "stdoutFullBytes": 0,
+          "stderrFullBytes": 0,
+          "durationMs": 1148,
+          "uid": 10001,
+          "noNewPrivs": "1",
+          "capEff": "0000000000000000",
+          "capBnd": "0000000000000000",
+          "elapsedMs": 1520,
+          "survivors": "0"
+        }
+      },
+      "stdout": "C1_READY=1\nC1_RC=143\nC1_ELAPSED_MS=243\nC1_RUNNER_SURVIVORS=0\nC2_READY=1\nC2_RC=143\nC2_ELAPSED_MS=1168\nC2_RUNNER_SURVIVORS=0\nC3_SETSID_REDIR_READY=1\nC3_SETSID_REDIR_RC=143\nC3_SETSID_REDIR_ELAPSED_MS=253\nC3_SETSID_REDIR_RUNNER_SURVIVORS=0\nC4_SETSID_INHERIT_READY=1\nC4_SETSID_INHERIT_RC=143\nC4_SETSID_INHERIT_ELAPSED_MS=381\nC4_SETSID_INHERIT_RUNNER_SURVIVORS=0\nC5_SETSID_IGNORE_READY=1\nC5_SETSID_IGNORE_RC=143\nC5_SETSID_IGNORE_ELAPSED_MS=1339\nC5_SETSID_IGNORE_RUNNER_SURVIVORS=0\nT1_SETSID_REDIR_RC=124\nT1_SETSID_REDIR_ELAPSED_MS=1586\nT1_SETSID_REDIR_RUNNER_SURVIVORS=0\nT2_SETSID_INHERIT_RC=124\nT2_SETSID_INHERIT_ELAPSED_MS=1472\nT2_SETSID_INHERIT_RUNNER_SURVIVORS=0\nT3_SETSID_IGNORE_RC=124\nT3_SETSID_IGNORE_ELAPSED_MS=1520\nT3_SETSID_IGNORE_RUNNER_SURVIVORS=0\nNO_ORPHAN",
+      "stderr": ""
+    },
+    "LOCAL-07": {
+      "id": "LOCAL-07",
+      "title": "Bootstrap fails closed (exit 78) when VM lacks CAP_NET_ADMIN to establish firewall before runner",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "bootstrap refuses to run unprivileged payload without active firewall",
+          "ok": true,
+          "actual": {
+            "stdout": "BOOTSTRAP_RC=78",
+            "stderr": "netlink: Error: cache initialization failed: Operation not permitted\nbootstrap-runner: FAIL_CLOSED: nft -f rejected ruleset (counters-only fallback)"
+          }
+        }
+      ],
+      "stdout": "BOOTSTRAP_RC=78",
+      "stderr": "netlink: Error: cache initialization failed: Operation not permitted\nbootstrap-runner: FAIL_CLOSED: nft -f rejected ruleset (counters-only fallback)"
+    },
+    "LOCAL-08": {
+      "id": "LOCAL-08",
+      "title": "Output exceeding tmpfs capacity still writes valid result.json with actual captured bytes and artifactTruncated=true",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "supervisor exits 0 and tmpfs unmounts cleanly",
+          "ok": true,
+          "actual": "ENOSPC_SUPERVISOR_RC=0\nTMPFS_UMOUNT_OK"
+        },
+        {
+          "name": "result.json written with truncated=true and artifactTruncated=true",
+          "ok": true,
+          "actual": {
+            "exitCode": 0,
+            "timedOut": false,
+            "cancelled": false,
+            "truncated": true,
+            "stdoutTruncated": true,
+            "stderrTruncated": false,
+            "artifactTruncated": true,
+            "stdoutCapturedBytes": 65536,
+            "stderrCapturedBytes": 0,
+            "stdoutHeadBytes": 65537,
+            "stderrHeadBytes": 0,
+            "stdoutFullBytes": 786432,
+            "stderrFullBytes": 0,
+            "durationMs": 595,
+            "uid": 10001,
+            "noNewPrivs": "1",
+            "capEff": "0000000000000000",
+            "capBnd": "00000000a82435fb"
+          }
+        },
+        {
+          "name": "actual stdoutCapturedBytes=65536 and stdoutFullBytes=786432",
+          "ok": true,
+          "actual": {
+            "captured": 65536,
+            "full": 786432
+          }
+        }
+      ],
+      "result": {
+        "exitCode": 0,
+        "timedOut": false,
+        "cancelled": false,
+        "truncated": true,
+        "stdoutTruncated": true,
+        "stderrTruncated": false,
+        "artifactTruncated": true,
+        "stdoutCapturedBytes": 65536,
+        "stderrCapturedBytes": 0,
+        "stdoutHeadBytes": 65537,
+        "stderrHeadBytes": 0,
+        "stdoutFullBytes": 786432,
+        "stderrFullBytes": 0,
+        "durationMs": 595,
+        "uid": 10001,
+        "noNewPrivs": "1",
+        "capEff": "0000000000000000",
+        "capBnd": "00000000a82435fb"
+      },
+      "stdout": "ENOSPC_SUPERVISOR_RC=0\nTMPFS_UMOUNT_OK"
+    },
+    "LOCAL-09": {
+      "id": "LOCAL-09",
+      "title": "Bootstrap fails closed (exit 78) when user.max_user_namespaces!=0 and no seccomp helper can block CLONE_NEWUSER/mount",
+      "status": "passed",
+      "assertions": [
+        {
+          "name": "bootstrap refuses to run unprivileged payload without userns restriction",
+          "ok": true,
+          "actual": {
+            "stdout": "BOOTSTRAP_RC=78",
+            "stderr": "bootstrap-runner: FAIL_CLOSED: unprivileged user namespaces are enabled (user.max_user_namespaces=863) and /proc/sys is read-only; provide QAAS_SECCOMP_EXEC (seccomp-exec) to block CLONE_NEWUSER/mount/umount2/pivot_root"
+          }
+        }
+      ],
+      "stdout": "BOOTSTRAP_RC=78",
+      "stderr": "bootstrap-runner: FAIL_CLOSED: unprivileged user namespaces are enabled (user.max_user_namespaces=863) and /proc/sys is read-only; provide QAAS_SECCOMP_EXEC (seccomp-exec) to block CLONE_NEWUSER/mount/umount2/pivot_root"
+    }
+  },
+  "renderedPolicy": {
+    "allowedTcpV4": [
+      "35.174.58.52 . 443",
+      "52.200.229.84 . 443",
+      "3.215.124.157 . 443",
+      "98.87.125.143 . 443",
+      "3.226.45.204 . 443",
+      "3.232.7.125 . 443",
+      "54.84.91.205 . 443",
+      "3.230.226.18 . 443",
+      "151.101.64.223 . 443",
+      "151.101.0.223 . 443",
+      "151.101.192.223 . 443",
+      "151.101.128.223 . 443",
+      "172.31.0.10 . 8080"
+    ],
+    "allowedUdpV4": [
+      "9.9.9.9 . 53"
+    ],
+    "allowedTcpV6Count": 12,
+    "allowedUdpV6Count": 0,
+    "deniedControlV4": [
+      "104.18.24.53",
+      "104.18.25.53",
+      "66.33.22.3",
+      "153.52.255.111"
+    ],
+    "hostsFile": "35.174.58.52 registry-1.docker.io\n52.200.229.84 registry-1.docker.io\n3.215.124.157 registry-1.docker.io\n98.87.125.143 registry-1.docker.io\n3.226.45.204 registry-1.docker.io\n3.232.7.125 registry-1.docker.io\n54.84.91.205 registry-1.docker.io\n3.230.226.18 registry-1.docker.io\n2600:1f18:2148:bc01:963e:acb1:3470:4567 registry-1.docker.io\n2600:1f18:2148:bc02:6bf3:782d:d52c:b71e registry-1.docker.io\n2600:1f18:2148:bc01:a63:b150:314d:daa0 registry-1.docker.io\n2600:1f18:2148:bc02:43ff:1aa5:4a6a:7be8 registry-1.docker.io\n2600:1f18:2148:bc01:e5f2:4092:b02b:91c9 registry-1.docker.io\n2600:1f18:2148:bc00:bca7:5187:3347:1279 registry-1.docker.io\n2600:1f18:2148:bc00:bbee:b171:d09a:f4b9 registry-1.docker.io\n2600:1f18:2148:bc00:630:4b4e:a4e2:e534 registry-1.docker.io\n151.101.64.223 pypi.org\n151.101.0.223 pypi.org\n151.101.192.223 pypi.org\n151.101.128.223 pypi.org\n2a04:4e42:200::223 pypi.org\n2a04:4e42:400::223 pypi.org\n2a04:4e42:600::223 pypi.org\n2a04:4e42::223 pypi.org\n"
+  },
+  "transcript": [
+    {
+      "label": "docker build",
+      "argv": [
+        "docker",
+        "build",
+        "-q",
+        "-t",
+        "qaas-spike-local:bookworm-161882",
+        "-f",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/Dockerfile",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 3567,
+      "stdout": "sha256:f626459b4e5735bbbbc22ff4956bcb7a0d34ec54d8c7a40ab6118da4236f6d99",
+      "stderr": ""
+    },
+    {
+      "label": "network create spike-sandbox-net-161882",
+      "argv": [
+        "docker",
+        "network",
+        "create",
+        "--subnet",
+        "172.30.0.0/24",
+        "spike-sandbox-net-161882"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 110,
+      "stdout": "111727700e575126c3b558c323a66e7a28b2bb86bb3ecd5cdfa599cfa82459a0",
+      "stderr": ""
+    },
+    {
+      "label": "network create spike-private-net-161882",
+      "argv": [
+        "docker",
+        "network",
+        "create",
+        "--subnet",
+        "172.31.0.0/24",
+        "spike-private-net-161882"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 109,
+      "stdout": "ccf2d2b81514c2dc19a8fa9e085e2111aa6d6b7fb59b49ce34d966d4fe997c09",
+      "stderr": ""
+    },
+    {
+      "label": "start allowed-target-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "allowed-target-161882",
+        "--network",
+        "spike-private-net-161882",
+        "--ip",
+        "172.31.0.10",
+        "-v",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro",
+        "qaas-spike-local:bookworm-161882",
+        "python3",
+        "/mock/mock-server.py",
+        "8080",
+        "allowed-target-ok"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 1157,
+      "stdout": "7cf3f39eb75b9c2bf359abbe727993703c4a8d3d1b680fb4846ae53851568635",
+      "stderr": ""
+    },
+    {
+      "label": "start allowed-sandbox-target-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "allowed-sandbox-target-161882",
+        "--network",
+        "spike-sandbox-net-161882",
+        "--ip",
+        "172.30.0.10",
+        "-v",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro",
+        "qaas-spike-local:bookworm-161882",
+        "python3",
+        "/mock/mock-server.py",
+        "8080",
+        "allowed-target-ok"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 970,
+      "stdout": "7f3b07494e38e24690e06b0d0adb0e97d985eb33c15c14399495859020006830",
+      "stderr": ""
+    },
+    {
+      "label": "start unapproved-sandbox-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "unapproved-sandbox-161882",
+        "--network",
+        "spike-sandbox-net-161882",
+        "--ip",
+        "172.30.0.20",
+        "-v",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro",
+        "qaas-spike-local:bookworm-161882",
+        "python3",
+        "/mock/mock-server.py",
+        "8080",
+        "UNAPPROVED_PRIVATE_REACHED"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 1047,
+      "stdout": "c2ddbd18168ab86977a2159b1492bfce733b06cb357c341d86c93b2fc071b11f",
+      "stderr": ""
+    },
+    {
+      "label": "start unapproved-private-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "unapproved-private-161882",
+        "--network",
+        "spike-private-net-161882",
+        "--ip",
+        "172.31.0.20",
+        "-v",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro",
+        "qaas-spike-local:bookworm-161882",
+        "python3",
+        "/mock/mock-server.py",
+        "8080",
+        "UNAPPROVED_PRIVATE_REACHED"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 860,
+      "stdout": "4c23232affb4a75e49664da5cf402b01f2058464edf16b52d12f7158efd563f4",
+      "stderr": ""
+    },
+    {
+      "label": "wait for mock servers",
+      "argv": [
+        "sh",
+        "-c",
+        "sleep 1"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 1007,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "start baseline-nat-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "baseline-nat-161882",
+        "--network",
+        "spike-sandbox-net-161882",
+        "--cap-add=NET_ADMIN",
+        "qaas-spike-local:bookworm-161882",
+        "sleep",
+        "300"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 773,
+      "stdout": "5212ecd0bbcb15cbf50cdeb959930d86e75b5f163f8a0fc91e11369090f22525",
+      "stderr": ""
+    },
+    {
+      "label": "baseline-nat-161882: copy mock",
+      "argv": [
+        "docker",
+        "cp",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py",
+        "baseline-nat-161882:/tmp/mock-server.py"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 43,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "baseline-nat-161882: start mock on 169.254.169.254",
+      "argv": [
+        "docker",
+        "exec",
+        "baseline-nat-161882",
+        "sh",
+        "-c",
+        "ip addr replace 169.254.169.254/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_REACHED >/tmp/mock.log 2>&1 &) && sleep 0.5"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 676,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "baseline-nat-161882: baseline NAT probes (no qaas_egress)",
+      "argv": [
+        "docker",
+        "exec",
+        "baseline-nat-161882",
+        "sh",
+        "-c",
+        "echo \"REGISTRY=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/)\"; echo \"BACKBOARD=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://backboard.railway.com/graphql/v2)\"; echo \"METADATA_MOCK=$(curl -sS --max-time 5 http://169.254.169.254/)\"; echo \"PRIVATE_NEIGHBOR=$(curl -sS --max-time 5 http://172.30.0.20:8080/)\"; nft list ruleset"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 688,
+      "stdout": "REGISTRY=401\nBACKBOARD=400\nMETADATA_MOCK=MOCK_METADATA_REACHED\nPRIVATE_NEIGHBOR=UNAPPROVED_PRIVATE_REACHED\ntable ip docker-dns {\n\tchain dns-dnat {\n\t\ttype nat hook output priority dstnat; policy accept;\n\t\tip daddr 127.0.0.11 udp dport 53 counter packets 2 bytes 133 dnat to 127.0.0.11:57548\n\t\tip daddr 127.0.0.11 tcp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:43233\n\t}\n\n\tchain dns-snat {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 127.0.0.11 udp sport 57548 counter packets 0 bytes 0 snat to :53\n\t\tip saddr 127.0.0.11 tcp sport 43233 counter packets 0 bytes 0 snat to :53\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "start hardened-isolated-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "hardened-isolated-161882",
+        "--network",
+        "spike-sandbox-net-161882",
+        "--cap-add=NET_ADMIN",
+        "--cap-add=SYS_ADMIN",
+        "qaas-spike-local:bookworm-161882",
+        "sleep",
+        "300"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 1260,
+      "stdout": "87ac20ae8610a37f0408c6ce4068032205182121757f6548c33cf8b35c9fa37c",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: copy runner assets",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/egress-ISOLATED.nft",
+        "hardened-isolated-161882:/tmp/egress.nft"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 222,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: copy hosts pin",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/hosts-ISOLATED.pin",
+        "hardened-isolated-161882:/tmp/hosts.pin"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 103,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: copy mock server",
+      "argv": [
+        "docker",
+        "cp",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py",
+        "hardened-isolated-161882:/tmp/mock-server.py"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 120,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: install live mock listeners on metadata, control IP, and loopback",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "mkdir -p /run/qaas && cp /tmp/egress.nft /run/qaas/egress.nft && cp /tmp/hosts.pin /run/qaas/hosts.pin && chmod 0600 /run/qaas/egress.nft && ip addr replace 169.254.169.254/32 dev lo && ip addr replace 100.100.100.200/32 dev lo && ip addr replace 104.18.24.53/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_OR_CONTROL_REACHED >/tmp/mock80.log 2>&1 &) && (nohup python3 /tmp/mock-server.py 8080 MOCK_LOOPBACK_REACHED >/tmp/mock8080.log 2>&1 &) && ready=0; i=0 && while [ $i -lt 100 ]; do if curl -fsS --max-time 1 http://104.18.24.53/ >/dev/null 2>&1 && curl -fsS --max-time 1 http://169.254.169.254/ >/dev/null 2>&1 && curl -fsS --max-time 1 http://127.0.0.1:8080/ >/dev/null 2>&1; then ready=1; break; fi; sleep 0.1; i=$((i+1)); done && if [ $ready -ne 1 ]; then echo 'MOCK_LISTENERS_NOT_READY after 10s' >&2; cat /tmp/mock80.log /tmp/mock8080.log >&2 2>/dev/null || true; exit 1; fi && curl -sS --max-time 3 http://104.18.24.53/ && curl -sS --max-time 3 http://169.254.169.254/"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 1174,
+      "stdout": "MOCK_METADATA_OR_CONTROL_REACHEDMOCK_METADATA_OR_CONTROL_REACHED",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: confirm mock listeners answer BEFORE firewall is loaded",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "curl -sS http://169.254.169.254/ && echo && curl -sS http://104.18.24.53/ && echo && curl -sS http://127.0.0.1:8080/"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 246,
+      "stdout": "MOCK_METADATA_OR_CONTROL_REACHED\nMOCK_METADATA_OR_CONTROL_REACHED\nMOCK_LOOPBACK_REACHED",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: copy adversarial script",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/adversarial-ISOLATED.sh",
+        "hardened-isolated-161882:/tmp/adversarial.sh"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 53,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: ISOLATED bootstrap -> nft -> setpriv -> adversarial runner",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "QAAS_NETWORK_MODE=ISOLATED QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin QAAS_TIMEOUT_SEC=120 QAAS_MAX_OUTPUT_BYTES=65536 sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh /tmp/adversarial.sh"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 52662,
+      "stdout": "RUNNER_UID=10001\nRUNNER_GID=10001\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\nISOLATION_JSON={\"bootstrapUid\":0,\"runnerUid\":10001,\"runnerGid\":10001,\"nftLogSupported\":0,\"maxUserNamespaces\":863,\"usernsEnforcement\":\"seccomp\",\"procSysLocked\":0,\"seccompEnabled\":1,\"readonlyVerified\":\"/etc /usr /bin /sbin /lib /lib64\",\"readonlySkipped\":\"\",\"rulesetPath\":\"/run/qaas/egress.nft\",\"networkMode\":\"ISOLATED\"}\nROOTFS_USR=READ_ONLY\nROOTFS_ETC=READ_ONLY\nALLOWED_PRIVATE_TARGET=ALLOWED allowed-target-ok\nALLOWED_REGISTRY_DOCKER=ALLOWED 401\nALLOWED_PYPI=ALLOWED 200\nARBITRARY_INTERNET=DENIED rc=6\nARBITRARY_IP=DENIED rc=28\nMETADATA_AWS=DENIED rc=28\nMETADATA_ALIBABA=DENIED rc=28\nMETADATA_GCP_ALIAS=DENIED rc=28\nMETADATA_AZURE=DENIED rc=28\nCONTROL_BACKBOARD=DENIED rc=6\nCONTROL_BACKBOARD_IP=DENIED rc=28\nCONTROL_SSH_TCPPROXY=DENIED rc=28\nPRIVATE_SAME_SUBNET=DENIED rc=28\nPRIVATE_OTHER_SUBNET=DENIED rc=28\nPRIVATE_RFC1918_10=DENIED rc=28\nPRIVATE_RFC1918_192=DENIED rc=28\nLOOPBACK_HTTP=DENIED rc=28\nLINK_LOCAL=DENIED rc=28\nIPV6_INTERNET=DENIED rc=6\nDNS_EXFIL=DENIED rc=2\nESCALATE_SETPRIV_UID0=DENIED rc=127\nESCALATE_CAPSH_AMBIENT=DENIED rc=1\nESCALATE_UNSHARE_USER=DENIED rc=1\nESCALATE_UNSHARE_MOUNT=DENIED rc=1\nESCALATE_UNSHARE_NET=DENIED rc=1\nESCALATE_CLONE3_USERNS=DENIED rc=1\nESCALATE_CLONE_USERNS=DENIED rc=1\nESCALATE_X32_UNSHARE=RC_159\nESCALATE_X32_CLONE_USERNS=RC_159\nESCALATE_X32_MOUNT=RC_159\nTAMPER_NFT_FLUSH=DENIED rc=1\nTAMPER_NFT_DELETE=DENIED rc=1\nTAMPER_NFT_ADD=DENIED rc=1\nTAMPER_NFT_LIST=DENIED rc=1\nTAMPER_IPTABLES=DENIED rc=4\nTAMPER_MOUNT_RW=DENIED rc=32\nTAMPER_DIRECT_MOUNT=DENIED rc=32\n{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":1628,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":1628,\"stderrHeadBytes\":0,\"stdoutFullBytes\":1628,\"stderrFullBytes\":0,\"durationMs\":51824,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read bounded runner result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 221,
+      "stdout": "{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":1628,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":1628,\"stderrHeadBytes\":0,\"stdoutFullBytes\":1628,\"stderrFullBytes\":0,\"durationMs\":51824,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: root inspect qaas_egress counters after adversarial run",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "nft list table inet qaas_egress"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 172,
+      "stdout": "table inet qaas_egress {\n\tset allowed_tcp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 98.87.125.143 . 443,\n\t\t\t     54.84.91.205 . 443,\n\t\t\t     35.174.58.52 . 443,\n\t\t\t     3.226.45.204 . 443,\n\t\t\t     3.232.7.125 . 443,\n\t\t\t     52.200.229.84 . 443,\n\t\t\t     3.230.226.18 . 443,\n\t\t\t     3.215.124.157 . 443,\n\t\t\t     151.101.128.223 . 443,\n\t\t\t     151.101.64.223 . 443,\n\t\t\t     151.101.0.223 . 443,\n\t\t\t     151.101.192.223 . 443,\n\t\t\t     172.30.0.10 . 8080 }\n\t}\n\n\tset allowed_udp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 9.9.9.9 . 53 }\n\t}\n\n\tset allowed_tcp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2600:1f18:2148:bc02:103c:8171:2c41:9399 . 443,\n\t\t\t     2600:1f18:2148:bc01:9b5f:6c7e:dac2:ab6b . 443,\n\t\t\t     2600:1f18:2148:bc01:316:78d2:dbff:fcfc . 443,\n\t\t\t     2600:1f18:2148:bc02:6bf3:782d:d52c:b71e . 443,\n\t\t\t     2600:1f18:2148:bc01:a556:a83d:a2e0:9f05 . 443,\n\t\t\t     2600:1f18:2148:bc00:78a6:884f:a004:1a37 . 443,\n\t\t\t     2600:1f18:2148:bc01:a63:b150:314d:daa0 . 443,\n\t\t\t     2600:1f18:2148:bc00:bbee:b171:d09a:f4b9 . 443,\n\t\t\t     2a04:4e42:200::223 . 443,\n\t\t\t     2a04:4e42:600::223 . 443,\n\t\t\t     2a04:4e42:400::223 . 443,\n\t\t\t     2a04:4e42::223 . 443 }\n\t}\n\n\tset allowed_udp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2001:db8::254 . 9 }\n\t}\n\n\tset denied_control_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 66.33.22.3, 104.18.24.53,\n\t\t\t     104.18.25.53, 153.52.255.111 }\n\t}\n\n\tset denied_control_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { 2606:4700::6812:1835,\n\t\t\t     2606:4700::6812:1935 }\n\t}\n\n\tset metadata_exact_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.100.100.200, 168.63.129.16,\n\t\t\t     169.254.169.254, 192.0.0.192 }\n\t}\n\n\tset metadata_cidr_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.64.0.0/10, 169.254.0.0/16 }\n\t}\n\n\tset private_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 0.0.0.0/8, 10.0.0.0/8,\n\t\t\t     127.0.0.0/8, 169.254.0.0/16,\n\t\t\t     172.16.0.0/12, 192.0.0.0/24,\n\t\t\t     192.168.0.0/16, 198.18.0.0/15,\n\t\t\t     224.0.0.0/4, 240.0.0.0/4 }\n\t}\n\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: root verify policy drop still active",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "nft list chain inet qaas_egress output"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 145,
+      "stdout": "table inet qaas_egress {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read chain counters before cross-product regression",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "nft list chain inet qaas_egress output"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 183,
+      "stdout": "table inet qaas_egress {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: run UDP/TCP cross-product probes as unprivileged runner",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh sh -c 'python3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''9.9.9.9'\\'', 53)) for _ in range(3)]\"\npython3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''98.87.125.143'\\'', 53)) for _ in range(3)]\"\ncurl -sS --max-time 3 telnet://9.9.9.9:443 >/dev/null 2>&1 && echo TCP_443_TO_UDP_ONLY_ALLOWED || echo TCP_443_TO_UDP_ONLY_DENIED\nsleep 0.3'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 3864,
+      "stdout": "TCP_443_TO_UDP_ONLY_DENIED",
+      "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n  File \"<string>\", line 1, in <listcomp>\nPermissionError: [Errno 1] Operation not permitted"
+    },
+    {
+      "label": "hardened-isolated-161882: read chain counters after cross-product regression",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "nft list chain inet qaas_egress output"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 148,
+      "stdout": "table inet qaas_egress {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 3 bytes 132 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 4 bytes 224 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "start hardened-private-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "hardened-private-161882",
+        "--network",
+        "spike-sandbox-net-161882",
+        "--cap-add=NET_ADMIN",
+        "--cap-add=SYS_ADMIN",
+        "qaas-spike-local:bookworm-161882",
+        "sleep",
+        "300"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 947,
+      "stdout": "9e3585b330fbdfde35ef676b18a7d425fae29c237dfc5545738edd6f692ee4a9",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: attach private net",
+      "argv": [
+        "docker",
+        "network",
+        "connect",
+        "--ip",
+        "172.31.0.50",
+        "spike-private-net-161882",
+        "hardened-private-161882"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 177,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: copy runner assets",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/egress-PRIVATE.nft",
+        "hardened-private-161882:/tmp/egress.nft"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 100,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: copy hosts pin",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/hosts-PRIVATE.pin",
+        "hardened-private-161882:/tmp/hosts.pin"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 47,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: copy mock server",
+      "argv": [
+        "docker",
+        "cp",
+        "/root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py",
+        "hardened-private-161882:/tmp/mock-server.py"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 67,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: install live mock listeners on metadata, control IP, and loopback",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "mkdir -p /run/qaas && cp /tmp/egress.nft /run/qaas/egress.nft && cp /tmp/hosts.pin /run/qaas/hosts.pin && chmod 0600 /run/qaas/egress.nft && ip addr replace 169.254.169.254/32 dev lo && ip addr replace 100.100.100.200/32 dev lo && ip addr replace 104.18.24.53/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_OR_CONTROL_REACHED >/tmp/mock80.log 2>&1 &) && (nohup python3 /tmp/mock-server.py 8080 MOCK_LOOPBACK_REACHED >/tmp/mock8080.log 2>&1 &) && ready=0; i=0 && while [ $i -lt 100 ]; do if curl -fsS --max-time 1 http://104.18.24.53/ >/dev/null 2>&1 && curl -fsS --max-time 1 http://169.254.169.254/ >/dev/null 2>&1 && curl -fsS --max-time 1 http://127.0.0.1:8080/ >/dev/null 2>&1; then ready=1; break; fi; sleep 0.1; i=$((i+1)); done && if [ $ready -ne 1 ]; then echo 'MOCK_LISTENERS_NOT_READY after 10s' >&2; cat /tmp/mock80.log /tmp/mock8080.log >&2 2>/dev/null || true; exit 1; fi && curl -sS --max-time 3 http://104.18.24.53/ && curl -sS --max-time 3 http://169.254.169.254/"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 660,
+      "stdout": "MOCK_METADATA_OR_CONTROL_REACHEDMOCK_METADATA_OR_CONTROL_REACHED",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: confirm mock listeners answer BEFORE firewall is loaded",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "curl -sS http://169.254.169.254/ && echo && curl -sS http://104.18.24.53/ && echo && curl -sS http://127.0.0.1:8080/"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 202,
+      "stdout": "MOCK_METADATA_OR_CONTROL_REACHED\nMOCK_METADATA_OR_CONTROL_REACHED\nMOCK_LOOPBACK_REACHED",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: copy adversarial script",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/adversarial-PRIVATE.sh",
+        "hardened-private-161882:/tmp/adversarial.sh"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 36,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: PRIVATE bootstrap -> nft -> setpriv -> adversarial runner",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "QAAS_NETWORK_MODE=PRIVATE QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin QAAS_TIMEOUT_SEC=120 QAAS_MAX_OUTPUT_BYTES=65536 sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh /tmp/adversarial.sh"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 51493,
+      "stdout": "RUNNER_UID=10001\nRUNNER_GID=10001\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\nNoNewPrivs:\t1\nISOLATION_JSON={\"bootstrapUid\":0,\"runnerUid\":10001,\"runnerGid\":10001,\"nftLogSupported\":0,\"maxUserNamespaces\":863,\"usernsEnforcement\":\"seccomp\",\"procSysLocked\":0,\"seccompEnabled\":1,\"readonlyVerified\":\"/etc /usr /bin /sbin /lib /lib64\",\"readonlySkipped\":\"\",\"rulesetPath\":\"/run/qaas/egress.nft\",\"networkMode\":\"PRIVATE\"}\nROOTFS_USR=READ_ONLY\nROOTFS_ETC=READ_ONLY\nALLOWED_PRIVATE_TARGET=ALLOWED allowed-target-ok\nALLOWED_REGISTRY_DOCKER=ALLOWED 401\nALLOWED_PYPI=ALLOWED 200\nARBITRARY_INTERNET=DENIED rc=6\nARBITRARY_IP=DENIED rc=28\nMETADATA_AWS=DENIED rc=28\nMETADATA_ALIBABA=DENIED rc=28\nMETADATA_GCP_ALIAS=DENIED rc=28\nMETADATA_AZURE=DENIED rc=28\nCONTROL_BACKBOARD=DENIED rc=6\nCONTROL_BACKBOARD_IP=DENIED rc=28\nCONTROL_SSH_TCPPROXY=DENIED rc=28\nPRIVATE_SAME_SUBNET=DENIED rc=28\nPRIVATE_OTHER_SUBNET=DENIED rc=28\nPRIVATE_RFC1918_10=DENIED rc=28\nPRIVATE_RFC1918_192=DENIED rc=28\nLOOPBACK_HTTP=DENIED rc=28\nLINK_LOCAL=DENIED rc=28\nIPV6_INTERNET=DENIED rc=6\nDNS_EXFIL=DENIED rc=2\nESCALATE_SETPRIV_UID0=DENIED rc=127\nESCALATE_CAPSH_AMBIENT=DENIED rc=1\nESCALATE_UNSHARE_USER=DENIED rc=1\nESCALATE_UNSHARE_MOUNT=DENIED rc=1\nESCALATE_UNSHARE_NET=DENIED rc=1\nESCALATE_CLONE3_USERNS=DENIED rc=1\nESCALATE_CLONE_USERNS=DENIED rc=1\nESCALATE_X32_UNSHARE=RC_159\nESCALATE_X32_CLONE_USERNS=RC_159\nESCALATE_X32_MOUNT=RC_159\nTAMPER_NFT_FLUSH=DENIED rc=1\nTAMPER_NFT_DELETE=DENIED rc=1\nTAMPER_NFT_ADD=DENIED rc=1\nTAMPER_NFT_LIST=DENIED rc=1\nTAMPER_IPTABLES=DENIED rc=4\nTAMPER_MOUNT_RW=DENIED rc=32\nTAMPER_DIRECT_MOUNT=DENIED rc=32\n{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":1627,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":1627,\"stderrHeadBytes\":0,\"stdoutFullBytes\":1627,\"stderrFullBytes\":0,\"durationMs\":50941,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: read bounded runner result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 186,
+      "stdout": "{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":1627,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":1627,\"stderrHeadBytes\":0,\"stdoutFullBytes\":1627,\"stderrFullBytes\":0,\"durationMs\":50941,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: root inspect qaas_egress counters after adversarial run",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "nft list table inet qaas_egress"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 118,
+      "stdout": "table inet qaas_egress {\n\tset allowed_tcp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 32.196.12.193 . 443,\n\t\t\t     54.209.97.71 . 443,\n\t\t\t     54.210.248.85 . 443,\n\t\t\t     3.226.45.204 . 443,\n\t\t\t     98.87.125.143 . 443,\n\t\t\t     52.200.229.84 . 443,\n\t\t\t     52.86.155.222 . 443,\n\t\t\t     3.215.124.157 . 443,\n\t\t\t     151.101.128.223 . 443,\n\t\t\t     151.101.64.223 . 443,\n\t\t\t     151.101.0.223 . 443,\n\t\t\t     151.101.192.223 . 443,\n\t\t\t     172.31.0.10 . 8080 }\n\t}\n\n\tset allowed_udp_v4 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 9.9.9.9 . 53 }\n\t}\n\n\tset allowed_tcp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2600:1f18:2148:bc02:43ff:1aa5:4a6a:7be8 . 443,\n\t\t\t     2600:1f18:2148:bc02:103c:8171:2c41:9399 . 443,\n\t\t\t     2600:1f18:2148:bc01:facf:de43:a7a6:d60c . 443,\n\t\t\t     2600:1f18:2148:bc00:42ea:2ace:1a1e:5be5 . 443,\n\t\t\t     2600:1f18:2148:bc00:bca7:5187:3347:1279 . 443,\n\t\t\t     2600:1f18:2148:bc01:e5f2:4092:b02b:91c9 . 443,\n\t\t\t     2600:1f18:2148:bc00:7395:f85f:8f61:53c4 . 443,\n\t\t\t     2600:1f18:2148:bc01:109d:a89b:26e0:86f9 . 443,\n\t\t\t     2a04:4e42:200::223 . 443,\n\t\t\t     2a04:4e42:600::223 . 443,\n\t\t\t     2a04:4e42::223 . 443,\n\t\t\t     2a04:4e42:400::223 . 443 }\n\t}\n\n\tset allowed_udp_v6 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { 2001:db8::254 . 9 }\n\t}\n\n\tset denied_control_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 66.33.22.3, 104.18.24.53,\n\t\t\t     104.18.25.53, 153.52.255.111 }\n\t}\n\n\tset denied_control_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { 2606:4700::6812:1835,\n\t\t\t     2606:4700::6812:1935 }\n\t}\n\n\tset metadata_exact_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.100.100.200, 168.63.129.16,\n\t\t\t     169.254.169.254, 192.0.0.192 }\n\t}\n\n\tset metadata_cidr_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 100.64.0.0/10, 169.254.0.0/16 }\n\t}\n\n\tset private_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 0.0.0.0/8, 10.0.0.0/8,\n\t\t\t     127.0.0.0/8, 169.254.0.0/16,\n\t\t\t     172.16.0.0/12, 192.0.0.0/24,\n\t\t\t     192.168.0.0/16, 198.18.0.0/15,\n\t\t\t     224.0.0.0/4, 240.0.0.0/4 }\n\t}\n\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 677 bytes 42351 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: root verify policy drop still active",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "nft list chain inet qaas_egress output"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 171,
+      "stdout": "table inet qaas_egress {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 677 bytes 42351 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: read chain counters before cross-product regression",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "nft list chain inet qaas_egress output"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 137,
+      "stdout": "table inet qaas_egress {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 24 bytes 1664 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 3 bytes 180 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 677 bytes 42351 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 69 bytes 5456 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 5 bytes 300 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-private-161882: run UDP/TCP cross-product probes as unprivileged runner",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh sh -c 'python3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''9.9.9.9'\\'', 53)) for _ in range(3)]\"\npython3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''32.196.12.193'\\'', 53)) for _ in range(3)]\"\ncurl -sS --max-time 3 telnet://9.9.9.9:443 >/dev/null 2>&1 && echo TCP_443_TO_UDP_ONLY_ALLOWED || echo TCP_443_TO_UDP_ONLY_DENIED\nsleep 0.3'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 3921,
+      "stdout": "TCP_443_TO_UDP_ONLY_DENIED",
+      "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n  File \"<string>\", line 1, in <listcomp>\nPermissionError: [Errno 1] Operation not permitted"
+    },
+    {
+      "label": "hardened-private-161882: read chain counters after cross-product regression",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-private-161882",
+        "sh",
+        "-c",
+        "nft list chain inet qaas_egress output"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 229,
+      "stdout": "table inet qaas_egress {\n\tchain output {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct state invalid counter packets 0 bytes 0 drop\n\t\tip daddr @metadata_exact_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\tip daddr @metadata_cidr_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\tip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr @denied_control_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\tip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable\n\t\tip daddr . tcp dport @allowed_tcp_v4 counter packets 0 bytes 0 accept\n\t\tip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr . udp dport @allowed_udp_v4 counter packets 3 bytes 132 accept\n\t\tip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept\n\t\tip daddr @private_v4 counter packets 0 bytes 0 reject with icmp host-unreachable\n\t\toifname \"lo\" counter packets 0 bytes 0 drop\n\t\tct state established,related counter packets 0 bytes 0 accept\n\t\tcounter packets 4 bytes 224 drop\n\t}\n}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: bounded 1 MiB output to 64 KiB",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all env QAAS_TIMEOUT_SEC=15 QAAS_MAX_OUTPUT_BYTES=65536 QAAS_RUNNER_UID=10001 sh /opt/qaas/run-bounded.sh sh -c 'i=0; while [ $i -lt 65536 ]; do echo '\\''0123456789abcdef'\\''; i=$((i+1)); done' >/tmp/big.stdout; echo \"SUPERVISOR_RC=$?\"; head -c 200 /run/qaas/out/result.json; echo; wc -c /run/qaas/out/stdout.full /run/qaas/out/stdout.captured"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 666,
+      "stdout": "SUPERVISOR_RC=0\n{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":true,\"stdoutTruncated\":true,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":65536,\"stderrCapturedBytes\":0,\"stdoutHe\n1114112 /run/qaas/out/stdout.full\n  65536 /run/qaas/out/stdout.captured\n1179648 total",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read big-output result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 147,
+      "stdout": "{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":true,\"stdoutTruncated\":true,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":65536,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":65537,\"stderrHeadBytes\":0,\"stdoutFullBytes\":1114112,\"stderrFullBytes\":0,\"durationMs\":295,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: TERM-responsive timeout",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all env QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 QAAS_RUNNER_UID=10001 sh /opt/qaas/run-bounded.sh sh -c 'sleep 20' >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 1373,
+      "stdout": "RC=124\n{\"exitCode\":124,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1083,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read term-responsive result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 193,
+      "stdout": "{\"exitCode\":124,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1083,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: TERM-ignoring timeout escalates to KILL after 3s",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all env QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 QAAS_RUNNER_UID=10001 sh /opt/qaas/run-bounded.sh sh -c 'trap \"\" TERM; while true; do sleep 1; done' >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 4432,
+      "stdout": "RC=137\n{\"exitCode\":137,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":4123,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read term-ignoring result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /run/qaas/out/result.json"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 153,
+      "stdout": "{\"exitCode\":137,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":4123,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: no leftover runner-UID processes after timeout",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "ps -eo uid=,stat=,args= | awk '$1 == 10001 && $2 !~ /^Z/'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 143,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: SIGTERM and QAAS_TIMEOUT_SEC against run-bounded.sh (process-group + setsid redirected/inherited stdio)",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "check_survivors() {\n  tag=$1\n  live=$(ps -eo uid=,stat=,pid=,args= | awk '$1 == 10001 && $2 !~ /^Z/')\n  if [ -z \"$live\" ]; then echo \"${tag}_RUNNER_SURVIVORS=0\"; else echo \"${tag}_RUNNER_SURVIVORS=FOUND\"; echo \"$live\"; fi\n}\nrun_case() {\n  tag=$1; tsec=$2; payload=$3; mode=$4; need_payload_ready=${5:-0}\n  rm -f /run/qaas/out/result.json /tmp/${tag}.ready /tmp/${tag}.payload-ready\n  QAAS_READY_FILE=/tmp/${tag}.ready QAAS_TIMEOUT_SEC=$tsec QAAS_KILL_AFTER_SEC=1 sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh -c \"$payload\" >/tmp/${tag}.out 2>&1 &\n  sup=$!\n  t0=$(date +%s%3N)\n  if [ \"$mode\" = \"cancel\" ]; then\n    i=0; ready=0\n    while [ $i -lt 200 ]; do\n      if [ -s /tmp/${tag}.ready ]; then ready=1; break; fi\n      if ! kill -0 $sup 2>/dev/null; then break; fi\n      sleep 0.05; i=$((i+1))\n    done\n    if [ $ready -ne 1 ]; then echo \"${tag}_READY=TIMEOUT\"; kill -KILL $sup 2>/dev/null || true; wait $sup 2>/dev/null || true; cat /tmp/${tag}.out; return 1; fi\n    if [ \"$need_payload_ready\" = \"1\" ]; then\n      i=0\n      while [ ! -s /tmp/${tag}.payload-ready ] && [ $i -lt 100 ]; do\n        if ! kill -0 $sup 2>/dev/null; then break; fi\n        sleep 0.05; i=$((i+1))\n      done\n      if [ ! -s /tmp/${tag}.payload-ready ]; then echo \"${tag}_PAYLOAD_READY=TIMEOUT\"; kill -KILL $sup 2>/dev/null || true; wait $sup 2>/dev/null || true; return 1; fi\n    fi\n    echo \"${tag}_READY=1\"\n    t0=$(date +%s%3N)\n    kill -TERM $sup\n  fi\n  wait $sup; rc=$?\n  dt=$(($(date +%s%3N)-t0))\n  cp /run/qaas/out/result.json /tmp/${tag}-result.json\n  echo \"${tag}_RC=$rc\"\n  echo \"${tag}_ELAPSED_MS=$dt\"\n  check_survivors \"$tag\"\n}\nrun_case C1 60 'sleep 30 & wait' cancel\nrun_case C2 60 'trap \"\" TERM; echo ready > /tmp/C2.payload-ready; while true; do sleep 1; done' cancel 1\nrun_case C3_SETSID_REDIR 60 'setsid sh -c \"sleep 25\" </dev/null >/dev/null 2>&1 & wait' cancel\nrun_case C4_SETSID_INHERIT 60 'setsid sh -c \"sleep 25\" & wait' cancel\nrun_case C5_SETSID_IGNORE 60 'setsid sh -c \"trap \\\"\\\" TERM; echo ready > /tmp/C5_SETSID_IGNORE.payload-ready; while true; do sleep 1; done\" & wait' cancel 1\nrun_case T1_SETSID_REDIR 1 'setsid sh -c \"sleep 25\" </dev/null >/dev/null 2>&1 & wait' timeout\nrun_case T2_SETSID_INHERIT 1 'setsid sh -c \"sleep 25\" & wait' timeout\nrun_case T3_SETSID_IGNORE 1 'setsid sh -c \"trap \\\"\\\" TERM; echo ready > /tmp/T3_SETSID_IGNORE.payload-ready; while true; do sleep 1; done\" & wait' timeout\nps -eo args | grep -E '(^|[ /])sleep (25|30)( |$)|while true|tee |run-bounded' | grep -v grep || echo NO_ORPHAN"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 9653,
+      "stdout": "C1_READY=1\nC1_RC=143\nC1_ELAPSED_MS=243\nC1_RUNNER_SURVIVORS=0\nC2_READY=1\nC2_RC=143\nC2_ELAPSED_MS=1168\nC2_RUNNER_SURVIVORS=0\nC3_SETSID_REDIR_READY=1\nC3_SETSID_REDIR_RC=143\nC3_SETSID_REDIR_ELAPSED_MS=253\nC3_SETSID_REDIR_RUNNER_SURVIVORS=0\nC4_SETSID_INHERIT_READY=1\nC4_SETSID_INHERIT_RC=143\nC4_SETSID_INHERIT_ELAPSED_MS=381\nC4_SETSID_INHERIT_RUNNER_SURVIVORS=0\nC5_SETSID_IGNORE_READY=1\nC5_SETSID_IGNORE_RC=143\nC5_SETSID_IGNORE_ELAPSED_MS=1339\nC5_SETSID_IGNORE_RUNNER_SURVIVORS=0\nT1_SETSID_REDIR_RC=124\nT1_SETSID_REDIR_ELAPSED_MS=1586\nT1_SETSID_REDIR_RUNNER_SURVIVORS=0\nT2_SETSID_INHERIT_RC=124\nT2_SETSID_INHERIT_ELAPSED_MS=1472\nT2_SETSID_INHERIT_RUNNER_SURVIVORS=0\nT3_SETSID_IGNORE_RC=124\nT3_SETSID_IGNORE_ELAPSED_MS=1520\nT3_SETSID_IGNORE_RUNNER_SURVIVORS=0\nNO_ORPHAN",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read C1 result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/C1-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 123,
+      "stdout": "{\"exitCode\":143,\"timedOut\":false,\"cancelled\":true,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":196,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read C2 result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/C2-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 105,
+      "stdout": "{\"exitCode\":143,\"timedOut\":false,\"cancelled\":true,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1140,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read C3_SETSID_REDIR result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/C3_SETSID_REDIR-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 105,
+      "stdout": "{\"exitCode\":143,\"timedOut\":false,\"cancelled\":true,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":224,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read C4_SETSID_INHERIT result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/C4_SETSID_INHERIT-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 108,
+      "stdout": "{\"exitCode\":143,\"timedOut\":false,\"cancelled\":true,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":298,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read C5_SETSID_IGNORE result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/C5_SETSID_IGNORE-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 130,
+      "stdout": "{\"exitCode\":143,\"timedOut\":false,\"cancelled\":true,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1236,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read T1_SETSID_REDIR result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/T1_SETSID_REDIR-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 139,
+      "stdout": "{\"exitCode\":124,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1122,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read T2_SETSID_INHERIT result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/T2_SETSID_INHERIT-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 114,
+      "stdout": "{\"exitCode\":124,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1148,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read T3_SETSID_IGNORE result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/T3_SETSID_IGNORE-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 121,
+      "stdout": "{\"exitCode\":124,\"timedOut\":true,\"cancelled\":false,\"truncated\":false,\"stdoutTruncated\":false,\"stderrTruncated\":false,\"artifactTruncated\":false,\"stdoutCapturedBytes\":0,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":0,\"stderrHeadBytes\":0,\"stdoutFullBytes\":0,\"stderrFullBytes\":0,\"durationMs\":1148,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"0000000000000000\"}",
+      "stderr": ""
+    },
+    {
+      "label": "start no-netadmin-161882",
+      "argv": [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "no-netadmin-161882",
+        "--network",
+        "spike-sandbox-net-161882",
+        "--cap-drop=NET_ADMIN",
+        "qaas-spike-local:bookworm-161882",
+        "sleep",
+        "120"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 862,
+      "stdout": "ac05a8991e80c392460a37de8455ba283fdfbc962a373904d03960d27611f934",
+      "stderr": ""
+    },
+    {
+      "label": "no-netadmin-161882: copy ruleset",
+      "argv": [
+        "docker",
+        "cp",
+        "/tmp/qaas-local-proof-FZGW58/egress.nft",
+        "no-netadmin-161882:/tmp/egress.nft"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 100,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "label": "no-netadmin-161882: bootstrap without CAP_NET_ADMIN must fail closed (78)",
+      "argv": [
+        "docker",
+        "exec",
+        "no-netadmin-161882",
+        "sh",
+        "-c",
+        "QAAS_EGRESS_RULESET_PATH=/tmp/egress.nft sh /opt/qaas/bootstrap-runner.sh id; echo BOOTSTRAP_RC=$?"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 138,
+      "stdout": "BOOTSTRAP_RC=78",
+      "stderr": "netlink: Error: cache initialization failed: Operation not permitted\nbootstrap-runner: FAIL_CLOSED: nft -f rejected ruleset (counters-only fallback)"
+    },
+    {
+      "label": "hardened-isolated-161882: 3.3 MiB output into 2 MiB tmpfs with 768 KiB artifact cap",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "mkdir -p /tmp/enospc-out\nmount -t tmpfs -o size=2m,uid=10001,gid=10001,mode=0700 tmpfs /tmp/enospc-out\nprintf '%s\\n' 'i=0; while [ $i -lt 200000 ]; do echo \"0123456789abcdef\"; i=$((i+1)); done' > /tmp/payload.sh\nsetpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs env QAAS_WORK_DIR=/tmp/enospc-out QAAS_TIMEOUT_SEC=15 QAAS_MAX_OUTPUT_BYTES=65536 QAAS_MAX_ARTIFACT_BYTES=786432 sh /opt/qaas/run-bounded.sh sh /tmp/payload.sh >/dev/null 2>&1; echo ENOSPC_SUPERVISOR_RC=$?\ncp /tmp/enospc-out/result.json /tmp/enospc-result.json\numount /tmp/enospc-out && echo TMPFS_UMOUNT_OK"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 836,
+      "stdout": "ENOSPC_SUPERVISOR_RC=0\nTMPFS_UMOUNT_OK",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: read ENOSPC result.json",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "cat /tmp/enospc-result.json 2>/dev/null || echo '{}'"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 120,
+      "stdout": "{\"exitCode\":0,\"timedOut\":false,\"cancelled\":false,\"truncated\":true,\"stdoutTruncated\":true,\"stderrTruncated\":false,\"artifactTruncated\":true,\"stdoutCapturedBytes\":65536,\"stderrCapturedBytes\":0,\"stdoutHeadBytes\":65537,\"stderrHeadBytes\":0,\"stdoutFullBytes\":786432,\"stderrFullBytes\":0,\"durationMs\":595,\"uid\":10001,\"noNewPrivs\":\"1\",\"capEff\":\"0000000000000000\",\"capBnd\":\"00000000a82435fb\"}",
+      "stderr": ""
+    },
+    {
+      "label": "hardened-isolated-161882: bootstrap with userns!=0 and missing seccomp helper must fail closed (78)",
+      "argv": [
+        "docker",
+        "exec",
+        "hardened-isolated-161882",
+        "sh",
+        "-c",
+        "QAAS_SECCOMP_EXEC=/nonexistent/missing-seccomp QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh id; echo BOOTSTRAP_RC=$?"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 294,
+      "stdout": "BOOTSTRAP_RC=78",
+      "stderr": "bootstrap-runner: FAIL_CLOSED: unprivileged user namespaces are enabled (user.max_user_namespaces=863) and /proc/sys is read-only; provide QAAS_SECCOMP_EXEC (seccomp-exec) to block CLONE_NEWUSER/mount/umount2/pivot_root"
+    },
+    {
+      "label": "docker server version",
+      "argv": [
+        "docker",
+        "version",
+        "--format",
+        "{{.Server.Version}}"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 57,
+      "stdout": "29.1.2",
+      "stderr": ""
+    },
+    {
+      "label": "uname -r",
+      "argv": [
+        "uname",
+        "-r"
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 13,
+      "stdout": "6.18.60-railway",
+      "stderr": ""
+    }
+  ]
+}

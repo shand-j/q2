@@ -1,0 +1,2 @@
+command: env -u RAILWAY_TOKEN -u RAILWAY_API_TOKEN node dist/cli.js preflight
+exit_code: 20
