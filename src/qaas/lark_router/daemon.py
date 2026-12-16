@@ -495,7 +495,7 @@ class RouterDaemon:
         self.store = StateStore(self.settings.state_dir)
         self.state = self.store.load()
         self.correspondent = KimiCorrespondent(self.settings)
-        self.messenger = LarkMessenger(self.settings)
+        self.messenger = LarkMessenger(self.settings, self.config)
         self.dispatcher = MessageDispatcher(
             self.settings,
             self.config,

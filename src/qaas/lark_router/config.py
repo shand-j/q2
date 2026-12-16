@@ -36,6 +36,7 @@ class LarkIdentity(ContractModel):
 
     name: str = Field(min_length=1, max_length=128)
     open_id: str = Field(pattern=OPEN_ID_PATTERN)
+    p2p_chat_id: str | None = Field(default=None, pattern=CHAT_ID_PATTERN)
 
 
 class LarkGroup(ContractModel):
@@ -107,6 +108,14 @@ class LarkRoutingConfig(ContractModel):
     def bot_open_id(self) -> str:
         """Return the bot open_id."""
         return self.bot.open_id
+
+    @property
+    def registered_chat_ids(self) -> frozenset[str]:
+        """Return the chat targets the router is registered to reply to."""
+        chats = {self.groups.delivery.chat_id, self.groups.dev_updates.chat_id}
+        if self.cto.p2p_chat_id is not None:
+            chats.add(self.cto.p2p_chat_id)
+        return frozenset(chats)
 
 
 class RouterSettings(BaseSettings):

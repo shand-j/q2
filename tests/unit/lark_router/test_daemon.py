@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -134,6 +135,72 @@ def test_old_handle_alone_does_not_persist_seen(
     assert len(replies) == 1
     assert store.load().seen_message_ids == []
     dispatcher._release_in_flight("om_handle")
+
+
+def test_crash_between_send_and_seen_persist_allows_redelivery_after_restart(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    """Simulate a daemon crash after the reply is sent but before the seen mark
+    is persisted: the on-disk state must allow redelivery after restart."""
+    dispatcher, store, msg = _make_dispatcher(settings, config)
+    event = make_event(message_id="om_crash", content="TL: status")
+
+    with (
+        patch.object(store, "save", side_effect=OSError("simulated crash")),
+        pytest.raises(OSError, match="simulated crash"),
+    ):
+        dispatcher.process(event)
+
+    assert "om_crash" not in store.load().seen_message_ids
+    first_send_key = msg.sent[0].idempotency_key  # type: ignore[attr-defined]
+
+    recovered, _, recovered_msg = _make_dispatcher(settings, config)
+    assert recovered.process(event) == DispatchOutcome.SENT
+    assert "om_crash" in store.load().seen_message_ids
+    resent_key = recovered_msg.sent[0].idempotency_key  # type: ignore[attr-defined]
+    assert resent_key == first_send_key
+
+
+def test_partial_multi_role_send_failure_recovers_with_stable_idempotency_keys(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    """First reply of a BOTH: route sends, the second fails mid-processing.
+    Redelivery must not mark the message seen early and must reuse the same
+    per-role idempotency keys so retries cannot double-post."""
+
+    class FailSecondSend(LarkMessenger):
+        def __init__(self) -> None:
+            self.attempts = 0
+            self.calls: list[OutboundMessage] = []
+
+        def send(self, message: OutboundMessage) -> dict[str, Any]:
+            self.attempts += 1
+            self.calls.append(message)
+            if self.attempts == 2:
+                raise LarkMessengerError("flaky", transient=True)
+            return {"ok": True}
+
+    correspondent = FakeCorrespondent(available=True)
+    messenger = FailSecondSend()
+    dispatcher, store, _ = _make_dispatcher(
+        settings, config, correspondent=correspondent, messenger=messenger
+    )
+    event = make_event(message_id="om_both", content="BOTH: status")
+
+    assert dispatcher.process(event) == DispatchOutcome.RETRY
+    assert "om_both" not in store.load().seen_message_ids
+    assert messenger.attempts == 2
+
+    assert dispatcher.process(event) == DispatchOutcome.SENT
+    assert "om_both" in store.load().seen_message_ids
+    assert messenger.attempts == 4
+    keys = [m.idempotency_key for m in messenger.calls]
+    assert keys[0] == keys[2]
+    assert keys[1] == keys[3]
+    assert keys[0] != keys[1]
+    assert len(correspondent.calls) == 4
+
+    assert dispatcher.process(event) == DispatchOutcome.IGNORED
 
 
 def test_permanent_send_failure_routes_to_bounded_dlq(
@@ -542,8 +609,23 @@ def test_consumer_stop_kills_entire_process_group(
 
     consumer.stop()
     for pid in (child_pid, grandchild_pid):
-        with pytest.raises(ProcessLookupError):
+        _wait_until_reaped(pid)
+
+
+def _wait_until_reaped(pid: int, timeout: float = 10.0) -> None:
+    """Poll until the PID disappears or is reaped as a zombie by PID 1."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
             os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        with contextlib.suppress(OSError):
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+            if stat.rpartition(")")[2].split()[0] == "Z":
+                return
+        time.sleep(0.05)
+    pytest.fail(f"process {pid} was not terminated within {timeout}s")
 
 
 def test_consumer_ready_timeout_stops_process(settings: RouterSettings) -> None:

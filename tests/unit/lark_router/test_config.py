@@ -130,3 +130,31 @@ def test_root_correspondent_uid_rejected(settings: RouterSettings) -> None:
             lark_cli_bin=settings.lark_cli_bin,
             correspondent_uid=0,
         )
+
+
+def test_registered_chat_ids_cover_groups_only_by_default(
+    config: LarkRoutingConfig,
+) -> None:
+    assert config.registered_chat_ids == frozenset({DELIVERY_CHAT_ID, DEV_CHAT_ID})
+
+
+def test_registered_chat_ids_include_cto_p2p_chat_when_configured(
+    config: LarkRoutingConfig,
+) -> None:
+    p2p_chat_id = "oc_" + "d" * 32
+    cto = config.cto.model_copy(update={"p2p_chat_id": p2p_chat_id})
+    p2p_config = config.model_copy(update={"cto": cto})
+    assert p2p_config.registered_chat_ids == frozenset(
+        {DELIVERY_CHAT_ID, DEV_CHAT_ID, p2p_chat_id}
+    )
+
+
+def test_malformed_cto_p2p_chat_id_rejected() -> None:
+    payload = _valid_payload()
+    payload["cto"] = {
+        "open_id": CTO_OPEN_ID,
+        "name": "CTO",
+        "p2p_chat_id": "oc_not_hex",
+    }
+    with pytest.raises(ValidationError):
+        LarkRoutingConfig.model_validate(payload)

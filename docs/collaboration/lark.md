@@ -79,6 +79,8 @@ Default routing when no prefix is given:
 
 **Delivery guarantees and state:** inbound `message_id`s are marked in-flight during processing and persisted to `seen_message_ids` only after the reply is successfully sent (using `+messages-reply` with `--reply-in-thread` and an idempotency key) or a terminal non-reply action is recorded. Transient failures release the in-flight marker so bus redelivery retries (up to `QAAS_LARK_ROUTER_MAX_DELIVERY_ATTEMPTS`); poison/permanent failures are recorded in a bounded `dead_letters` list in `state.json` with an opaque correlation ID. Corrupted `state.json` files are quarantined to `state.json.corrupt-<timestamp>` and cause startup to fail closed rather than silently wiping dedup/session history. To recover from quarantine, inspect the quarantined file locally, restore a valid `state.json` (or deliberately remove it only after checking for in-flight redeliveries), and re-run `ops/lark/start-router.sh`.
 
+**Outbound reply-target validation:** every outbound reply is validated by `LarkMessenger` before `lark-cli` is invoked. The target `chat_id` must match the `^oc_[a-f0-9]{32}$` schema and be registered in `ops/lark/q2-routing.json` (the `Q2 Delivery` and `Q2 Dev Updates` group chats, plus the CTO p2p chat when `cto.p2p_chat_id` is declared there); reply `message_id`s must match `^om_[A-Za-z0-9_-]{1,64}$`. Malformed or unregistered targets fail closed (the message is not sent and, after retry exhaustion, lands in the dead-letter list) with redacted local logs. Registering the CTO p2p chat is required for p2p replies to be delivered; until it is registered, p2p replies fail closed to the dead-letter list rather than silently dropping or posting to an unknown chat.
+
 To enable LLM correspondents instead of fail-closed local status, provision a dedicated non-root UID (`QAAS_LARK_ROUTER_CORRESPONDENT_UID`/`_GID`), an isolated `QAAS_LARK_ROUTER_CORRESPONDENT_HOME` outside `/root`, and a `kimi` binary plus model credentials readable only by that UID. Without these, `auto` mode stays fail-closed.
 
 ### Operational checks
@@ -89,7 +91,10 @@ ps aux | grep qaas.lark_router.cli
 tail -f ~/.local/log/qaas/lark-router.log
 ```
 
-Note: the current Lark app subscription declares `im:message.p2p_msg:readonly`. Receiving group messages requires granting a group scope (such as `im:message.group_at_msg:readonly` or `im:message.group_msg:readonly`) in the Lark developer console and publishing a new app version before live group round-trip qualification.
+### Operational follow-ups (require Lark developer console access)
+
+- **Group-message scope and app version publish (blocking live qualification):** the current Lark app subscription declares `im:message.p2p_msg:readonly` only. Receiving group messages requires granting a group scope (`im:message.group_at_msg:readonly` for @-mentions, or `im:message.group_msg:readonly` for all group messages) in the Lark developer console **and publishing a new app version**, then redeploying the router and completing the live CTO group round-trip qualification recorded on issue #21. Until both the scope grant and the version publish are done, the daemon stays "ready" while Lark silently filters out group events.
+- **Register the CTO p2p chat:** add the real CTO↔bot p2p `chat_id` as `cto.p2p_chat_id` in `ops/lark/q2-routing.json` so outbound p2p replies pass reply-target validation.
 
 ### Rollback
 
