@@ -4,24 +4,43 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Final
 
+from qaas.quota.locks import get_live_lock_holder
 from qaas.quota.models import (
     QuotaState,
+    QuotaWindowUsage,
     Registry,
     ResumeJob,
     ResumeStatus,
     SessionState,
 )
-from qaas.quota.monitor import detect_quota_pause
-from qaas.quota.notifier import LarkNotifier
+from qaas.quota.monitor import detect_quota_pause, inspect_wire_jsonl
+from qaas.quota.notifier import LarkNotifier, redact_result, redact_secret_text
 from qaas.quota.registry import load_registry, save_registry
-from qaas.quota.reset import compute_reset_at, detect_quota_type
+from qaas.quota.reset import compute_reset_at, detect_quota_type, parse_timestamp
 from qaas.quota.resume import ResumeError, ResumeExecutor
-from qaas.quota.server import ServerInfo, get_server, list_sessions
+from qaas.quota.server import (
+    KimiServerError,
+    ServerInfo,
+    get_oauth_usage,
+    get_server,
+    list_sessions,
+)
+
+logger = logging.getLogger(__name__)
+
+_ROLE_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
+    (r"technical\s+delivery\s+manager|delivery-quota-recovery|\btdm\b", "tdm"),
+    (r"technical\s+lead|technical-lead\.txt|\blead\s+the\s+clean\b", "lead"),
+    (r"lark[\s_-]+(?:event[\s_-]+)?router|lark-router", "lark"),
+    (r"\bworker\b|\bspecialist\b", "worker"),
+)
 
 
 class QuotaScheduler:
@@ -37,6 +56,9 @@ class QuotaScheduler:
         poll_interval_seconds: float = 60.0,
         start_server: bool = False,
         role_map_path: Path | None = None,
+        max_attempts: int = 3,
+        retry_base_seconds: float = 60.0,
+        retry_max_seconds: float = 900.0,
     ) -> None:
         """Initialize the scheduler.
 
@@ -49,54 +71,133 @@ class QuotaScheduler:
             poll_interval_seconds: Seconds between polling iterations.
             start_server: Whether to start a Kimi local server if none is found.
             role_map_path: Optional JSON file mapping session IDs to roles.
+                Defaults to ``<kimi_dir>/quota-roles.json`` and is reloaded
+                whenever its mtime changes.
+            max_attempts: Maximum resume attempts per job before blocking.
+            retry_base_seconds: Initial backoff after a failed resume attempt.
+            retry_max_seconds: Upper bound on exponential retry backoff.
         """
         self.registry_path = registry_path
         self.session_base_dir = session_base_dir
         self.kimi_dir = kimi_dir
         self.notifier = notifier
-        self.executor = executor or ResumeExecutor(kimi_dir / "bin" / "kimi")
+        self.executor = executor or ResumeExecutor(
+            kimi_dir / "bin" / "kimi",
+            kimi_dir=kimi_dir,
+            session_base_dir=session_base_dir,
+        )
         self.poll_interval_seconds = poll_interval_seconds
         self.start_server = start_server
-        self.role_map_path = role_map_path
+        self.role_map_path = role_map_path or (kimi_dir / "quota-roles.json")
+        self.max_attempts = max(1, max_attempts)
+        self.retry_base_seconds = max(1.0, retry_base_seconds)
+        self.retry_max_seconds = max(self.retry_base_seconds, retry_max_seconds)
         self._server_info: ServerInfo | None = None
-        self._role_map: dict[str, str] | None = None
+        self._role_map: dict[str, str] = {}
+        self._role_map_mtime_ns: int | None = None
 
     def _load_role_map(self) -> dict[str, str]:
-        """Load and cache the optional session-id -> role mapping."""
-        if self._role_map is None:
+        """Load the session-id -> role mapping, reloading when mtime changes."""
+        path = self.role_map_path
+        if path is None or not path.exists():
             self._role_map = {}
-            if self.role_map_path is not None and self.role_map_path.exists():
-                try:
-                    data = json.loads(self.role_map_path.read_text(encoding="utf-8"))
-                    if isinstance(data, dict):
-                        self._role_map = {str(k): str(v) for k, v in data.items() if v}
-                except (OSError, json.JSONDecodeError):
-                    self._role_map = {}
+            self._role_map_mtime_ns = None
+            return self._role_map
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            return self._role_map
+        if mtime_ns == self._role_map_mtime_ns:
+            return self._role_map
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._role_map = {
+                    str(k): str(v)
+                    for k, v in data.items()
+                    if isinstance(k, str) and isinstance(v, str) and v
+                }
+            else:
+                self._role_map = {}
+            self._role_map_mtime_ns = mtime_ns
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            self._role_map = {}
+            self._role_map_mtime_ns = mtime_ns
         return self._role_map
 
-    def _resolve_role(self, session_id: str) -> str:
-        """Resolve a session role from config, env, or self-identification."""
+    def _resolve_role(self, session_id: str, session_dir: Path | None = None) -> str:
+        """Resolve a session role from config, env, or wire-log metadata."""
         role_map = self._load_role_map()
         if session_id in role_map:
             return role_map[session_id]
         if session_id == os.environ.get("KIMI_CODE_SESSION_ID"):
             return os.environ.get("KIMI_CODE_ROLE", "tdm")
+        if session_dir is not None:
+            inferred = self._infer_role_from_wire(session_dir)
+            if inferred != "unknown":
+                return inferred
+        return "unknown"
+
+    @staticmethod
+    def _infer_role_from_wire(session_dir: Path) -> str:
+        """Infer an agent role from goal/prompt metadata in ``wire.jsonl``."""
+        import re
+
+        wire = session_dir / "agents" / "main" / "wire.jsonl"
+        try:
+            with wire.open("r", encoding="utf-8", errors="replace") as handle:
+                for _ in range(40):
+                    line = handle.readline()
+                    if not line:
+                        break
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    rec_type = record.get("type")
+                    text = ""
+                    if rec_type == "goal.create":
+                        text = str(record.get("objective") or "")
+                    elif rec_type == "context.append_message":
+                        message = record.get("message")
+                        if isinstance(message, dict) and message.get("role") == "user":
+                            text = json.dumps(message.get("content") or "")
+                    if not text:
+                        continue
+                    lowered = text.lower()
+                    for pattern, role in _ROLE_PATTERNS:
+                        if re.search(pattern, lowered):
+                            return role
+        except OSError:
+            return "unknown"
         return "unknown"
 
     @staticmethod
     def _verify_pid(pid: int | None, workspace_root: str) -> bool:
-        """Confirm a PID's cwd matches the session workspace root."""
+        """Confirm a PID is a live Kimi process in the session workspace."""
         if pid is None:
+            return False
+        from qaas.quota.locks import is_kimi_process
+
+        if not is_kimi_process(pid):
             return False
         try:
             cwd = Path(f"/proc/{pid}/cwd").readlink()
         except OSError:
             return False
-        return str(cwd) == workspace_root
+        return os.path.realpath(cwd) == os.path.realpath(workspace_root)
 
     def _utc_now(self) -> datetime:
         """Return the current UTC datetime."""
         return datetime.now(UTC)
+
+    def _extra_secrets(self) -> tuple[str, ...]:
+        """Return loaded credentials to redact from logs and results."""
+        if self._server_info is not None and self._server_info.token:
+            return (self._server_info.token,)
+        return ()
 
     def _ensure_server(self) -> ServerInfo | None:
         """Return a usable Kimi local server, starting one if configured."""
@@ -107,44 +208,96 @@ class QuotaScheduler:
                 self.kimi_dir,
                 start=self.start_server,
             )
-        except RuntimeError:
+        except (RuntimeError, OSError, ValueError) as exc:
+            logger.warning("Kimi server unavailable: %s", redact_secret_text(str(exc)))
             self._server_info = None
         return self._server_info
 
+    def _read_session_index(self) -> dict[str, dict[str, Any]]:
+        """Read ``session_index.jsonl`` mapping session IDs to workDir metadata."""
+        index_path = self.kimi_dir / "session_index.jsonl"
+        entries: dict[str, dict[str, Any]] = {}
+        try:
+            with index_path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(record, dict) and isinstance(
+                        record.get("sessionId"), str
+                    ):
+                        entries[record["sessionId"]] = record
+        except OSError:
+            pass
+        return entries
+
     def _scan_filesystem_sessions(self, registry: Registry) -> None:
-        """Discover sessions by scanning the session base directory."""
+        """Discover sessions on disk and refresh lock/goal state."""
         if not self.session_base_dir.exists():
             return
-        for workspace_dir in self.session_base_dir.iterdir():
+        index = self._read_session_index()
+        try:
+            workspaces = list(self.session_base_dir.iterdir())
+        except OSError:
+            return
+        for workspace_dir in workspaces:
             if not workspace_dir.is_dir():
                 continue
-            for session_dir in workspace_dir.iterdir():
+            try:
+                session_dirs = list(workspace_dir.iterdir())
+            except OSError:
+                continue
+            for session_dir in session_dirs:
                 if not session_dir.is_dir():
                     continue
                 session_id = session_dir.name
                 wire = session_dir / "agents" / "main" / "wire.jsonl"
-                created_at: str | None = None
-                if wire.exists():
-                    created_at = self._wire_created_at(wire)
+                snapshot = inspect_wire_jsonl(wire)
+                created_at = self._wire_created_at(wire)
                 existing = registry.sessions.get(session_id)
+                meta = index.get(session_id, {})
+                work_dir = meta.get("workDir")
+                workspace_root = (
+                    work_dir
+                    if isinstance(work_dir, str) and work_dir
+                    else (
+                        existing.workspace_root
+                        if existing and existing.workspace_root
+                        else str(session_dir)
+                    )
+                )
+                holder = get_live_lock_holder(self.kimi_dir, session_id, workspace_root)
+                role = (
+                    existing.role
+                    if existing and existing.role != "unknown"
+                    else self._resolve_role(session_id, session_dir)
+                )
+                updated_at = (
+                    snapshot.updated_at.isoformat()
+                    if snapshot.updated_at is not None
+                    else (existing.updated_at if existing else None)
+                )
                 registry.sessions[session_id] = SessionState(
                     session_id=session_id,
                     workspace_id=workspace_dir.name,
-                    workspace_root=str(session_dir),
-                    pid=existing.pid if existing else None,
-                    role=existing.role
-                    if existing and existing.role != "unknown"
-                    else self._resolve_role(session_id),
-                    model=existing.model if existing else None,
-                    goal_state=existing.goal_state if existing else "unknown",
-                    last_checkpoint=existing.last_checkpoint if existing else None,
+                    workspace_root=workspace_root,
+                    pid=holder.pid if holder else None,
+                    role=role,
+                    model=snapshot.model or (existing.model if existing else None),
+                    goal_state=snapshot.status,
+                    last_checkpoint=(
+                        snapshot.last_turn_ended_at.isoformat()
+                        if snapshot.last_turn_ended_at is not None
+                        else (existing.last_checkpoint if existing else None)
+                    ),
                     created_at=created_at
                     or (existing.created_at if existing else None),
-                    updated_at=existing.updated_at if existing else None,
-                    is_running=existing.is_running if existing else False,
-                    pending_interaction=existing.pending_interaction
-                    if existing
-                    else False,
+                    updated_at=updated_at,
+                    is_running=holder is not None,
+                    pending_interaction=(
+                        existing.pending_interaction if existing else "none"
+                    ),
                 )
 
     @staticmethod
@@ -155,23 +308,28 @@ class QuotaScheduler:
                 first = handle.readline()
             record = json.loads(first)
             ts = record.get("created_at")
-            if isinstance(ts, int):
-                return datetime.fromtimestamp(ts / 1000, tz=UTC).isoformat()
-            if isinstance(ts, str):
-                return ts
+            parsed = parse_timestamp(ts)
+            if parsed is not None:
+                return parsed.isoformat()
         except (OSError, json.JSONDecodeError):
             pass
         return None
 
     def _sync_sessions(self, registry: Registry) -> None:
-        """Update the registry with currently listed Kimi sessions."""
+        """Update registry sessions from disk, single-writer locks, and API."""
         self._scan_filesystem_sessions(registry)
         server = self._ensure_server()
         if server is None:
             return
-        for raw in list_sessions(server):
+        try:
+            remote_sessions = list_sessions(server)
+        except KimiServerError as exc:
+            logger.warning("list_sessions failed: %s", exc)
+            self._server_info = None
+            return
+        for raw in remote_sessions:
             session_id = raw.get("id")
-            if session_id is None:
+            if not isinstance(session_id, str) or not session_id:
                 continue
             existing = registry.sessions.get(session_id)
             workspace_id = raw.get(
@@ -181,24 +339,39 @@ class QuotaScheduler:
                 "workspace_root",
                 existing.workspace_root if existing else "",
             )
-            pid = raw.get("pid", existing.pid if existing else None)
+            if not isinstance(workspace_id, str) or not isinstance(workspace_root, str):
+                continue
+            session_dir = self.session_base_dir / workspace_id / session_id
+            wire = session_dir / "agents" / "main" / "wire.jsonl"
+            snapshot = inspect_wire_jsonl(wire)
+            holder = get_live_lock_holder(self.kimi_dir, session_id, workspace_root)
+            activity = raw.get("activity")
+            is_running = holder is not None or activity in ("turn", "background")
+            pid = holder.pid if holder else None
             role = (
                 existing.role
                 if existing and existing.role != "unknown"
-                else self._resolve_role(session_id)
+                else self._resolve_role(session_id, session_dir)
             )
-            is_running = raw.get("activity") == "active"
-            if is_running and not self._verify_pid(pid, workspace_root):
-                is_running = False
+            pending = raw.get("pending_interaction", "none")
+            if not isinstance(pending, str) or not pending:
+                pending = "none"
+            goal_state = snapshot.status
+            if goal_state in ("unknown", "none") and existing is not None:
+                goal_state = existing.goal_state
             registry.sessions[session_id] = SessionState(
                 session_id=session_id,
                 workspace_id=workspace_id,
                 workspace_root=workspace_root,
                 pid=pid,
                 role=role,
-                model=existing.model if existing else None,
-                goal_state=existing.goal_state if existing else "unknown",
-                last_checkpoint=existing.last_checkpoint if existing else None,
+                model=snapshot.model or (existing.model if existing else None),
+                goal_state=goal_state,
+                last_checkpoint=(
+                    snapshot.last_turn_ended_at.isoformat()
+                    if snapshot.last_turn_ended_at is not None
+                    else (existing.last_checkpoint if existing else None)
+                ),
                 created_at=raw.get(
                     "created_at", existing.created_at if existing else None
                 ),
@@ -206,13 +379,48 @@ class QuotaScheduler:
                     "updated_at", existing.updated_at if existing else None
                 ),
                 is_running=is_running,
-                pending_interaction=raw.get("pending_interaction", False),
+                pending_interaction=pending,
             )
+
+    def _fetch_usage(self, registry: Registry) -> list[QuotaWindowUsage]:
+        """Fetch provider quota windows and persist a redacted usage snapshot."""
+        server = self._ensure_server()
+        if server is None:
+            return []
+        try:
+            windows = get_oauth_usage(server)
+        except KimiServerError as exc:
+            logger.warning("get_oauth_usage failed: %s", exc)
+            self._server_info = None
+            return []
+        registry.usage = {
+            window.source_key: {
+                "quota_type": window.quota_type.value,
+                "used_ratio": window.used_ratio,
+                "usage_percent": window.usage_percent,
+                "reset_at": window.reset_at,
+                "approaching": window.is_approaching(),
+            }
+            for window in windows
+        }
+        return windows
 
     def _job_id(self, session_id: str, reset_at: str) -> str:
         """Return a deterministic job id for a session/reset pair."""
         digest = hashlib.sha256(f"{session_id}:{reset_at}".encode()).hexdigest()
         return f"qr-{digest[:16]}"
+
+    def _cancel_job(self, job: ResumeJob, reason: str) -> None:
+        """Mark a pending job cancelled with an audit reason."""
+        if job.status in (
+            ResumeStatus.SCHEDULED,
+            ResumeStatus.FAILED,
+            ResumeStatus.RUNNING,
+        ):
+            job.status = ResumeStatus.CANCELLED
+            job.next_retry_at = None
+            job.updated_at = self._utc_now().isoformat()
+            job.result = {**job.result, "cancel_reason": reason}
 
     def _schedule_resume(
         self, registry: Registry, quota: QuotaState
@@ -230,7 +438,17 @@ class QuotaScheduler:
             scheduled_for=quota.reset_at,
             status=ResumeStatus.SCHEDULED,
             created_at=now,
+            updated_at=now,
+            quota_type=quota.quota_type,
         )
+        for other in registry.jobs.values():
+            if (
+                other.session_id == quota.session_id
+                and other.job_id != job_id
+                and other.status
+                in (ResumeStatus.SCHEDULED, ResumeStatus.FAILED, ResumeStatus.RUNNING)
+            ):
+                self._cancel_job(other, f"superseded by {job_id} at {quota.reset_at}")
         registry.jobs[job_id] = job
         if self.notifier is not None:
             self.notifier.notify_scheduled(
@@ -238,56 +456,241 @@ class QuotaScheduler:
                 session_id=quota.session_id,
                 reset_at=quota.reset_at,
                 job_id=job_id,
+                usage_percent=quota.usage_percent,
             )
         return job
 
-    def _run_due_jobs(self, registry: Registry) -> None:
-        """Execute any resume jobs whose reset time has passed."""
-        now = self._utc_now()
-        for job in list(registry.jobs.values()):
+    def _cancel_stale_jobs(
+        self, registry: Registry, active_quota_ids: set[str]
+    ) -> None:
+        """Cancel pending jobs for sessions that resumed, completed, or are active."""
+        for job in registry.jobs.values():
             if job.status not in (ResumeStatus.SCHEDULED, ResumeStatus.FAILED):
                 continue
-            scheduled = datetime.fromisoformat(job.scheduled_for)
-            if scheduled > now:
+            if job.job_id in active_quota_ids:
                 continue
             session = registry.sessions.get(job.session_id)
-            if session is not None and session.is_running:
+            if session is None:
+                self._cancel_job(job, "session no longer exists")
+                continue
+            if session.goal_state in ("complete", "cleared", "none"):
+                self._cancel_job(job, f"goal is {session.goal_state}")
+            elif session.is_running or session.goal_state == "active":
+                self._cancel_job(job, "session resumed or is running")
+
+    def _backoff_seconds(self, attempts: int, job_id: str) -> float:
+        """Return capped exponential backoff with deterministic sub-minute jitter."""
+        exponent = max(0, attempts - 1)
+        base: float = min(
+            self.retry_max_seconds, self.retry_base_seconds * (2**exponent)
+        )
+        digest = hashlib.sha256(f"{job_id}:{attempts}".encode()).digest()
+        jitter = digest[0] % 10
+        return min(self.retry_max_seconds, base + jitter)
+
+    def _recover_interrupted_jobs(self, registry: Registry, now: datetime) -> None:
+        """Reconcile jobs left in ``RUNNING`` by a crashed scheduler process."""
+        for job in registry.jobs.values():
+            if job.status != ResumeStatus.RUNNING:
+                continue
+            session = registry.sessions.get(job.session_id)
+            wire = (
+                self.session_base_dir
+                / (session.workspace_id if session else "")
+                / job.session_id
+                / "agents"
+                / "main"
+                / "wire.jsonl"
+            )
+            snapshot = inspect_wire_jsonl(wire)
+            if snapshot.status == "active" and not snapshot.is_quota_paused:
+                job.status = ResumeStatus.SUCCEEDED
+                job.result = {
+                    **job.result,
+                    "verified": True,
+                    "recovered_after_restart": True,
+                }
+                job.updated_at = now.isoformat()
+                continue
+            if job.attempts >= self.max_attempts:
+                job.status = ResumeStatus.BLOCKED
+                job.result = {
+                    **job.result,
+                    "error": "scheduler interrupted mid-resume; max attempts reached",
+                }
+                job.updated_at = now.isoformat()
+                self._notify_blocked(job, "interrupted mid-resume; attempts exhausted")
+                continue
+            delay = self._backoff_seconds(job.attempts, job.job_id)
+            job.status = ResumeStatus.FAILED
+            job.next_retry_at = (now + timedelta(seconds=delay)).isoformat()
+            job.result = {
+                **job.result,
+                "error": "scheduler restarted while job was RUNNING",
+            }
+            job.updated_at = now.isoformat()
+
+    def _notify_blocked(self, job: ResumeJob, reason: str) -> None:
+        """Emit a single blocked notification for an exhausted or invalid job."""
+        if job.result.get("blocked_notified"):
+            return
+        job.result["blocked_notified"] = True
+        if self.notifier is not None:
+            self.notifier.notify_blocked(
+                event_id=job.job_id,
+                session_id=job.session_id,
+                reason=reason,
+            )
+
+    def _run_due_jobs(self, registry: Registry) -> None:
+        """Execute due resume jobs with persisted RUNNING state and bounded retries."""
+        now = self._utc_now()
+        self._recover_interrupted_jobs(registry, now)
+        server = self._ensure_server()
+
+        for job in list(registry.jobs.values()):
+            if job.status == ResumeStatus.BLOCKED:
+                continue
+            if job.status not in (ResumeStatus.SCHEDULED, ResumeStatus.FAILED):
+                continue
+            if job.attempts >= self.max_attempts:
+                job.status = ResumeStatus.BLOCKED
+                job.updated_at = now.isoformat()
+                self._notify_blocked(
+                    job, f"exhausted {self.max_attempts} resume attempts"
+                )
+                continue
+            due_raw = job.next_retry_at or job.scheduled_for
+            due = parse_timestamp(due_raw)
+            if due is None or due > now:
+                continue
+
+            session = registry.sessions.get(job.session_id)
+            if session is None:
+                self._cancel_job(job, "session not found")
+                continue
+            holder = get_live_lock_holder(
+                self.kimi_dir, session.session_id, session.workspace_root
+            )
+            if session.is_running or holder is not None:
                 job.status = ResumeStatus.SKIPPED
-                job.result = {"reason": "session already running"}
+                job.result = {**job.result, "reason": "session already running"}
+                job.updated_at = now.isoformat()
+                continue
+
+            wire = (
+                self.session_base_dir
+                / session.workspace_id
+                / session.session_id
+                / "agents"
+                / "main"
+                / "wire.jsonl"
+            )
+            snapshot = inspect_wire_jsonl(wire)
+            if snapshot.status in ("complete", "cleared", "none") or (
+                snapshot.status == "active" and not snapshot.is_quota_paused
+            ):
+                reason = f"goal no longer quota-paused ({snapshot.status})"
+                self._cancel_job(job, reason)
+                continue
+            if session.pending_interaction != "none":
+                job.status = ResumeStatus.SKIPPED
+                job.result = {
+                    **job.result,
+                    "reason": f"pending interaction: {session.pending_interaction}",
+                }
+                job.updated_at = now.isoformat()
                 continue
 
             job.status = ResumeStatus.RUNNING
+            job.attempts += 1
             job.executed_at = now.isoformat()
+            job.updated_at = now.isoformat()
+            job.result = {"state": "running", "attempt": job.attempts}
+            save_registry(registry, self.registry_path)
+
             try:
-                result = self.executor.run(job.session_id)
+                result = self.executor.run(session, server=server)
             except ResumeError as exc:
-                result = {"returncode": -1, "error": str(exc)}
-            job.result = result
-            job.status = (
-                ResumeStatus.SUCCEEDED
-                if result.get("returncode") == 0
-                else ResumeStatus.FAILED
-            )
-            if self.notifier is not None:
-                self.notifier.notify_recovered(
-                    event_id=job.job_id,
-                    session_id=job.session_id,
-                    job_id=job.job_id,
-                    result=result,
+                result = {"returncode": -1, "retryable": True, "error": str(exc)}
+            except Exception as exc:
+                logger.exception("unexpected resume error for %s", job.session_id)
+                result = {"returncode": -1, "retryable": True, "error": str(exc)}
+
+            job.result = redact_result(result, self._extra_secrets())
+            finished_at = self._utc_now()
+            job.updated_at = finished_at.isoformat()
+            if job.result.get("skipped"):
+                job.status = ResumeStatus.SKIPPED
+                job.next_retry_at = None
+            elif (
+                job.result.get("verified") is True and job.result.get("returncode") == 0
+            ):
+                job.status = ResumeStatus.SUCCEEDED
+                job.next_retry_at = None
+                if self.notifier is not None:
+                    self.notifier.notify_recovered(
+                        event_id=job.job_id,
+                        session_id=job.session_id,
+                        job_id=job.job_id,
+                        result=job.result,
+                    )
+            elif job.result.get("retryable") is False:
+                job.status = ResumeStatus.BLOCKED
+                job.next_retry_at = None
+                detail = job.result.get("reason") or job.result.get("error")
+                reason = str(detail or "not resumable")
+                self._notify_blocked(job, reason)
+            elif job.attempts >= self.max_attempts:
+                job.status = ResumeStatus.BLOCKED
+                job.next_retry_at = None
+                reason = str(job.result.get("error") or "resume failed")
+                self._notify_blocked(
+                    job,
+                    f"failed after {job.attempts} attempts: {reason}",
                 )
+            else:
+                delay = self._backoff_seconds(job.attempts, job.job_id)
+                job.status = ResumeStatus.FAILED
+                job.next_retry_at = (finished_at + timedelta(seconds=delay)).isoformat()
+            save_registry(registry, self.registry_path)
 
     def tick(self) -> None:
-        """Perform one scheduler iteration."""
-        registry = load_registry(self.registry_path)
-        self._sync_sessions(registry)
+        """Perform one scheduler iteration, failing closed on transient errors."""
+        try:
+            registry = load_registry(
+                self.registry_path, on_quarantine=self._on_quarantine
+            )
+            self._sync_sessions(registry)
+            usage = self._fetch_usage(registry)
+            now = self._utc_now()
 
-        for session in list(registry.sessions.values()):
-            quota = detect_quota_pause(session, self.session_base_dir)
-            if quota is not None:
-                self._schedule_resume(registry, quota)
+            active_quota_ids: set[str] = set()
+            for session in list(registry.sessions.values()):
+                quota = detect_quota_pause(
+                    session, self.session_base_dir, usage=usage, now=now
+                )
+                if quota is not None:
+                    job = self._schedule_resume(registry, quota)
+                    if job is not None:
+                        active_quota_ids.add(job.job_id)
+            self._cancel_stale_jobs(registry, active_quota_ids)
+            self._run_due_jobs(registry)
+            save_registry(registry, self.registry_path)
+        except Exception as exc:
+            safe_error = redact_secret_text(str(exc))
+            logger.error("quota scheduler tick failed: %s", safe_error)
 
-        self._run_due_jobs(registry)
-        save_registry(registry, self.registry_path)
+    def _on_quarantine(self, path: Path, reason: str) -> None:
+        """Alert when a corrupt registry is quarantined."""
+        safe_reason = redact_secret_text(reason, self._extra_secrets())
+        logger.error("quarantined corrupt registry %s: %s", path, safe_reason)
+        if self.notifier is not None:
+            self.notifier.notify_blocked(
+                event_id=f"registry-quarantine-{path.name}",
+                session_id="registry",
+                reason=f"corrupt registry moved to {path.name}: {safe_reason}",
+            )
 
     def run(self) -> None:
         """Run the polling loop until interrupted."""
@@ -300,10 +703,6 @@ def compute_resume_time(provider_message: str, session: SessionState) -> str:
     """Public helper to compute the scheduled resume time for a session."""
     quota_type = detect_quota_type(provider_message)
     now = datetime.now(UTC)
-    created = (
-        datetime.fromisoformat(session.created_at)
-        if session.created_at is not None
-        else None
-    )
+    created = parse_timestamp(session.created_at)
     reset_at = compute_reset_at(quota_type, now, created)
     return reset_at.isoformat()
