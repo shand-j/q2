@@ -1,0 +1,539 @@
+{
+  "connectors": [
+    {
+      "checkpoint_policy": "commit_sha",
+      "connector_id": "conn-repo-read",
+      "filters": {
+        "exclude": [
+          "**/*.pem",
+          "**/.env*"
+        ]
+      },
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "scope": "src/**,tests/**,openapi.yaml",
+      "secret_ref": "secret://railway/connector-read-token",
+      "source_id": "src-repo-alpha",
+      "type": "git_readonly"
+    }
+  ],
+  "data_policy": {
+    "allowed_classifications": [
+      "synthetic",
+      "internal"
+    ],
+    "forbidden_payload_classes": [
+      "production_pii",
+      "production_credentials"
+    ],
+    "minimization": {
+      "redact_credentials": true,
+      "retain_raw_payloads": false
+    }
+  },
+  "execution_policy": {
+    "cancellation": {
+      "destroy_vm_on_cancel": true,
+      "term_grace_seconds": 10
+    },
+    "isolation_tier": "railway_vm",
+    "quotas": {
+      "max_concurrent_browsers": 4,
+      "max_concurrent_load_generators": 2,
+      "max_concurrent_sandboxes": 8
+    },
+    "retry_owner": "temporal",
+    "sandbox_profile": "ISOLATED",
+    "timeout_seconds": 3600
+  },
+  "feature_flags": {
+    "agent_authoring": false,
+    "deterministic_execution": true,
+    "event_activation": false,
+    "ingestion": false
+  },
+  "hosting": {
+    "environment": "validation",
+    "project": "synthetic-engagement-beta",
+    "provider": "railway",
+    "region": "us-west1",
+    "stage": "validation",
+    "workspace": "synthetic-client-ws",
+    "workspace_owner": "client"
+  },
+  "inference_profile": {
+    "allowed_data_classes": [
+      "synthetic"
+    ],
+    "budgets": {
+      "max_spend_usd_per_day": 5.0,
+      "max_tokens_per_run": 10000
+    },
+    "chat_route": {
+      "endpoint": "https://inference.client-beta.example/v1/chat",
+      "model": "client-model-v1",
+      "provider": "client-vllm",
+      "residency": "us",
+      "secret_ref": "secret://railway/client-inference-token"
+    },
+    "embedding_route": null,
+    "enabled": true,
+    "fallback_policy": "fail_closed"
+  },
+  "instance_id": "22222222-2222-4222-8222-222222222222",
+  "network_policy": {
+    "default_deny": true,
+    "deny_metadata": true,
+    "deny_provider_control_apis": true,
+    "egress_policies": [
+      {
+        "destinations": [
+          {
+            "host": "pypi-proxy.synthetic.example",
+            "instance_id": "22222222-2222-4222-8222-222222222222",
+            "ports": [
+              443
+            ],
+            "project": "synthetic-engagement-beta",
+            "purpose": "approved package proxy"
+          }
+        ],
+        "policy_id": "egress-unit-default"
+      },
+      {
+        "destinations": [
+          {
+            "host": "app.synthetic-engagement-beta.railway.internal",
+            "instance_id": "22222222-2222-4222-8222-222222222222",
+            "ports": [
+              8080
+            ],
+            "project": "synthetic-engagement-beta",
+            "purpose": "instance-local test target"
+          }
+        ],
+        "policy_id": "egress-browser-test"
+      },
+      {
+        "destinations": [
+          {
+            "host": "pypi.org",
+            "ports": [
+              443
+            ],
+            "purpose": "package_registry"
+          },
+          {
+            "host": "files.pythonhosted.org",
+            "ports": [
+              443
+            ],
+            "purpose": "package_registry"
+          },
+          {
+            "host": "deb.debian.org",
+            "ports": [
+              80,
+              443
+            ],
+            "purpose": "package_registry"
+          },
+          {
+            "host": "security.debian.org",
+            "ports": [
+              80,
+              443
+            ],
+            "purpose": "package_registry"
+          }
+        ],
+        "policy_id": "netpol-unit-python-v1"
+      },
+      {
+        "destinations": [
+          {
+            "host": "pypi.org",
+            "ports": [
+              443
+            ],
+            "purpose": "package_registry"
+          },
+          {
+            "host": "files.pythonhosted.org",
+            "ports": [
+              443
+            ],
+            "purpose": "package_registry"
+          }
+        ],
+        "policy_id": "default-deny-qe"
+      }
+    ],
+    "sandbox_profile": "ISOLATED"
+  },
+  "profile_version": "1.1.0",
+  "resource_inventory": [
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "service",
+      "name": "control-api",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-001"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "service",
+      "name": "temporal-server",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-002"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "service",
+      "name": "temporal-ui",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-003"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "service",
+      "name": "workflow-worker",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-004"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "service",
+      "name": "sandbox-broker",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-005"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "service",
+      "name": "otel-collector",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-006"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "database",
+      "name": "postgres",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-007"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "database",
+      "name": "qaas_app",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-008"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "database",
+      "name": "qaas_evidence",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-009"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "database",
+      "name": "temporal",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-010"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "database",
+      "name": "temporal_visibility",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-011"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "bucket",
+      "name": "artifacts",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-012"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "volume",
+      "name": "postgres-volume",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-013"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "volume",
+      "name": "broker-state",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-014"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "domain",
+      "name": "control-api.railway.internal:8080",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-015"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "domain",
+      "name": "temporal-server.railway.internal:7233",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-016"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "domain",
+      "name": "temporal-ui.railway.internal:8080",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-017"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "domain",
+      "name": "workflow-worker.railway.internal:8080",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-018"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "domain",
+      "name": "sandbox-broker.railway.internal:8080",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-019"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "domain",
+      "name": "otel-collector.railway.internal:4317",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-020"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "control-api:PGPASSWORD",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-021"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "control-api:AWS_SECRET_ACCESS_KEY",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-022"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "control-api:QAAS_INVENTORY_HMAC_KEY",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-023"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "control-api:CONTROL_API_TOKEN",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-024"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "temporal-server:SQL_PASSWORD",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-025"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "workflow-worker:PGPASSWORD",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-026"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "workflow-worker:BROKER_SERVICE_TOKEN",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-027"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "sandbox-broker:RAILWAY_TOKEN",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-028"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "sandbox-broker:BROKER_SERVICE_TOKEN",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-029"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "variable",
+      "name": "sandbox-broker:BROKER_SIGNING_KEYS_JSON",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-030"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "token",
+      "name": "broker-env-scoped",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-031"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "token",
+      "name": "broker-service-token",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-032"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "token",
+      "name": "control-api-instance-deploy",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-033"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "schedule",
+      "name": "postgres-backup-daily",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-034"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "identity",
+      "name": "worker-invoker",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-035"
+    },
+    {
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "identity",
+      "name": "control-api-instance-admin",
+      "project": "synthetic-engagement-beta",
+      "resource_id": "res-036"
+    }
+  ],
+  "retention": {
+    "artifact_days": 90,
+    "audit_days": 730,
+    "knowledge_days": 365,
+    "metadata_days": 365,
+    "quarantine_days": 730
+  },
+  "reviewers": [
+    {
+      "identity": "client.qa.lead@example.invalid",
+      "reviewer_id": "rev-client-1",
+      "scopes": [
+        "deployment:approve",
+        "proposal:review"
+      ]
+    }
+  ],
+  "runner_profiles": [
+    {
+      "command_template": "pytest --junitxml=/out/junit.xml",
+      "egress_policy_ref": "egress-unit-default",
+      "evidence_requirements": [
+        "junit.xml",
+        "stdout.log"
+      ],
+      "image": "ghcr.io/synthetic/qe-unit-runner@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "network_isolation": "ISOLATED",
+      "profile_id": "unit-pytest",
+      "resource_size": "small",
+      "signature_ref": "sigstore://synthetic/qe-unit-runner/v1",
+      "timeout_seconds": 600,
+      "version": "1.0.0",
+      "workload": "unit"
+    },
+    {
+      "command_template": "playwright test --shard={shard_index}/{shard_count}",
+      "egress_policy_ref": "egress-browser-test",
+      "evidence_requirements": [
+        "junit.xml",
+        "playwright-report",
+        "traces"
+      ],
+      "image": "ghcr.io/synthetic/qe-playwright-runner@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "image_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "network_isolation": "ISOLATED",
+      "profile_id": "browser-playwright",
+      "resource_size": "medium",
+      "signature_ref": "sigstore://synthetic/qe-playwright-runner/v1",
+      "timeout_seconds": 1800,
+      "version": "1.0.0",
+      "workload": "browser_e2e"
+    },
+    {
+      "command_template": "python3 -m pytest ${suite_path} --junitxml=${junit_path}",
+      "egress_policy_ref": "netpol-unit-python-v1",
+      "evidence_requirements": [
+        "result_json",
+        "junit_xml",
+        "stdout_log",
+        "environment_provenance"
+      ],
+      "image": "docker.io/library/python@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+      "image_digest": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+      "network_isolation": "ISOLATED",
+      "profile_id": "unit-python",
+      "resource_size": "small",
+      "signature_ref": "hmac://qaas-runners-synthetic-v1/qaas-synthetic-hmac-v1",
+      "timeout_seconds": 600,
+      "version": "1.0.0",
+      "workload": "unit"
+    },
+    {
+      "command_template": "pytest --junitxml=/qaas/out/junit.xml",
+      "egress_policy_ref": "default-deny-qe",
+      "evidence_requirements": [
+        "result_json",
+        "junit_xml",
+        "stdout_log",
+        "environment_provenance"
+      ],
+      "image": "ghcr.io/synthetic-qe/railway-qe-runner@sha256:3b8f1c2d4e5a69708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+      "image_digest": "sha256:3b8f1c2d4e5a69708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+      "network_isolation": "ISOLATED",
+      "profile_id": "railway-sandbox-qe",
+      "resource_size": "medium",
+      "signature_ref": "sigstore://synthetic-qe/railway-sandbox-qe/v1",
+      "timeout_seconds": 600,
+      "version": "1.0.0",
+      "workload": "unit"
+    }
+  ],
+  "schema_version": "1.1.0",
+  "sources": [
+    {
+      "allowed_actions": [
+        "run_deterministic_tests"
+      ],
+      "allowed_events": [
+        "pull_request.opened",
+        "pull_request.synchronize"
+      ],
+      "endpoint": "https://git.synthetic.example/synthetic-org/ledger-service.git",
+      "instance_id": "22222222-2222-4222-8222-222222222222",
+      "kind": "source_control",
+      "project": "synthetic-engagement-beta",
+      "repository_or_project": "synthetic-org/ledger-service",
+      "secret_ref": "secret://railway/source-read-token",
+      "source_id": "src-repo-alpha"
+    }
+  ]
+}
