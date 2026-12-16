@@ -28,6 +28,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 EVIDENCE_SCHEMA = "evidence"
+ID_MAX_LENGTH = 64
 
 NAMING_CONVENTION = {
     "ix": "ix_%(table_name)s_%(column_0_name)s",
@@ -74,6 +75,7 @@ class DefectType(StrEnum):
     ARCHIVE_TRAVERSAL = "archive_traversal"
     ACTIVE_CONTENT_SANITIZED = "active_content_sanitized"
     SECRET_DETECTED = "secret_detected"
+    UNSCANNED_ARCHIVE_MEMBER = "unscanned_archive_member"
     FORBIDDEN_CLASSIFICATION = "forbidden_classification"
     MISSING_SHARD = "missing_shard"
     MISSING_ARTIFACT = "missing_artifact"
@@ -141,8 +143,10 @@ class EvidenceRunRow(EvidenceBase):
 
     __tablename__ = "evidence_runs"
 
-    run_id: Mapped[str] = mapped_column(String(26), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     attempt: Mapped[int] = mapped_column(Integer, primary_key=True)
     run_spec_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="running")
@@ -169,9 +173,13 @@ class EvidenceBundleRow(EvidenceBase):
         ),
     )
 
-    evidence_id: Mapped[str] = mapped_column(String(26), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    evidence_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
     run_spec_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -199,13 +207,15 @@ class EvidenceShardRow(EvidenceBase):
         BigInteger, primary_key=True, autoincrement=True
     )
     evidence_id: Mapped[str] = mapped_column(
-        String(26),
+        String(ID_MAX_LENGTH),
         ForeignKey("evidence_bundles.evidence_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(26), nullable=False)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
+    run_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), nullable=False)
     shard_id: Mapped[str] = mapped_column(String(128), nullable=False)
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
     terminal_classification: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -232,12 +242,14 @@ class EvidenceArtifactRow(EvidenceBase):
         Index("ix_evidence_artifacts_retention", "instance_id", "status", "created_at"),
     )
 
-    artifact_id: Mapped[str] = mapped_column(String(26), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False)
-    run_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    artifact_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), nullable=False)
+    run_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
     evidence_id: Mapped[str | None] = mapped_column(
-        String(26),
+        String(ID_MAX_LENGTH),
         ForeignKey("evidence_bundles.evidence_id", ondelete="RESTRICT"),
         index=True,
     )
@@ -282,14 +294,18 @@ class EvidenceUploadRow(EvidenceBase):
         ),
     )
 
-    upload_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    upload_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
     shard_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     idempotency_key: Mapped[str] = mapped_column(String(256), nullable=False)
     request_sha256: Mapped[str | None] = mapped_column(String(71))
-    artifact_id: Mapped[str] = mapped_column(String(26), nullable=False)
+    artifact_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), nullable=False)
     artifact_type: Mapped[str] = mapped_column(
         String(64), nullable=False, default="other"
     )
@@ -327,7 +343,7 @@ class EvidenceUploadPartRow(EvidenceBase):
         BigInteger, primary_key=True, autoincrement=True
     )
     upload_id: Mapped[str] = mapped_column(
-        String(64),
+        String(ID_MAX_LENGTH),
         ForeignKey("evidence_uploads.upload_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
@@ -347,12 +363,16 @@ class EvidenceDefectRow(EvidenceBase):
 
     __tablename__ = "evidence_defects"
 
-    defect_id: Mapped[str] = mapped_column(String(26), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    defect_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
-    evidence_id: Mapped[str | None] = mapped_column(String(26), index=True)
-    artifact_id: Mapped[str | None] = mapped_column(String(26), index=True)
+    evidence_id: Mapped[str | None] = mapped_column(String(ID_MAX_LENGTH), index=True)
+    artifact_id: Mapped[str | None] = mapped_column(String(ID_MAX_LENGTH), index=True)
     shard_id: Mapped[str | None] = mapped_column(String(128))
     defect_type: Mapped[str] = mapped_column(String(64), nullable=False)
     severity: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -373,8 +393,8 @@ class EvidenceHoldRow(EvidenceBase):
         ),
     )
 
-    hold_id: Mapped[str] = mapped_column(String(26), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False)
+    hold_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), nullable=False)
     scope: Mapped[str] = mapped_column(String(16), nullable=False)
     target_id: Mapped[str] = mapped_column(String(128), nullable=False)
     hold_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -393,13 +413,15 @@ class EvidenceProposalRefRow(EvidenceBase):
 
     __tablename__ = "evidence_proposal_refs"
 
-    proposal_id: Mapped[str] = mapped_column(String(26), primary_key=True)
+    proposal_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
     evidence_id: Mapped[str] = mapped_column(
-        String(26),
+        String(ID_MAX_LENGTH),
         ForeignKey("evidence_bundles.evidence_id", ondelete="RESTRICT"),
         primary_key=True,
     )
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     proposal_status: Mapped[str] = mapped_column(String(32), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
@@ -411,9 +433,13 @@ class EvidenceRetentionEventRow(EvidenceBase):
 
     __tablename__ = "evidence_retention_events"
 
-    event_id: Mapped[str] = mapped_column(String(26), primary_key=True)
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
-    artifact_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    event_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
+    artifact_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     action: Mapped[str] = mapped_column(String(32), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     policy: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -432,13 +458,15 @@ class EvidenceProjectionRow(EvidenceBase):
         ),
     )
 
-    projection_id: Mapped[str] = mapped_column(String(26), primary_key=True)
+    projection_id: Mapped[str] = mapped_column(String(ID_MAX_LENGTH), primary_key=True)
     evidence_id: Mapped[str] = mapped_column(
-        String(26),
+        String(ID_MAX_LENGTH),
         ForeignKey("evidence_bundles.evidence_id", ondelete="CASCADE"),
         nullable=False,
     )
-    instance_id: Mapped[str] = mapped_column(String(26), nullable=False, index=True)
+    instance_id: Mapped[str] = mapped_column(
+        String(ID_MAX_LENGTH), nullable=False, index=True
+    )
     projection_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     state: Mapped[str] = mapped_column(String(32), nullable=False)
     uri: Mapped[str | None] = mapped_column(Text)
@@ -455,6 +483,7 @@ __all__ = [
     "ACCEPTED_PROPOSAL_STATUSES",
     "ACTIVE_PROPOSAL_STATUSES",
     "EVIDENCE_SCHEMA",
+    "ID_MAX_LENGTH",
     "PROTECTED_PROPOSAL_STATUSES",
     "ArtifactStatus",
     "DefectAction",

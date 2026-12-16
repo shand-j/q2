@@ -242,7 +242,7 @@ class ResumableUploadManager:
 
         part_digest = sha256_digest(data)
         if offset < session.bytes_received:
-            added, retry_delta = await self.store.add_upload_part(
+            _, retry_delta = await self.store.add_upload_part(
                 upload_id,
                 UploadPartRecord(
                     part_number=session.part_count + 1,
@@ -253,24 +253,15 @@ class ResumableUploadManager:
                     created_at=utc_now(),
                 ),
             )
-            if not added:
-                updated = session.model_copy(
-                    update={
-                        "retry_count": session.retry_count + retry_delta,
-                        "updated_at": utc_now(),
-                    }
-                )
-                await self.store.update_upload(
-                    updated, expected_version=session.updated_at
-                )
+            if retry_delta:
                 self.metrics.upload_retries.add(1, {"reason": "duplicate_chunk"})
-                return self._progress(updated)
-            raise UploadStateError("unexpected part state")
+            return self._progress(await self._require_upload(upload_id))
 
         part_number = session.part_count + 1
+        digest_hex = part_digest.removeprefix("sha256:")
         staging_key = normalize_storage_key(
             f"staging/{session.instance_id}/{session.run_id}/{session.attempt}/"
-            f"{upload_id}/part-{part_number:06d}"
+            f"{upload_id}/part-{part_number:06d}-{digest_hex[:16]}"
         )
         await self.blobs.write_stream(
             staging_key,
@@ -293,21 +284,9 @@ class ResumableUploadManager:
             raise
         if not added:
             await self.blobs.delete(staging_key)
-        updated = session.model_copy(
-            update={
-                "bytes_received": offset + len(data),
-                "part_count": part_number,
-                "retry_count": session.retry_count + retry_delta,
-                "state": UploadState.RUNNING,
-                "updated_at": part.created_at,
-            }
-        )
-        try:
-            await self.store.update_upload(updated, expected_version=session.updated_at)
-        except UploadConflictError:
-            latest = await self._require_upload(upload_id)
-            return self._progress(latest)
-        return self._progress(updated)
+        if retry_delta:
+            self.metrics.upload_retries.add(1, {"reason": "duplicate_chunk"})
+        return self._progress(await self._require_upload(upload_id))
 
     async def iter_upload_bytes(self, session: UploadSession) -> AsyncIterator[bytes]:
         """Yield staging chunks in contiguous order."""

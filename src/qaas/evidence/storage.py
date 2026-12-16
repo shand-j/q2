@@ -692,7 +692,12 @@ class S3BlobStore:
         return self._iter_s3(self.full_key(key), offset, chunk_size)
 
     async def head(self, key: str) -> BlobInfo | None:
-        """Return S3 object size, content type, and recorded SHA-256 metadata."""
+        """Return S3 metadata; ``digest`` is empty unless full-object SHA-256 is known.
+
+        Multipart composite ``ChecksumSHA256`` values are checksums of part
+        checksums and are never reported as the object's SHA-256. Callers
+        requiring integrity verification stream bytes (``iter_bytes``).
+        """
         full_key = self.full_key(key)
         try:
             response = await anyio.to_thread.run_sync(
@@ -706,7 +711,7 @@ class S3BlobStore:
             raise
         metadata = response.get("Metadata") or {}
         digest_hex = metadata.get("sha256")
-        if not digest_hex:
+        if not digest_hex and response.get("ChecksumType") == "FULL_OBJECT":
             checksum = response.get("ChecksumSHA256")
             if checksum:
                 with suppress(binascii.Error, ValueError):

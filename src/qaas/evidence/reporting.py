@@ -104,6 +104,7 @@ class AllureViewGenerator:
                     )
                 ]
             )
+            shard_result_uuids: list[str] = []
             for case_index, case in enumerate(cases):
                 test_uuid = str(
                     uuid5(
@@ -111,6 +112,7 @@ class AllureViewGenerator:
                         f"{evidence_id}:{shard.shard_id}:{case_index}:{case['name']}",
                     )
                 )
+                shard_result_uuids.append(test_uuid)
                 result_name = f"allure-results/{test_uuid}-result.json"
                 payload = {
                     "uuid": test_uuid,
@@ -165,12 +167,7 @@ class AllureViewGenerator:
                     "name": f"shard:{shard.shard_id}",
                     "start": start_ms,
                     "stop": stop_ms,
-                    "children": [
-                        name.removeprefix("allure-results/").removesuffix(
-                            "-result.json"
-                        )
-                        for name in result_files
-                    ],
+                    "children": shard_result_uuids,
                 }
             )
             result_files.append(container_name)

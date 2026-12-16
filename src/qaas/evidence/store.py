@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from qaas.contracts.common import DataClassification, parse_utc_timestamp
 from qaas.evidence.errors import (
+    CrossInstanceAccessError,
     EvidenceImmutableError,
     EvidenceNotFoundError,
     UploadConflictError,
@@ -112,9 +113,9 @@ class EvidenceStore(Protocol):
         ...
 
     async def add_upload_part(
-        self, upload_id: str, part: UploadPartRecord
+        self, upload_id: str, part: UploadPartRecord, *, retry_delta: int = 0
     ) -> tuple[bool, int]:
-        """Append a contiguous chunk idempotently, returning ``(added, retry)``."""
+        """Atomically append a chunk and update upload progress/retry count."""
         ...
 
     async def list_upload_parts(self, upload_id: str) -> list[UploadPartRecord]:
@@ -413,11 +414,12 @@ class InMemoryEvidenceStore:
             self._uploads[session.upload_id] = session
 
     async def add_upload_part(
-        self, upload_id: str, part: UploadPartRecord
+        self, upload_id: str, part: UploadPartRecord, *, retry_delta: int = 0
     ) -> tuple[bool, int]:
-        """Append a contiguous part or recognize an exact retry without duplication."""
+        """Atomically append a part and update progress/retry under one lock."""
         async with self._lock:
-            if upload_id not in self._uploads:
+            session = self._uploads.get(upload_id)
+            if session is None:
                 raise EvidenceNotFoundError(f"upload {upload_id} not found")
             parts = self._parts.setdefault(upload_id, [])
             expected_offset = (
@@ -430,6 +432,12 @@ class InMemoryEvidenceStore:
                         and existing.size_bytes == part.size_bytes
                         and existing.digest == part.digest
                     ):
+                        self._uploads[upload_id] = session.model_copy(
+                            update={
+                                "retry_count": session.retry_count + 1,
+                                "updated_at": part.created_at,
+                            }
+                        )
                         return False, 1
                 msg = "overlapping upload chunk does not match previously stored bytes"
                 raise UploadConflictError(msg)
@@ -440,6 +448,15 @@ class InMemoryEvidenceStore:
                 )
                 raise UploadConflictError(msg)
             parts.append(part)
+            self._uploads[upload_id] = session.model_copy(
+                update={
+                    "bytes_received": part.byte_offset + part.size_bytes,
+                    "part_count": part.part_number,
+                    "retry_count": session.retry_count + retry_delta,
+                    "state": UploadState.RUNNING,
+                    "updated_at": part.created_at,
+                }
+            )
             return True, 0
 
     async def list_upload_parts(self, upload_id: str) -> list[UploadPartRecord]:
@@ -683,7 +700,8 @@ class InMemoryEvidenceStore:
 
 
 def _plan_from_row(row: EvidenceRunRow) -> RunEvidencePlan:
-    return RunEvidencePlan.model_validate(row.plan)
+    data = {key: value for key, value in row.plan.items() if key != "shard_results"}
+    return RunEvidencePlan.model_validate(data)
 
 
 def _upload_from_row(row: EvidenceUploadRow) -> UploadSession:
@@ -785,7 +803,18 @@ class SqlAlchemyEvidenceStore:
                         updated_at=now,
                     )
                 )
-            elif row.instance_id == plan.instance_id:
+            elif row.instance_id != plan.instance_id:
+                raise CrossInstanceAccessError(
+                    "run attempt already exists under another instance"
+                )
+            else:
+                staged = (
+                    row.plan.get("shard_results")
+                    if isinstance(row.plan, dict)
+                    else None
+                )
+                if staged:
+                    payload["shard_results"] = staged
                 row.plan = payload
                 row.run_spec_sha256 = plan.run_spec_sha256
                 row.updated_at = now
@@ -927,9 +956,9 @@ class SqlAlchemyEvidenceStore:
                 raise UploadConflictError("upload update conflict or missing upload")
 
     async def add_upload_part(
-        self, upload_id: str, part: UploadPartRecord
+        self, upload_id: str, part: UploadPartRecord, *, retry_delta: int = 0
     ) -> tuple[bool, int]:
-        """Append a contiguous upload part idempotently."""
+        """Atomically append a part and bump progress/retry in one transaction."""
         async with self._sessions.begin() as db:
             upload = await db.get(EvidenceUploadRow, upload_id, with_for_update=True)
             if upload is None:
@@ -953,6 +982,8 @@ class SqlAlchemyEvidenceStore:
                     )
                 )
                 if duplicate is not None:
+                    upload.retry_count += 1
+                    upload.updated_at = part.created_at
                     return False, 1
                 raise UploadConflictError("overlapping upload chunk digest mismatch")
             if part.byte_offset != expected_offset:
@@ -973,6 +1004,7 @@ class SqlAlchemyEvidenceStore:
             )
             upload.bytes_received = part.byte_offset + part.size_bytes
             upload.part_count = part.part_number
+            upload.retry_count += retry_delta
             upload.state = UploadState.RUNNING.value
             upload.updated_at = part.created_at
             return True, 0

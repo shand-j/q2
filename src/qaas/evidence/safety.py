@@ -238,9 +238,22 @@ class SafetyPolicy(BaseModel):
     max_single_entry_bytes: int = Field(default=128 * 1024 * 1024, ge=1)
     max_expansion_ratio: float = Field(default=100.0, gt=1.0)
     max_archive_depth: int = Field(default=2, ge=0, le=8)
+    max_scan_member_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
     min_ratio_check_bytes: int = Field(default=1024, ge=0)
     artifact_origin: str = "https://artifacts.instance.local"
     allow_inline_preview: bool = True
+
+
+class ArchiveScanResult(BaseModel):
+    """Outcome of bounded archive member scanning and optional redaction repack."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data: bytes
+    changed: bool = False
+    findings: list[DefectFinding] = Field(default_factory=list)
+    quarantined: bool = False
+    quarantine_reason: str | None = None
 
 
 class InspectionResult(BaseModel):
@@ -460,7 +473,184 @@ def _check_expansion(
             raise HostileArtifactError(msg, code="archive_bomb")
 
 
-def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
+def _member_media_type(name: str) -> str:
+    lowered = name.lower()
+    if lowered.endswith(".har") or lowered.endswith(".json"):
+        return "application/json"
+    if lowered.endswith(".ndjson"):
+        return "application/x-ndjson"
+    if lowered.endswith(".xml"):
+        return "application/xml"
+    return "text/plain"
+
+
+def _is_known_raster(data: bytes) -> bool:
+    if data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff"):
+        return True
+    return len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
+
+
+def _scan_archive_member(
+    name: str,
+    content: bytes,
+    policy: SafetyPolicy,
+    depth: int,
+    *,
+    archive_digest: str,
+) -> tuple[bytes, list[DefectFinding], bool, str | None]:
+    """Scan one bounded archive member for secrets, recursing into nested archives."""
+    safe_name = name[:256]
+    if _looks_like_archive(content):
+        if depth >= policy.max_archive_depth:
+            msg = (
+                f"nested archive {safe_name!r} exceeds "
+                f"max depth {policy.max_archive_depth}"
+            )
+            raise HostileArtifactError(msg, code="archive_bomb")
+        if len(content) > policy.max_scan_member_bytes:
+            finding = DefectFinding(
+                defect_type=DefectType.UNSCANNED_ARCHIVE_MEMBER,
+                severity=DefectSeverity.CRITICAL,
+                action=DefectAction.QUARANTINED,
+                detail={
+                    "member": safe_name,
+                    "archive_digest": archive_digest,
+                    "reason": "nested_archive_exceeds_scan_bound",
+                    "size_bytes": len(content),
+                },
+            )
+            return content, [finding], True, "unscanned_archive_member"
+        nested = _inspect_archive(
+            content, _sniff_archive_kind(content), policy, depth + 1, safe_name
+        )
+        return (
+            nested.data,
+            nested.findings,
+            nested.quarantined,
+            nested.quarantine_reason,
+        )
+
+    if len(content) > policy.max_scan_member_bytes:
+        finding = DefectFinding(
+            defect_type=DefectType.UNSCANNED_ARCHIVE_MEMBER,
+            severity=DefectSeverity.CRITICAL,
+            action=DefectAction.QUARANTINED,
+            detail={
+                "member": safe_name,
+                "archive_digest": archive_digest,
+                "reason": "member_exceeds_scan_bound",
+                "size_bytes": len(content),
+            },
+        )
+        return content, [finding], True, "unscanned_archive_member"
+
+    executable = _detect_executable(content)
+    if executable:
+        msg = f"executable signature {executable} in archive member {safe_name!r}"
+        raise HostileArtifactError(msg, code="disguised_executable")
+
+    if _is_known_raster(content):
+        if _has_private_key(content):
+            finding = DefectFinding(
+                defect_type=DefectType.SECRET_DETECTED,
+                severity=DefectSeverity.CRITICAL,
+                action=DefectAction.QUARANTINED,
+                detail={
+                    "member": safe_name,
+                    "archive_digest": archive_digest,
+                    "patterns": ["private_key_block"],
+                },
+            )
+            return content, [finding], True, "secret_detected"
+        return content, [], False, None
+
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = None
+    if text is not None and "\x00" not in text:
+        redacted, hits = redact_secrets(text, media_type=_member_media_type(name))
+        if hits:
+            action = (
+                DefectAction.REDACTED
+                if policy.secret_action == "redact"
+                else DefectAction.QUARANTINED
+            )
+            finding = DefectFinding(
+                defect_type=DefectType.SECRET_DETECTED,
+                severity=DefectSeverity.CRITICAL,
+                action=action,
+                detail={
+                    "member": safe_name,
+                    "archive_digest": archive_digest,
+                    "patterns": hits,
+                },
+            )
+            if policy.secret_action == "quarantine":
+                return content, [finding], True, "secret_detected"
+            return redacted.encode("utf-8"), [finding], False, None
+        return content, [], False, None
+
+    if _has_private_key(content) or _has_binary_token(content):
+        finding = DefectFinding(
+            defect_type=DefectType.SECRET_DETECTED,
+            severity=DefectSeverity.CRITICAL,
+            action=DefectAction.QUARANTINED,
+            detail={
+                "member": safe_name,
+                "archive_digest": archive_digest,
+                "patterns": ["binary_credential_pattern"],
+            },
+        )
+        return content, [finding], True, "secret_detected"
+    return content, [], False, None
+
+
+def _has_private_key(data: bytes) -> bool:
+    return b"-----BEGIN " in data and b"PRIVATE KEY-----" in data
+
+
+def _has_binary_token(data: bytes) -> bool:
+    sample = data.decode("latin-1")
+    return any(pattern.search(sample) for pattern in TOKEN_VALUE_PATTERNS)
+
+
+def _sniff_archive_kind(data: bytes) -> str:
+    if data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        return "application/zip"
+    if data.startswith(b"\x1f\x8b"):
+        return "application/gzip"
+    return "application/x-tar"
+
+
+def _inspect_archive(
+    data: bytes, media_type: str, policy: SafetyPolicy, depth: int, member_name: str
+) -> ArchiveScanResult:
+    if media_type == "application/zip":
+        return _inspect_zip(data, policy, depth)
+    if media_type == "application/gzip":
+        return _inspect_gzip(data, policy, depth, member_name)
+    return _inspect_tar(data, policy, depth)
+
+
+def _repack_zip(members: list[tuple[str, bytes, bool]], policy: SafetyPolicy) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content, is_dir in members:
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (0o40755 if is_dir else 0o600) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, b"" if is_dir else content)
+    repacked = buffer.getvalue()
+    if len(repacked) > policy.max_artifact_bytes:
+        msg = "repacked zip exceeds max_artifact_bytes"
+        raise ArtifactTooLargeError(msg)
+    return repacked
+
+
+def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanResult:
+    archive_digest = sha256_digest(data)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             infos = archive.infolist()
@@ -498,18 +688,15 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                 total_uncompressed, max(len(data), total_compressed), policy, "zip"
             )
             actual_total = 0
+            members: list[tuple[str, bytes, bool]] = []
+            findings: list[DefectFinding] = []
+            changed = False
             for info in infos:
                 if info.is_dir():
+                    members.append((info.filename, b"", True))
                     continue
+                chunks: list[bytes] = []
                 entry_size = 0
-                entry_probe = bytearray()
-                nested_buffer = (
-                    io.BytesIO()
-                    if depth < policy.max_archive_depth
-                    and _is_archive_name(info.filename)
-                    and info.file_size <= 32 * 1024 * 1024
-                    else None
-                )
                 with archive.open(info) as stream:
                     while True:
                         chunk = stream.read(64 * 1024)
@@ -529,24 +716,28 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                             policy,
                             "zip",
                         )
-                        if nested_buffer is not None:
-                            nested_buffer.write(chunk)
-                        if len(entry_probe) < 512:
-                            entry_probe.extend(chunk[: 512 - len(entry_probe)])
-                if nested_buffer is not None:
-                    _inspect_nested(
-                        nested_buffer.getvalue(), info.filename, policy, depth + 1
+                        chunks.append(chunk)
+                content = b"".join(chunks)
+                new_content, member_findings, quarantined, reason = (
+                    _scan_archive_member(
+                        info.filename,
+                        content,
+                        policy,
+                        depth,
+                        archive_digest=archive_digest,
                     )
-                elif (
-                    _is_archive_name(info.filename)
-                    and depth >= policy.max_archive_depth
-                    and _looks_like_archive(entry_probe)
-                ):
-                    msg = (
-                        f"nested archive {info.filename!r} exceeds "
-                        f"max depth {policy.max_archive_depth}"
+                )
+                findings.extend(member_findings)
+                if quarantined:
+                    return ArchiveScanResult(
+                        data=data,
+                        findings=findings,
+                        quarantined=True,
+                        quarantine_reason=reason,
                     )
-                    raise HostileArtifactError(msg, code="archive_bomb")
+                if new_content != content:
+                    changed = True
+                members.append((info.filename, new_content, False))
     except zipfile.BadZipFile as exc:
         msg = "corrupt or invalid zip archive"
         raise HostileArtifactError(msg, code="mime_mismatch") from exc
@@ -556,16 +747,24 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
     except RuntimeError as exc:
         msg = "encrypted or unreadable zip entry"
         raise HostileArtifactError(msg, code="archive_bomb") from exc
+    if changed:
+        return ArchiveScanResult(
+            data=_repack_zip(members, policy), changed=True, findings=findings
+        )
+    return ArchiveScanResult(data=data, findings=findings)
 
 
-def _inspect_gzip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
+def _inspect_gzip(
+    data: bytes, policy: SafetyPolicy, depth: int, member_name: str
+) -> ArchiveScanResult:
+    archive_digest = sha256_digest(data)
     total_out = 0
     remaining = data
-    decompressed = bytearray()
-    keep_sample = depth < policy.max_archive_depth
+    payloads: list[bytes] = []
     try:
         while remaining:
             decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            member_out = bytearray()
             offset = 0
             while offset < len(remaining) or decompressor.unconsumed_tail:
                 chunk = remaining[offset : offset + 64 * 1024]
@@ -574,13 +773,13 @@ def _inspect_gzip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                 while pending:
                     out = decompressor.decompress(pending, 64 * 1024)
                     total_out += len(out)
-                    if keep_sample and len(decompressed) <= 32 * 1024 * 1024:
-                        decompressed.extend(out)
+                    member_out.extend(out)
                     _check_expansion(total_out, len(data), policy, "gzip")
                     pending = decompressor.unconsumed_tail
                     if not pending:
                         break
             if decompressor.eof:
+                payloads.append(bytes(member_out))
                 remaining = decompressor.unused_data
                 if remaining.startswith(b"\x1f\x8b"):
                     continue
@@ -594,18 +793,86 @@ def _inspect_gzip(data: bytes, policy: SafetyPolicy, depth: int) -> None:
     except zlib.error as exc:
         msg = "invalid gzip stream"
         raise HostileArtifactError(msg, code="mime_mismatch") from exc
-    if keep_sample and decompressed and len(decompressed) <= 32 * 1024 * 1024:
-        if depth >= policy.max_archive_depth and _looks_like_archive(decompressed):
-            msg = f"nested gzip payload exceeds max depth {policy.max_archive_depth}"
-            raise HostileArtifactError(msg, code="archive_bomb")
-        _inspect_nested(bytes(decompressed), "payload.tar", policy, depth + 1)
+
+    findings: list[DefectFinding] = []
+    changed = False
+    rebuilt: list[bytes] = []
+    base_name = PurePosixPath(member_name).name
+    for index, payload in enumerate(payloads):
+        if len(payloads) > 1:
+            base_name = f"{PurePosixPath(member_name).name}.{index}"
+        if _looks_like_archive(payload):
+            if depth >= policy.max_archive_depth:
+                msg = (
+                    f"nested gzip payload exceeds max depth {policy.max_archive_depth}"
+                )
+                raise HostileArtifactError(msg, code="archive_bomb")
+            if len(payload) > policy.max_scan_member_bytes:
+                findings.append(
+                    DefectFinding(
+                        defect_type=DefectType.UNSCANNED_ARCHIVE_MEMBER,
+                        severity=DefectSeverity.CRITICAL,
+                        action=DefectAction.QUARANTINED,
+                        detail={
+                            "member": base_name[:256],
+                            "archive_digest": archive_digest,
+                            "reason": "nested_archive_exceeds_scan_bound",
+                        },
+                    )
+                )
+                return ArchiveScanResult(
+                    data=data,
+                    findings=findings,
+                    quarantined=True,
+                    quarantine_reason="unscanned_archive_member",
+                )
+            nested = _inspect_archive(
+                payload, _sniff_archive_kind(payload), policy, depth + 1, base_name
+            )
+            new_payload = nested.data
+            nested_findings = nested.findings
+            quarantined = nested.quarantined
+            reason = nested.quarantine_reason
+        else:
+            new_payload, nested_findings, quarantined, reason = _scan_archive_member(
+                base_name,
+                payload,
+                policy,
+                depth,
+                archive_digest=archive_digest,
+            )
+        findings.extend(nested_findings)
+        if quarantined:
+            return ArchiveScanResult(
+                data=data,
+                findings=findings,
+                quarantined=True,
+                quarantine_reason=reason,
+            )
+        if new_payload != payload:
+            changed = True
+        buffer = io.BytesIO()
+        with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as handle:
+            handle.write(new_payload)
+        rebuilt.append(buffer.getvalue())
+    if changed:
+        repacked = b"".join(rebuilt)
+        if len(repacked) > policy.max_artifact_bytes:
+            msg = "repacked gzip exceeds max_artifact_bytes"
+            raise ArtifactTooLargeError(msg)
+        return ArchiveScanResult(data=repacked, changed=True, findings=findings)
+    return ArchiveScanResult(data=data, findings=findings)
 
 
-def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> None:
+def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanResult:
+    archive_digest = sha256_digest(data)
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             count = 0
             total = 0
+            members: list[tuple[tarfile.TarInfo, bytes]] = []
+            findings: list[DefectFinding] = []
+            changed = False
             for member in archive:
                 count += 1
                 if count > policy.max_archive_entries:
@@ -619,6 +886,7 @@ def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                     msg = f"tar special device rejected: {member.name!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if member.isdir():
+                    members.append((member, b""))
                     continue
                 if not member.isfile():
                     msg = f"unsupported tar member type: {member.name!r}"
@@ -628,31 +896,52 @@ def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> None:
                     raise HostileArtifactError(msg, code="archive_bomb")
                 total += member.size
                 _check_expansion(total, len(data), policy, "tar")
-                if depth < policy.max_archive_depth and _is_archive_name(member.name):
-                    extracted = archive.extractfile(member)
-                    if extracted is not None and member.size <= 32 * 1024 * 1024:
-                        _inspect_nested(
-                            extracted.read(member.size + 1),
-                            member.name,
-                            policy,
-                            depth + 1,
-                        )
+                extracted = archive.extractfile(member)
+                content = extracted.read(member.size + 1) if extracted else b""
+                if len(content) != member.size:
+                    msg = f"truncated tar member: {member.name!r}"
+                    raise HostileArtifactError(msg, code="mime_mismatch")
+                new_content, member_findings, quarantined, reason = (
+                    _scan_archive_member(
+                        member.name,
+                        content,
+                        policy,
+                        depth,
+                        archive_digest=archive_digest,
+                    )
+                )
+                findings.extend(member_findings)
+                if quarantined:
+                    return ArchiveScanResult(
+                        data=data,
+                        findings=findings,
+                        quarantined=True,
+                        quarantine_reason=reason,
+                    )
+                if new_content != content:
+                    changed = True
+                members.append((member, new_content))
     except tarfile.TarError as exc:
         msg = "corrupt or invalid tar archive"
         raise HostileArtifactError(msg, code="mime_mismatch") from exc
-
-
-def _inspect_nested(data: bytes, name: str, policy: SafetyPolicy, depth: int) -> None:
-    if depth > policy.max_archive_depth:
-        msg = f"nested archive depth exceeds {policy.max_archive_depth}: {name!r}"
-        raise HostileArtifactError(msg, code="archive_bomb")
-    lowered = name.lower()
-    if lowered.endswith(".zip") and data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
-        _inspect_zip(data, policy, depth)
-    elif lowered.endswith((".gz", ".gzip", ".tgz")) and data.startswith(b"\x1f\x8b"):
-        _inspect_gzip(data, policy, depth)
-    elif lowered.endswith(".tar") and len(data) > 262 and data[257:262] == b"ustar":
-        _inspect_tar(data, policy, depth)
+    if not changed:
+        return ArchiveScanResult(data=data, findings=findings)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for original, content in members:
+            info = tarfile.TarInfo(name=original.name)
+            info.type = tarfile.DIRTYPE if original.isdir() else tarfile.REGTYPE
+            info.mode = 0o755 if original.isdir() else 0o600
+            info.mtime = 0
+            info.uid = 0
+            info.gid = 0
+            info.size = 0 if original.isdir() else len(content)
+            archive.addfile(info, None if original.isdir() else io.BytesIO(content))
+    repacked = buffer.getvalue()
+    if len(repacked) > policy.max_artifact_bytes:
+        msg = "repacked tar exceeds max_artifact_bytes"
+        raise ArtifactTooLargeError(msg)
+    return ArchiveScanResult(data=repacked, changed=True, findings=findings)
 
 
 def _detect_executable(data: bytes) -> str | None:
@@ -815,14 +1104,19 @@ class ArtifactSafetyInspector:
             msg = f"sniffed media type {media_type!r} is not permitted"
             raise UnsupportedMediaTypeError(msg)
 
-        if media_type == "application/zip":
-            _inspect_zip(data, self.policy, depth=0)
-        elif media_type == "application/gzip":
-            _inspect_gzip(data, self.policy, depth=0)
-        elif media_type == "application/x-tar":
-            _inspect_tar(data, self.policy, depth=0)
-
         stored_bytes = data
+        if media_type in {"application/zip", "application/gzip", "application/x-tar"}:
+            scan = _inspect_archive(data, media_type, self.policy, 0, spec.filename)
+            findings.extend(scan.findings)
+            if scan.quarantined:
+                return self._quarantine_result(
+                    data,
+                    actual_digest,
+                    media_type,
+                    findings,
+                    scan.quarantine_reason or "secret_detected",
+                )
+            stored_bytes = scan.data
         if media_type in TEXT_MEDIA_TYPES:
             try:
                 text = data.decode("utf-8-sig")
@@ -970,6 +1264,7 @@ def gzip_bytes(data: bytes) -> bytes:
 __all__ = [
     "DEFAULT_ALLOWED_MEDIA_TYPES",
     "DEFAULT_MAX_ARTIFACT_BYTES",
+    "ArchiveScanResult",
     "ArtifactSafetyInspector",
     "DefectFinding",
     "InspectionResult",
