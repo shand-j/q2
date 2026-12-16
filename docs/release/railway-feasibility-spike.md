@@ -3,12 +3,13 @@
 | Field | Value |
 | --- | --- |
 | Tracking item | GitHub Issue [`shand-j/q2#16`](https://github.com/shand-j/q2/issues/16) (`RAILWAY-SPIKE`) |
-| Date | 2026-12-15 (UTC) |
+| Date | 2026-12-16 (UTC) |
 | Branch / worktree | `spike/railway-feasibility` / `/root/q2-worktrees/railway-feasibility-spike` |
 | SDK under test | `railway@3.22.1` (pinned in `spikes/railway-feasibility/package.json` + `package-lock.json`) |
 | Local proof environment | Railway Factory VM `fvm-56cdaab7-a99b-4810-9a1d-f103fa5be7b0-1-0`, Docker Server `29.1.2`, kernel `6.18.60-railway`, Node `v26.15.0` |
-| Local firewall / isolation design | **VALIDATED** in disposable Docker network namespaces (`LOCAL-01`–`LOCAL-09`: 9/9 checks, 111/111 assertions passed) |
-| Independent QA review round 1 | `REQUEST CHANGES` on `c08b3b3` (review `6361145965`) — all findings addressed in `606a402` + docs commit; awaiting re-review |
+| Local firewall / isolation design | **VALIDATED** in disposable Docker network namespaces (`LOCAL-01`–`LOCAL-09`: 9/9 checks, 138/138 assertions passed) |
+| Independent QA review round 1 | `REQUEST CHANGES` on `c08b3b3` (review `6361145965`) — F1–F4 + hardening fixed in `606a402` and verified fixed by QA on `dce65cf` |
+| Independent QA review round 2 | `REQUEST CHANGES` on `dce65cf` — R1 (setsid/daemon escape), R2 (`SPIKE-10` 66-byte line count), R3 (x32 ABI seccomp kill) fixed and locally verified (see §4); awaiting independent re-review |
 | Live Railway unreviewed-execution profile | **BLOCKED / NO-GO** pending scoped `RAILWAY_TOKEN` and live `SPIKE-01`–`SPIKE-12` + independent QA reproduction |
 
 ## 1. Go / No-Go Recommendation
@@ -19,12 +20,14 @@
   `runner/run-bounded.sh` shipped in this PR were executed as root inside disposable Docker containers
   with `--cap-add=NET_ADMIN --cap-add=SYS_ADMIN`. They established per-destination `(ip, proto, port)`
   default-deny `nftables` before dropping to `uid=10001` (`no-new-privs=1`, empty capability sets,
-  read-only system paths, and seccomp-blocked `CLONE_NEWUSER`/`mount`/`umount2`/`pivot_root`), blocked
-  every tested forbidden destination even with live mock listeners bound to metadata/control IPs,
-  preserved allowed destinations without IP×port cross-product leakage, bounded output without
-  `SIGPIPE` or tmpfs `ENOSPC` loss of `result.json`, forwarded supervisor SIGTERM and escalated
-  TERM→KILL across the whole process group, and failed closed (`exit 78`) when `CAP_NET_ADMIN` or
-  user-namespace restriction could not be enforced.
+  read-only system paths, seccomp-killed x32 ABI syscalls, and seccomp-blocked
+  `CLONE_NEWUSER`/`mount`/`umount2`/`pivot_root`), blocked every tested forbidden destination even
+  with live mock listeners bound to metadata/control IPs, preserved allowed destinations without
+  IP×port cross-product leakage, bounded output without `SIGPIPE` or tmpfs `ENOSPC` loss of
+  `result.json`, forwarded supervisor SIGTERM and escalated TERM→KILL across both the payload
+  process group and all detached (`setsid`/daemonized) runner-UID processes without stalling on
+  inherited stdio FIFOs, and failed closed (`exit 78`) when `CAP_NET_ADMIN` or user-namespace
+  restriction could not be enforced.
 - **Railway unreviewed-execution profile (`PRD-004` / `AT-004-01`–`AT-004-05`, `AT-002-01`): NO-GO / BLOCKED.**
   No live Railway sandbox was created, executed, or destroyed in this spike because no Railway API
   credential exists in the environment. Per the Issue #16 blocking rule, **do not weaken `INV-007`,
@@ -74,8 +77,8 @@ Reproduce with:
 cd spikes/railway-feasibility
 npm ci
 npm run typecheck    # clean (strict + exactOptionalPropertyTypes)
-npm test             # 10/10 unit tests passed
-npm run local:proof  # LOCAL-01..LOCAL-09: 9/9 checks, 111/111 assertions passed (exit 0)
+npm test             # 13/13 unit tests passed
+npm run local:proof  # LOCAL-01..LOCAL-09: 9/9 checks, 138/138 assertions passed (exit 0)
 ```
 
 Base image: `python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34`
@@ -87,11 +90,11 @@ Structured results: `spikes/railway-feasibility/local/evidence/local-proof-resul
 | Check | Scope | Result | Key measured evidence |
 | --- | --- | --- | --- |
 | `LOCAL-01` | Native NAT baseline (no custom nftables), mirroring Railway `ISOLATED` public NAT | **PASSED** (4/4) | `registry-1.docker.io` → HTTP `401`; `backboard.railway.com/graphql/v2` → HTTP `400`; live mock `http://169.254.169.254/` → `MOCK_METADATA_REACHED`; neighbor `http://172.30.0.20:8080/` → `UNAPPROVED_PRIVATE_REACHED`. Proves native NAT is **not** destination egress control. |
-| `LOCAL-02` | Hardened bootstrap in NAT-only (`ISOLATED`) topology | **PASSED** (45/45) | Bootstrap `uid=0` → runner `uid=10001`, `NoNewPrivs=1`, `CapEff=0`, `CapBnd=0`, seccomp-enforced userns block; `/etc` & `/usr` read-only; allowed targets (`172.30.0.10:8080`, registry `401`, PyPI `200`) succeed; all 31 forbidden/escalation/tamper probes (incl. `unshare -Ur`, `unshare -Urm` tmpfs-over-`/usr`, raw `clone`/`clone3` `CLONE_NEWUSER`) denied with `EPERM`; cross-product UDP/TCP regression passed. |
-| `LOCAL-03` | Hardened bootstrap in dual-homed (`PRIVATE`) topology | **PASSED** (45/45) | Explicit private target `172.31.0.10:8080` allowed while unapproved private neighbor `172.31.0.20:8080`, same-subnet `172.30.0.20`, gateway/RFC1918, metadata, Railway control APIs, internet, and user/mount namespaces denied; cross-product regression passed. |
-| `LOCAL-04` | Bounded output (`QAAS_MAX_OUTPUT_BYTES=65536`) | **PASSED** (4/4) | Emitted `1,114,112` bytes → `stdout.full=1114112`, actual `stdoutCapturedBytes=65536`, `truncated=true`, producer `exitCode=0` (no `SIGPIPE`). |
-| `LOCAL-05` | TERM→KILL timeout escalation & orphan check | **PASSED** (3/3) | TERM-responsive `sh -c 'sleep 20'` killed in **`1018ms`** (`RC=124`); TERM-ignoring `trap '' TERM` killed by SIGKILL in **`4018ms`** (`RC=137`, 1s deadline + 3s escalation); `ps` shows zero leftover processes. |
-| `LOCAL-06` | SIGTERM sent directly to `run-bounded.sh` supervisor PID | **PASSED** (5/5) | Responsive `sleep 30` supervisor exited **`143` in `833ms`**; TERM-ignoring payload supervisor exited **`143` in `5835ms`** after KILL escalation; both wrote valid `result.json` (`cancelled=true`, `exitCode=143`); `NO_ORPHAN`. |
+| `LOCAL-02` | Hardened bootstrap in NAT-only (`ISOLATED`) topology | **PASSED** (48/48) | Bootstrap `uid=0` → runner `uid=10001`, `NoNewPrivs=1`, `CapEff=0`, `CapBnd=0`, seccomp-enforced userns block; `/etc` & `/usr` read-only; allowed targets (`172.30.0.10:8080`, registry `401`, PyPI `200`) succeed; all 31 forbidden/escalation/tamper probes (incl. `unshare -Ur`, `unshare -Urm` tmpfs-over-`/usr`, raw `clone`/`clone3` `CLONE_NEWUSER`) denied with `EPERM`; x32 `unshare`/`clone`/`mount` (`0x40000110`/`0x40000038`/`0x400000a5`) killed by seccomp `SIGSYS` (`RC_159`, not kernel `ENOSYS`); cross-product UDP/TCP regression passed. |
+| `LOCAL-03` | Hardened bootstrap in dual-homed (`PRIVATE`) topology | **PASSED** (48/48) | Explicit private target `172.31.0.10:8080` allowed while unapproved private neighbor `172.31.0.20:8080`, same-subnet `172.30.0.20`, gateway/RFC1918, metadata, Railway control APIs, internet, user/mount namespaces, and x32 ABI syscalls denied/killed; cross-product regression passed. |
+| `LOCAL-04` | Bounded output (`QAAS_MAX_OUTPUT_BYTES=65536`, unprivileged `uid=10001`) | **PASSED** (5/5) | Emitted `1,114,112` bytes → `stdout.full=1114112`, actual `stdoutCapturedBytes=65536`, `truncated=true`, producer `exitCode=0` (no `SIGPIPE`). |
+| `LOCAL-05` | TERM→KILL timeout escalation & orphan check (`uid=10001`) | **PASSED** (3/3) | TERM-responsive `sh -c 'sleep 20'` killed in **`1116ms`** (`timedOut=true`); TERM-ignoring `trap '' TERM` killed by SIGKILL in **`4191ms`** (1s deadline + 3s escalation); zero surviving `uid=10001` processes. |
+| `LOCAL-06` | Supervisor `SIGTERM` and `QAAS_TIMEOUT_SEC` against `run-bounded.sh` (process-group + `setsid` redirected/inherited stdio) | **PASSED** (25/25) | All 8 cases reaped every runner-UID process (`RUNNER_SURVIVORS=0` immediately after supervisor exit, `NO_ORPHAN`): responsive cancel `RC=143` (`durationMs=771`); TERM-ignoring cancel `RC=143` (`1470ms`); `setsid` redirected cancel `RC=143` (`383ms`); `setsid` inherited-FIFO cancel `RC=143` (`435ms`, no stall); TERM-ignoring `setsid` inherited-FIFO cancel `RC=143` (`1577ms`); `setsid` on 1s timeout `RC=124`/`timedOut=true` for redirected (`1127ms`), inherited-FIFO (`1147ms`), and TERM-ignoring inherited-FIFO (`1171ms`). |
 | `LOCAL-07` | Fail-closed without `CAP_NET_ADMIN` | **PASSED** (1/1) | `netlink: Error: cache initialization failed: Operation not permitted` → `FAIL_CLOSED` → `BOOTSTRAP_RC=78`; untrusted payload never ran. |
 | `LOCAL-08` | tmpfs `ENOSPC` resilience (3.3 MB output into 2 MiB tmpfs, 768 KiB artifact cap) | **PASSED** (3/3) | `ENOSPC_SUPERVISOR_RC=0`, `TMPFS_UMOUNT_OK`, valid `result.json` with `truncated=true`, `artifactTruncated=true`, `stdoutCapturedBytes=65536`, `stdoutFullBytes=786432`. |
 | `LOCAL-09` | Fail-closed when `user.max_user_namespaces!=0` and no seccomp helper | **PASSED** (1/1) | `user.max_user_namespaces=863`, `/proc/sys` read-only, `QAAS_SECCOMP_EXEC=/nonexistent` → `FAIL_CLOSED` → `BOOTSTRAP_RC=78`. |
@@ -116,7 +119,7 @@ chain output {
     ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable
     ip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable
     ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable
-    ip daddr . tcp dport @allowed_tcp_v4 counter packets 858 bytes 51763 accept
+    ip daddr . tcp dport @allowed_tcp_v4 counter packets 829 bytes 50255 accept
     ip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept
     ip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept
     ip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept
@@ -128,17 +131,17 @@ chain output {
 ```
 
 Cross-product regression (`allowedTcp`: registry/PyPI/allowed-target, `allowedUdp`: `9.9.9.9:53`):
-after an atomic table reload, 3 UDP/53 packets to `9.9.9.9` plus 3 UDP/53 packets to PyPI IPv4
-`54.210.248.85` plus a TCP/443 SYN to `9.9.9.9` produced `allowed_udp_v4 counter packets 3` (only
-`9.9.9.9 . 53` accepted) and `counter packets 4 ... drop` (all 3 PyPI UDP/53 packets + the TCP/443 SYN
-dropped).
+after an atomic table reload, 3 UDP/53 packets to `9.9.9.9` plus 3 UDP/53 packets to a resolved PyPI
+IPv4 (`184.196.134.133`) plus a TCP/443 SYN to `9.9.9.9` produced `allowed_udp_v4 counter packets 3`
+(only `9.9.9.9 . 53` accepted) and `counter packets 4 ... drop` (all 3 PyPI UDP/53 packets + the
+TCP/443 SYN dropped).
 
 Post-run cleanup verified zero remaining `spike-*` / `hardened-*` / `baseline-nat-*` / `no-netadmin-*`
 Docker containers, `spike-*-net-*` networks, or `qaas-spike-local:*` images.
 
 ### Runner bugs caught and fixed by executing the local proof
 
-Running the harness against real Linux tooling surfaced and fixed seven concrete defects before any
+Running the harness against real Linux tooling surfaced and fixed ten concrete defects before any
 live Railway run:
 
 1. **`nft` `flags interval` overlap:** mixing `169.254.169.254` with `169.254.0.0/16` (and
@@ -161,8 +164,103 @@ live Railway run:
    `cat`'s `open(O_RDONLY)` after `tee` exited. Fixed by opening one persistent fd (`exec 3< "$bound_fifo"`).
 7. **`curl -f` on HTTP 401:** `--fail` exits `22` on the registry's expected unauthenticated `401`;
    removed `-f` so connectivity probes assert on HTTP status/transport exit accurately.
+8. **`setsid` / daemon escape & inherited-FIFO stall:** process-group-only TERM/KILL missed detached
+   grandchildren, which also held `$FIFO_OUT`/`$FIFO_ERR` open and stalled `wait "$READER_*_PID"`.
+   Added a `/proc` runner-UID reaper invoked on cancel, timeout, normal exit, and `EXIT` **before**
+   waiting on readers (plus escalator child teardown so its `sleep` is never orphaned).
+9. **x32 ABI syscall bit (`nr >= 0x40000000`):** `seccomp-exec.c` matched native syscall numbers only;
+   added a classic-BPF `BPF_JGE 0x40000000` → `SECCOMP_RET_KILL_PROCESS` guard verified by `SIGSYS`
+   (`RC_159`) probes in `LOCAL-02`/`LOCAL-03` and a compiled unit test.
+10. **Harness output parsing in `LOCAL-06`:** printing `${tag}_RC=$rc ${tag}_ELAPSED_MS=$dt` on one
+    line caused `parseProbeLines` to split only the first `=`; emitted one `KEY=VALUE` per line.
 
-## 4. Independent QA Review Disposition (Round 1 → Fix Commit `606a402`)
+## 4. Independent QA Review Disposition
+
+### Round 2 (head `dce65cf` → R1–R3 remediation, 2026-12-16)
+
+Independent QA re-reviewed `dce65cf750723b576165ea86b9f16bd9fff04a42` and confirmed F1, F2, F4,
+tmpfs `ENOSPC`, and both Round 1 hardening items **FIXED**, with three remaining findings (R1–R3):
+
+1. **R1 (Medium, blocking) — `setsid` / daemonized grandchildren escaped supervisor `SIGTERM` and
+   `QAAS_TIMEOUT_SEC`, leaving orphans and stalling on inherited stdio FIFOs.**
+   - *Root cause:* both GNU `timeout` and the supervisor's escalator only signalled the direct child's
+     process group (`kill -KILL -- "-$child"`). A payload calling `setsid` / `os.setsid()` moved into a
+     new session/process group, survived `timeout` exit as an orphan under PID 1, and — when inheriting
+     stdout/stderr — kept `$FIFO_OUT`/`$FIFO_ERR` open so `wait "$READER_OUT_PID" "$READER_ERR_PID"`
+     blocked until natural exit (indefinitely with `QAAS_TIMEOUT_SEC=0`). Cancelling the escalator with
+     `SIGTERM` also orphaned its `sleep "$KILL_AFTER_SEC"` child.
+   - *Fix (`runner/run-bounded.sh`, `runner/bootstrap-runner.sh`):*
+     - `bootstrap-runner.sh` exports `QAAS_RUNNER_UID` (`10001`) before dropping privileges via
+       `seccomp-exec` + `setpriv`.
+     - `run-bounded.sh` now runs a `/proc`-based same-UID reaper (`list_runner_pids` +
+       `signal_runner_processes`) on explicit `SIGTERM`/`INT`/`HUP`, `QAAS_TIMEOUT_SEC` expiry, normal
+       exit, and the `EXIT` trap. It signals every live (non-zombie) process whose real/effective/saved
+       UID matches `REAP_UID`, across **all** sessions and process groups.
+     - *Self/root/unrelated-process safety:* the reaper excludes PID 1, its own actual PID (read from
+       `/proc/self/status` via builtin `read`), `$$`, `$PPID` and all ancestors of `$$`, all reader and
+       escalator descendants, transient supervisor subshells, and any same-UID PIDs that existed before
+       supervisor start (`BASELINE_PIDS`). UID-wide sweeping is disabled when running as `uid=0` unless
+       explicitly opted in; `LOCAL-04`/`LOCAL-05` now run unprivileged as `uid=10001` like production.
+     - *Escalation & FIFO ordering:* on cancel, remaining detached processes receive `SIGTERM` and up to
+       the remaining `QAAS_KILL_AFTER_SEC` budget (polling every 50 ms so responsive payloads exit
+       immediately), then `SIGKILL`. On timeout (`timeout` already exhausted `KILL_AFTER_SEC`) and on
+       normal exit, remaining runner-UID processes are `SIGKILL`ed immediately. Reaping runs **before**
+       `wait "$READER_OUT_PID" "$READER_ERR_PID"`, closing all FIFO write ends so readers drain buffered
+       bytes and hit EOF immediately. Escalator teardown kills its children before killing the
+       escalator (`SIGKILL`), and a final sweep runs before `write_result`.
+   - *Verification:* `LOCAL-06` now runs 8 real `bootstrap-runner.sh` → `run-bounded.sh` cases (25/25
+     assertions): process-group responsive/ignoring cancel, plus `setsid` payloads with **redirected**
+     and **inherited** stdio under both explicit supervisor `SIGTERM` and 1s `QAAS_TIMEOUT_SEC` expiry
+     (including TERM-ignoring detached grandchildren). Every case asserts exact `RC` (`143` cancel /
+     `124` timeout), valid `result.json`, bounded wall-clock and `durationMs`, and **0 surviving
+     non-zombie `uid=10001` processes immediately after supervisor exit** (`RUNNER_SURVIVORS=0` in all
+     8 cases, `NO_ORPHAN` overall). Unit tests add `QAAS_TIMEOUT_SEC=0` inherited-stdio cancel, default
+     5s `KILL_AFTER_SEC` responsive cancel, timeout, and normal-exit daemon reaping.
+2. **R2 (Low) — `SPIKE-10` scrollback byte count off-by-one (`65` vs `66` bytes per line).**
+   - *Root cause:* each line `f"{i:08d}:" + "B"*56 + "\n"` is `9 + 56 + 1 = 66` bytes, but
+     `emittedBytes` was `lineCount * lineBytes` (`9,750,000`), so a lossless 9,900,000-byte reattach
+     (`gapDetected === false`) would fail `receivedBytes === emittedBytes`.
+   - *Fix (`src/probes/lifecycle-and-output.ts`):* `emittedBytes = lineCount * (lineBytes + 1)`
+     (`150,000 × 66 = 9,900,000`). The Python payload now counts actual UTF-8 bytes written
+     (`total += len(chunk.encode('utf-8'))`) rather than echoing a JS template constant, and the probe
+     asserts `actualEmittedBytes === 9,900,000`, `Buffer.byteLength(scrollResult.stdout) === 9,900,000`,
+     `truncated === false`, and (on lossless reattach) `gapReport.receivedBytes === emittedBytes ===
+     directReturnedBytes && contiguous`.
+   - *Verification:* new unit test generates the full 150,000-line / 9,900,000-byte stream and confirms
+     `analyzeSequenceLines` reports `gapDetected === false`, `contiguous === true`, `receivedLines ===
+     150,000`, `receivedBytes === 9,900,000`. Live `SPIKE-10` remains `blocked` (exit `20`).
+3. **R3 (Low, defense-in-depth) — `seccomp-exec.c` did not explicitly reject the x32 syscall bit.**
+   - *Root cause:* the classic-BPF filter checked `AUDIT_ARCH_X86_64` and native `__NR_*` values without
+     rejecting `__X32_SYSCALL_BIT` (`0x40000000`), which would bypass number matches on kernels built
+     with `CONFIG_X86_X32_ABI=y`.
+   - *Fix (`runner/seccomp-exec.c`):* immediately after loading `seccomp_data.nr`, added
+     `BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, __X32_SYSCALL_BIT, 0, 1)` →
+     `BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS)` before any syscall-number comparison.
+   - *Verification:* `LOCAL-02`/`LOCAL-03` invoke raw x32 `unshare` (`0x40000110`), `clone`
+     (`0x40000038`), and `mount` (`0x400000a5`) as `uid=10001`; all three are killed by seccomp
+     `SIGSYS` (`RC_159`, distinguishing the filter kill from this host kernel's `ENOSYS`). A new unit
+     test compiles `seccomp-exec.c` with `gcc -O2 -Wall -Wextra -static` and asserts x32 syscalls die
+     with `SIGSYS` while native `execve("/bin/true")`, `fork()`/`waitpid()`, and native
+     `unshare(CLONE_NEWUSER)` (`EPERM`) behave correctly.
+
+#### Round 2 verification results (2026-12-16)
+
+| Command | Result |
+| --- | --- |
+| `npm ci` | 6 packages added, **0 vulnerabilities** |
+| `npm run typecheck` | Clean (`strict` + `exactOptionalPropertyTypes`) |
+| `npm test` | **13/13 passed** (~17.8s) |
+| `npm run local:proof` | **9/9 checks (`LOCAL-01`–`LOCAL-09`) passed, 138/138 assertions passed** (exit `0`) |
+| Docker cleanup after `local:proof` | Zero leftover `spike-*`/`hardened-*`/`baseline-nat-*`/`no-netadmin-*` containers, `spike-*-net-*` networks, or `qaas-spike-local:*` images |
+| `env -u RAILWAY_TOKEN -u RAILWAY_API_TOKEN npm run preflight --silent` | Exit **`20`**, `status: "BLOCKED_MISSING_RAILWAY_CREDENTIALS"` |
+| `env -u RAILWAY_TOKEN -u RAILWAY_API_TOKEN npm run probe --silent` | Exit **`20`**, `status: "BLOCKED_MISSING_RAILWAY_CREDENTIALS"`, all 12 `SPIKE-*` `"blocked"` |
+| Secret scan | 0 private keys / cloud keys / GitHub tokens / Railway tokens across changed files and evidence |
+
+Regenerated evidence: `spikes/railway-feasibility/local/evidence/local-proof-results.json`,
+`local-proof.log`, `preflight-blocked.json`. Live Railway `SPIKE-01`–`SPIKE-12` remain **BLOCKED**
+pending a scoped validation-environment `RAILWAY_TOKEN`; Issue #16 remains **OPEN**.
+
+### Round 1 (head `c08b3b3` → Fix Commit `606a402`)
 
 Independent reviewer `agent-6` posted `INDEPENDENT SECURITY/QA VERDICT: REQUEST CHANGES` on head
 `c08b3b3` (review `6361145965`). Every finding was reproduced and fixed:
@@ -323,7 +421,7 @@ runs report top-level `PARTIAL` (exit `3`), never `PASSED`.
 | `SPIKE-07` | Same default-deny enforcement in `PRIVATE` mode (requires `SPIKE_ALLOW_PRIVATE_PROBE=1` + `SPIKE_UNAPPROVED_PRIVATE_TARGET`; optional approved `SPIKE_PRIVATE_TARGET_HOST` allowed via VM-side root DNS) | `AT-004-03` | `INV-010` | `blocked` (exit 20) | `LOCAL-03` |
 | `SPIKE-08` | `timeoutSec` TERM→KILL escalation, explicit `kill("TERM")`/`AbortSignal` cancel, idempotency-key reconciliation on reconnect, `exitCode: null`/missing artifacts → `incomplete` | `AT-004-05` | `INV-004`, `INV-005` | `blocked` (exit 20) | `LOCAL-05` / `LOCAL-06` + classification unit test |
 | `SPIKE-09` | `handle.detach()` + fresh `Sandbox.connect(id)` + `sessions()` + `exec({ sessionName })` replay to exit 0; `ephemeral: true` rejects `sessionName` | `AT-004-04`, `AT-004-05` | `INV-005` | `blocked` (exit 20) | Not claimed locally (requires Railway tcp-proxy) |
-| `SPIKE-10` | Exact `maxOutputBytes`/`truncated` without `SIGPIPE`; 12 MiB artifact streamed via `files.read` with exact bytes + SHA-256; 9.75 MB sequence-numbered durable-scrollback reattach with explicit gap detection → `incomplete` | `AT-004-04`, `AT-004-05` | `INV-013` | `blocked` (exit 20) | `LOCAL-04` / `LOCAL-08` + sequence-gap unit test |
+| `SPIKE-10` | Exact `maxOutputBytes`/`truncated` without `SIGPIPE`; 12 MiB artifact streamed via `files.read` with exact bytes + SHA-256; 9.9 MB (150,000 × 66-byte lines = 9,900,000 B) sequence-numbered durable-scrollback reattach verified against actual emitted/streamed bytes with explicit gap detection → `incomplete` | `AT-004-04`, `AT-004-05` | `INV-013` | `blocked` (exit 20) | `LOCAL-04` / `LOCAL-08` + full-scale lossless sequence-byte unit test |
 | `SPIKE-11` | Repeat fresh-VM `@sha256:` digest equality, semaphore queueing below workspace sandbox cap, Playwright + k6 representative runs, measured `create`→`destroy` lifetime, measured SDK bytes & rate-card cost capture | `AT-004-02`, `AT-004-04` | `INV-005` | `blocked` (exit 20) | Pinned digests resolved from registries; lifetime/byte tracker implemented |
 | `SPIKE-12` | Explicit `destroy()` of successful, command-failed, and image-failed (`SandboxFailedError.id`) sandboxes; zero orphans via `Sandbox.list()` + fail-closed paginated GraphQL; protected website post-check unchanged | `AT-002-01`, `AT-004-05` | `INV-001`, `INV-004` | `blocked` (exit 20) | Zero leftover local Docker containers/networks/images; pagination-cap unit test |
 

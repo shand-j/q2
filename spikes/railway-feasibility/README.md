@@ -13,7 +13,8 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
   unless explicitly allowed; `ct state established,related` sits after all destination denies. Every
   rule carries packet/byte counters; `log prefix` is optional and auto-detected at boot.
 - `runner/seccomp-exec.c` — dependency-free static classic-BPF launcher installed with
-  `PR_SET_NO_NEW_PRIVS=1` before `setpriv`. Blocks `unshare`, `setns`, `clone(CLONE_NEW*)`, `clone3`
+  `PR_SET_NO_NEW_PRIVS=1` before `setpriv`. Kills non-x86_64 arch and x32 ABI syscalls
+  (`nr >= 0x40000000`); blocks `unshare`, `setns`, `clone(CLONE_NEW*)`, `clone3`
   (`ENOSYS` → safe `clone` fallback), `mount`, `umount2`, `pivot_root`, `chroot`, new mount API,
   `bpf`, `ptrace`, `process_vm_*`, module/kexec/reboot/keyctl/perf/userfaultfd.
 - `runner/bootstrap-runner.sh` — trusted root entrypoint: loads and verifies `qaas_egress`
@@ -25,8 +26,11 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
   `uid=10001` via `setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all`.
 - `runner/run-bounded.sh` — POSIX-sh exec supervisor: process-group `timeout` (TERM, then KILL after
   `QAAS_KILL_AFTER_SEC`), `TERM`/`INT`/`HUP`/`EXIT` traps forwarding signals and escalating to KILL,
-  concurrent bounded pipes (no SIGPIPE, no >64 KiB pipe deadlock), disk-bounded artifact capture
-  (ENOSPC-safe `result.json`), actual captured byte counts, and exact exit-code preservation.
+  `/proc`-based runner-UID reaper that kills `setsid`/daemonized grandchildren on cancel, timeout,
+  and normal exit before waiting on stdio FIFOs (no inherited-pipe stall; spares supervisor,
+  ancestors, readers, escalator, PID 1, and pre-existing same-UID processes), concurrent bounded
+  pipes (no SIGPIPE, no >64 KiB pipe deadlock), disk-bounded artifact capture (ENOSPC-safe
+  `result.json`), actual captured byte counts, and exact exit-code preservation.
 - `src/cli.ts` + `src/suite-status.ts` — `preflight`, `probe`, and `list-checks` commands emitting
   machine-readable JSON keyed by `SPIKE-01`..`SPIKE-12` and mapped to `AT-002-01` / `AT-004-01..05`.
 - `local/` — Docker proof harness (`--cap-add=NET_ADMIN --cap-add=SYS_ADMIN` on disposable
@@ -37,7 +41,7 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
 ```bash
 npm ci
 npm run typecheck
-npm test                 # 10 unit tests (policy, tuples, helpers, PARTIAL status, pagination cap, supervisor)
+npm test                 # 13 unit tests (policy, tuples, helpers, 9.9 MB scrollback bytes, x32 seccomp, PARTIAL, pagination, supervisor + setsid)
 
 # Fail-closed preflight (exit 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS when no token is set)
 npm run preflight

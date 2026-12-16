@@ -2,9 +2,9 @@
   "schemaVersion": "1.0.0",
   "trackingId": "RAILWAY-SPIKE",
   "issue": "shand-j/q2#16",
-  "runId": "520b31f7-a451-47ce-b411-bbdcb6a7ebac",
-  "startedAt": "2026-12-15T22:34:20.680Z",
-  "finishedAt": "2026-12-15T22:34:20.680Z",
+  "runId": "6fa4ee7d-0da3-4485-b940-d13b6ea65f67",
+  "startedAt": "2026-12-16T02:40:42.714Z",
+  "finishedAt": "2026-12-16T02:40:42.715Z",
   "status": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
   "sdkVersion": "3.22.1",
   "nodeVersion": "v26.15.0",
@@ -89,7 +89,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -107,7 +107,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -123,7 +123,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -140,7 +140,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -156,7 +156,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -172,7 +172,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -188,7 +188,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -205,7 +205,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -222,7 +222,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -239,7 +239,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -256,7 +256,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     },
@@ -274,7 +274,7 @@
       "status": "blocked",
       "reasonCode": "BLOCKED_MISSING_RAILWAY_CREDENTIALS",
       "summary": "Live Railway check not executed: Neither RAILWAY_TOKEN (project/environment-scoped) nor RAILWAY_API_TOKEN is set. Live Railway SPIKE-01..SPIKE-12 and AT-004-01..05 / AT-002-01 execution requires a project token with sandbox create/exec/list/destroy scope on a dedicated synthetic validation environment in coglabs (e.g. coglabs/q-agent-validation). Production environment a5695c0b-a63c-4b7b-bbae-b5c5e979e70f is refused.",
-      "startedAt": "2026-12-15T22:34:20.681Z",
+      "startedAt": "2026-12-16T02:40:42.716Z",
       "durationMs": 0,
       "assertions": []
     }
