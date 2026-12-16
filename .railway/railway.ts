@@ -1,6 +1,7 @@
 import {
   bucket,
   defineRailway,
+  github,
   group,
   image,
   postgres,
@@ -79,6 +80,7 @@ export interface BlueprintConfig {
   publicControlApproved: boolean;
   postgresVolumeSizeMb: number;
   brokerVolumeSizeMb: number;
+  orchestratorVolumeSizeMb: number;
   controlApiImage: string;
   workflowWorkerImage: string;
   sandboxBrokerImage: string;
@@ -132,6 +134,7 @@ const SERVICE_NAMES = [
   "temporal-ui",
   "workflow-worker",
   "sandbox-broker",
+  "q2-team-orchestrator",
   "otel-collector",
 ] as const;
 
@@ -147,6 +150,8 @@ const PRIVATE_DOMAIN_SERVICES: ReadonlyArray<readonly [string, number]> = [
   ["temporal-ui", 8080],
   ["workflow-worker", 8080],
   ["sandbox-broker", 8080],
+  ["q2-team-orchestrator", 8080],
+  ["q2-team-orchestrator-lark", 8081],
   ["otel-collector", 4317],
 ];
 
@@ -165,6 +170,11 @@ const SECRET_VARIABLES: ReadonlyArray<{
   { service: "sandbox-broker", variable: "RAILWAY_TOKEN", privileged: true },
   { service: "sandbox-broker", variable: "BROKER_SERVICE_TOKEN", privileged: true },
   { service: "sandbox-broker", variable: "BROKER_SIGNING_KEYS_JSON", privileged: true },
+  { service: "q2-team-orchestrator", variable: "KIMI_MODEL_API_KEY", privileged: true },
+  { service: "q2-team-orchestrator", variable: "GITHUB_APP_ID", privileged: true },
+  { service: "q2-team-orchestrator", variable: "GITHUB_APP_INSTALLATION_ID", privileged: true },
+  { service: "q2-team-orchestrator", variable: "GITHUB_APP_PRIVATE_KEY", privileged: true },
+  { service: "q2-team-orchestrator", variable: "LARK_APP_SECRET", privileged: true },
 ];
 
 function buildManifest(): OwnedResourceSpec[] {
@@ -222,6 +232,15 @@ function buildManifest(): OwnedResourceSpec[] {
     stateful: true,
     privileged: false,
     parent: "service.sandbox-broker",
+    public: false,
+  });
+  specs.push({
+    address: "volume.q2-state",
+    kind: "volume",
+    name: "q2-state",
+    stateful: true,
+    privileged: true,
+    parent: "service.q2-team-orchestrator",
     public: false,
   });
   for (const [serviceName, port] of PRIVATE_DOMAIN_SERVICES) {
@@ -456,6 +475,7 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
     publicControlApproved,
     postgresVolumeSizeMb: requireInt(raw, "postgresVolumeSizeMb", 1024, 1048576),
     brokerVolumeSizeMb: requireInt(raw, "brokerVolumeSizeMb", 256, 1048576),
+    orchestratorVolumeSizeMb: requireInt(raw, "orchestratorVolumeSizeMb", 256, 1048576),
     controlApiImage: requirePinnedImage(raw, "controlApiImage"),
     workflowWorkerImage: requirePinnedImage(raw, "workflowWorkerImage"),
     sandboxBrokerImage: requirePinnedImage(raw, "sandboxBrokerImage"),
@@ -538,6 +558,7 @@ export function buildRailwayProject(
     publicControlApproved: false,
     postgresVolumeSizeMb: 10240,
     brokerVolumeSizeMb: 1024,
+    orchestratorVolumeSizeMb: 1024,
     inferenceEnabled: false,
     inferenceChatEndpoint: null,
     inferenceEmbeddingEndpoint: null,
@@ -574,6 +595,10 @@ export function buildRailwayProject(
   const brokerState = volume("broker-state", {
     region,
     sizeMB: cfg.brokerVolumeSizeMb,
+  });
+  const q2State = volume("q2-state", {
+    region,
+    sizeMB: cfg.orchestratorVolumeSizeMb,
   });
 
   const pgEnv = {
@@ -742,6 +767,35 @@ export function buildRailwayProject(
     },
   });
 
+  const q2TeamOrchestrator = service("q2-team-orchestrator", {
+    source: github("shand-j/q2", {
+      rootDirectory: "services/q2-team-orchestrator",
+      branch: "main",
+    }),
+    start: "node dist/src/index.js",
+    healthcheck: "/healthz",
+    healthcheckTimeout: 300,
+    replicas: { [region]: 1 },
+    volumeMounts: { "/var/lib/q2": q2State },
+    tracing: { enabled: true, autoInstrumentation: true },
+    env: {
+      QAAS_MANAGED_BY: MANAGED_BY,
+      QAAS_BLUEPRINT_VERSION: BLUEPRINT_VERSION,
+      ...disabledFlags,
+      ...telemetryEnv,
+      QAAS_INSTANCE_ID: cfg.instanceId,
+      PORT: "8080",
+      LARK_WEBHOOK_PORT: "8081",
+      Q2_REPOSITORY: "shand-j/q2",
+      Q2_STATE_DIR: "/var/lib/q2",
+      KIMI_CODE_HOME: "/var/lib/q2/kimi",
+      XDG_CONFIG_HOME: "/var/lib/q2/config",
+      KIMI_DISABLE_TELEMETRY: "1",
+      KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY: String(cfg.maxInstanceConcurrency),
+      LARK_APP_ID: "cli_abab0ccd05b8de27",
+    },
+  });
+
   const otelCollector = service("otel-collector", {
     source: image(cfg.otelCollectorImage),
     start: "--config=/etc/otelcol-contrib/config.yaml",
@@ -773,7 +827,8 @@ export function buildRailwayProject(
       ]),
       ...group("Workers", [workflowWorker]),
       ...group("Execution", [sandboxBroker]),
-      ...group("Data", [pg, artifacts, brokerState]),
+      ...group("Orchestration", [q2TeamOrchestrator]),
+      ...group("Data", [pg, artifacts, brokerState, q2State]),
     ],
   });
 }
