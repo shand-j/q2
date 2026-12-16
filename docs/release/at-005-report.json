@@ -1,0 +1,180 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-005-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_01_lineage.py::test_golden_evidence_bundle_contract_fixture_still_validates",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_01_lineage.py::test_lineage_rejects_wrong_runspec_digest_cross_instance_and_tampering",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_01_lineage.py::test_multi_shard_bundle_binds_exact_runspec_environment_and_digests",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_01_lineage.py::test_retry_attempt_links_previous_attempt_and_preserves_prior_bundle",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/evidence/test_at_005_01_lineage.py::test_golden_evidence_bundle_contract_fixture_still_validates",
+        "tests/unit/evidence/test_at_005_01_lineage.py::test_lineage_rejects_wrong_runspec_digest_cross_instance_and_tampering",
+        "tests/unit/evidence/test_at_005_01_lineage.py::test_multi_shard_bundle_binds_exact_runspec_environment_and_digests",
+        "tests/unit/evidence/test_at_005_01_lineage.py::test_retry_attempt_links_previous_attempt_and_preserves_prior_bundle"
+      ]
+    },
+    {
+      "at_id": "AT-005-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_digest_mismatch_is_rejected_and_audited_without_artifact",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_large_trace_interrupted_twice_resumes_to_single_artifact",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_s3_backend_multipart_path_style_and_presigned_download",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_upload_conflicts_size_type_limits_cancel_and_reconcile",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_digest_mismatch_is_rejected_and_audited_without_artifact",
+        "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_large_trace_interrupted_twice_resumes_to_single_artifact",
+        "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_s3_backend_multipart_path_style_and_presigned_download",
+        "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_upload_conflicts_size_type_limits_cancel_and_reconcile"
+      ]
+    },
+    {
+      "at_id": "AT-005-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_03_completeness.py::test_completeness_evaluation_is_deterministic_and_complete_run_qualifies",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_03_completeness.py::test_green_test_status_with_missing_screenshot_is_incomplete_and_unqualified",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_03_completeness.py::test_quarantined_required_artifact_does_not_satisfy_completeness",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_03_completeness.py::test_required_shard_without_terminal_result_cannot_pass",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/evidence/test_at_005_03_completeness.py::test_completeness_evaluation_is_deterministic_and_complete_run_qualifies",
+        "tests/unit/evidence/test_at_005_03_completeness.py::test_green_test_status_with_missing_screenshot_is_incomplete_and_unqualified",
+        "tests/unit/evidence/test_at_005_03_completeness.py::test_quarantined_required_artifact_does_not_satisfy_completeness",
+        "tests/unit/evidence/test_at_005_03_completeness.py::test_required_shard_without_terminal_result_cannot_pass"
+      ]
+    },
+    {
+      "at_id": "AT-005-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_archive_bombs_entry_limits_and_traversal_are_rejected_and_audited",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_archive_entry_count_bound_is_enforced",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_crafted_html_is_sanitized_and_served_with_separate_origin_headers",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_disguised_executables_and_mime_mismatches_are_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_secret_quarantine_policy_and_forbidden_classification",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_synthetic_credentials_are_redacted_with_safe_audit_defect",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_archive_bombs_entry_limits_and_traversal_are_rejected_and_audited",
+        "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_archive_entry_count_bound_is_enforced",
+        "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_crafted_html_is_sanitized_and_served_with_separate_origin_headers",
+        "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_disguised_executables_and_mime_mismatches_are_rejected",
+        "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_secret_quarantine_policy_and_forbidden_classification",
+        "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_synthetic_credentials_are_redacted_with_safe_audit_defect"
+      ]
+    },
+    {
+      "at_id": "AT-005-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_05_retention_export.py::test_allure_projection_links_immutable_artifacts_and_never_passes_incomplete",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_05_retention_export.py::test_export_and_restore_into_fresh_store_preserves_digests_without_reporting",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_05_retention_export.py::test_retention_deletes_only_eligible_and_protects_proposals_and_holds",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_at_005_05_retention_export.py::test_tampered_or_traversing_export_is_rejected_on_restore",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/evidence/test_at_005_05_retention_export.py::test_allure_projection_links_immutable_artifacts_and_never_passes_incomplete",
+        "tests/unit/evidence/test_at_005_05_retention_export.py::test_export_and_restore_into_fresh_store_preserves_digests_without_reporting",
+        "tests/unit/evidence/test_at_005_05_retention_export.py::test_retention_deletes_only_eligible_and_protects_proposals_and_holds",
+        "tests/unit/evidence/test_at_005_05_retention_export.py::test_tampered_or_traversing_export_is_rejected_on_restore"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas-prd-005",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 5,
+    "skipped": 0,
+    "total": 5
+  }
+}

@@ -8,7 +8,6 @@ so client-supplied instance IDs are never trusted without verification.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Coroutine
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -189,10 +188,17 @@ def build_evidence_router(
     service: EvidenceService, *, authenticate: AuthenticateDep
 ) -> APIRouter:
     """Build the evidence API router with injected authentication and authorization."""
+
+    class _BoundEvidenceRoute(EvidenceRoute):
+        def __init__(
+            self, path: str, endpoint: Callable[..., Any], **kwargs: Any
+        ) -> None:
+            super().__init__(path, endpoint, authenticate=authenticate, **kwargs)
+
     router = APIRouter(
         prefix="/v1/evidence",
         tags=["evidence"],
-        route_class=partial(EvidenceRoute, authenticate=authenticate),
+        route_class=_BoundEvidenceRoute,
     )
 
     def _require(actor: Principal, permission: str) -> None:
