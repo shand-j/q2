@@ -1383,7 +1383,7 @@
             "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
           }
         ],
-        "note": "PR #19 merged 2026-12-16T09:31:28Z (merge commit fb9c163, head 341f99e) after independent QA re-review approved the R1 (setsid/daemonized-grandchild reaping), R2 (SPIKE-10 emittedBytes count), R3 (x32 seccomp bit), and R4 (bounded readiness waits) remediations, plus the LOCAL-06 setsid regression. Local Docker proofs LOCAL-01..09 pass with committed evidence. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched); issue #16 intentionally stays OPEN until live gates run. PRD-004 unreviewed execution remains blocked."
+        "note": "PR #19 merged 2026-12-16T09:31:28Z (merge commit fb9c163, head 341f99e). R1-R4 remediation commits are present on the merged head (c9e6b42 setsid reaping + LOCAL-06 regression, dbccac3 SPIKE-10 byte counting, f151688 x32 seccomp kills, 341f99e R4 readiness disposition) and local proofs LOCAL-01..09 are claimed passing with committed evidence, but independent QA approval of the exact merged head was never recorded on GitHub (all 3 PR reviews are REQUEST CHANGES; latest at dfd846e). A Lead-filed retrospective QA of main's spikes/railway-feasibility head is in flight under issue #16; do not treat the spike as QA-approved until that review lands. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched); issue #16 intentionally stays OPEN until live gates run. PRD-004 unreviewed execution remains blocked."
       }
     }
   ],
@@ -1411,10 +1411,10 @@
         "url": "https://github.com/shand-j/q2/pull/23",
         "state": "OPEN",
         "head_ref": "ops/lark-event-router",
-        "head_sha": "26fccfbda98b0c07e74c3874e7de122f35515e55",
+        "head_sha": "716a51065b09c43229159f10bbd6f0fb069e5e07",
         "related_issue": 21,
         "scope": "Lark incoming-message router",
-        "gate_status": "QA REQUEST CHANGES at 26fccfb (missing live group-event scope; HIGH-1 --reply-to flag defect; HIGH-2 premature dedup mark); Copilot ACTOR_INELIGIBLE"
+        "gate_status": "QA APPROVED at 7779fe4e (2026-12-16T02:48Z); branch advanced to 716a510 (strict outbound reply validation + crash regressions; CI green) pending QA re-review; merge blocked on live Lark group-message scope round trip + app version publish + Copilot ACTOR_INELIGIBLE"
       },
       {
         "number": 24,
@@ -1431,10 +1431,10 @@
         "url": "https://github.com/shand-j/q2/pull/28",
         "state": "OPEN",
         "head_ref": "feat/prd-005-evidence",
-        "head_sha": "45920e6ca8ce674a4e60450fbb4bacdb339f98fe",
+        "head_sha": "460aeb7146476ce8187c565c7b2492ebcf958b09",
         "related_issue": 6,
         "scope": "PRD-005 evidence bundles, artifact storage, and run history preparation",
-        "gate_status": "CI RED (pytest basename collision); fix in flight; Copilot ACTOR_INELIGIBLE"
+        "gate_status": "CI green at 460aeb7; QA approved (approval extended to head 460aeb7 after pytest basename-collision fix landed); merge blocked on Copilot ACTOR_INELIGIBLE disposition"
       },
       {
         "number": 29,

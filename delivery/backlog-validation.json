@@ -1,5 +1,5 @@
 {
-  "validated_at": "2026-12-16T18:48:02+00:00",
+  "validated_at": "2026-12-16T19:12:38+00:00",
   "validator": "scripts/delivery/validate_backlog.py",
   "python_version": "3.11.18",
   "repository": "shand-j/q2",
