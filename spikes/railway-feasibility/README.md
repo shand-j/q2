@@ -30,7 +30,9 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
   and normal exit before waiting on stdio FIFOs (no inherited-pipe stall; spares supervisor,
   ancestors, readers, escalator, PID 1, and pre-existing same-UID processes), concurrent bounded
   pipes (no SIGPIPE, no >64 KiB pipe deadlock), disk-bounded artifact capture (ENOSPC-safe
-  `result.json`), actual captured byte counts, and exact exit-code preservation.
+  `result.json`), actual captured byte counts, exact exit-code preservation, and optional
+  `QAAS_READY_FILE` notification once traps are armed and the payload is spawned (assumes one active
+  `run-bounded.sh` per `uid=10001` at a time; concurrent same-UID execs require per-exec cgroups).
 - `src/cli.ts` + `src/suite-status.ts` — `preflight`, `probe`, and `list-checks` commands emitting
   machine-readable JSON keyed by `SPIKE-01`..`SPIKE-12` and mapped to `AT-002-01` / `AT-004-01..05`.
 - `local/` — Docker proof harness (`--cap-add=NET_ADMIN --cap-add=SYS_ADMIN` on disposable

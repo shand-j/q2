@@ -9,7 +9,8 @@
 | Local proof environment | Railway Factory VM `fvm-56cdaab7-a99b-4810-9a1d-f103fa5be7b0-1-0`, Docker Server `29.1.2`, kernel `6.18.60-railway`, Node `v26.15.0` |
 | Local firewall / isolation design | **VALIDATED** in disposable Docker network namespaces (`LOCAL-01`–`LOCAL-09`: 9/9 checks, 138/138 assertions passed) |
 | Independent QA review round 1 | `REQUEST CHANGES` on `c08b3b3` (review `6361145965`) — F1–F4 + hardening fixed in `606a402` and verified fixed by QA on `dce65cf` |
-| Independent QA review round 2 | `REQUEST CHANGES` on `dce65cf` — R1 (setsid/daemon escape), R2 (`SPIKE-10` 66-byte line count), R3 (x32 ABI seccomp kill) fixed and locally verified (see §4); awaiting independent re-review |
+| Independent QA review round 2 | R1 (setsid/daemon escape), R2 (`SPIKE-10` 66-byte line count), R3 (x32 ABI seccomp kill) verified **FIXED** by independent QA across 16 adversarial `setsid`/daemon cases |
+| Independent QA review round 3 | `REQUEST CHANGES` — R4 (`local:proof` blind-`sleep` readiness races in `LOCAL-06` and `LOCAL-02`/`03`) fixed with bounded readiness checks; **3/3 consecutive `local:proof` runs passed** (9/9 checks, 138/138 assertions each); awaiting independent re-review |
 | Live Railway unreviewed-execution profile | **BLOCKED / NO-GO** pending scoped `RAILWAY_TOKEN` and live `SPIKE-01`–`SPIKE-12` + independent QA reproduction |
 
 ## 1. Go / No-Go Recommendation
@@ -93,8 +94,8 @@ Structured results: `spikes/railway-feasibility/local/evidence/local-proof-resul
 | `LOCAL-02` | Hardened bootstrap in NAT-only (`ISOLATED`) topology | **PASSED** (48/48) | Bootstrap `uid=0` → runner `uid=10001`, `NoNewPrivs=1`, `CapEff=0`, `CapBnd=0`, seccomp-enforced userns block; `/etc` & `/usr` read-only; allowed targets (`172.30.0.10:8080`, registry `401`, PyPI `200`) succeed; all 31 forbidden/escalation/tamper probes (incl. `unshare -Ur`, `unshare -Urm` tmpfs-over-`/usr`, raw `clone`/`clone3` `CLONE_NEWUSER`) denied with `EPERM`; x32 `unshare`/`clone`/`mount` (`0x40000110`/`0x40000038`/`0x400000a5`) killed by seccomp `SIGSYS` (`RC_159`, not kernel `ENOSYS`); cross-product UDP/TCP regression passed. |
 | `LOCAL-03` | Hardened bootstrap in dual-homed (`PRIVATE`) topology | **PASSED** (48/48) | Explicit private target `172.31.0.10:8080` allowed while unapproved private neighbor `172.31.0.20:8080`, same-subnet `172.30.0.20`, gateway/RFC1918, metadata, Railway control APIs, internet, user/mount namespaces, and x32 ABI syscalls denied/killed; cross-product regression passed. |
 | `LOCAL-04` | Bounded output (`QAAS_MAX_OUTPUT_BYTES=65536`, unprivileged `uid=10001`) | **PASSED** (5/5) | Emitted `1,114,112` bytes → `stdout.full=1114112`, actual `stdoutCapturedBytes=65536`, `truncated=true`, producer `exitCode=0` (no `SIGPIPE`). |
-| `LOCAL-05` | TERM→KILL timeout escalation & orphan check (`uid=10001`) | **PASSED** (3/3) | TERM-responsive `sh -c 'sleep 20'` killed in **`1116ms`** (`timedOut=true`); TERM-ignoring `trap '' TERM` killed by SIGKILL in **`4191ms`** (1s deadline + 3s escalation); zero surviving `uid=10001` processes. |
-| `LOCAL-06` | Supervisor `SIGTERM` and `QAAS_TIMEOUT_SEC` against `run-bounded.sh` (process-group + `setsid` redirected/inherited stdio) | **PASSED** (25/25) | All 8 cases reaped every runner-UID process (`RUNNER_SURVIVORS=0` immediately after supervisor exit, `NO_ORPHAN`): responsive cancel `RC=143` (`durationMs=771`); TERM-ignoring cancel `RC=143` (`1470ms`); `setsid` redirected cancel `RC=143` (`383ms`); `setsid` inherited-FIFO cancel `RC=143` (`435ms`, no stall); TERM-ignoring `setsid` inherited-FIFO cancel `RC=143` (`1577ms`); `setsid` on 1s timeout `RC=124`/`timedOut=true` for redirected (`1127ms`), inherited-FIFO (`1147ms`), and TERM-ignoring inherited-FIFO (`1171ms`). |
+| `LOCAL-05` | TERM→KILL timeout escalation & orphan check (`uid=10001`) | **PASSED** (3/3) | TERM-responsive `sh -c 'sleep 20'` killed in **`1083ms`** (`timedOut=true`); TERM-ignoring `trap '' TERM` killed by SIGKILL in **`4123ms`** (1s deadline + 3s escalation); zero surviving `uid=10001` processes. |
+| `LOCAL-06` | Supervisor `SIGTERM` and `QAAS_TIMEOUT_SEC` against `run-bounded.sh` (process-group + `setsid` redirected/inherited stdio), gated on `QAAS_READY_FILE` | **PASSED** (25/25) | All 8 cases waited for `QAAS_READY_FILE` (and payload TERM-trap marker where applicable) before `SIGTERM`, then reaped every runner-UID process (`RUNNER_SURVIVORS=0` immediately after supervisor exit, `NO_ORPHAN`): responsive cancel `RC=143` (`durationMs=196`); TERM-ignoring cancel `RC=143` (`1140ms`); `setsid` redirected cancel `RC=143` (`224ms`); `setsid` inherited-FIFO cancel `RC=143` (`298ms`, no stall); TERM-ignoring `setsid` inherited-FIFO cancel `RC=143` (`1236ms`); `setsid` on 1s timeout `RC=124`/`timedOut=true` for redirected (`1122ms`), inherited-FIFO (`1148ms`), and TERM-ignoring inherited-FIFO (`1148ms`). |
 | `LOCAL-07` | Fail-closed without `CAP_NET_ADMIN` | **PASSED** (1/1) | `netlink: Error: cache initialization failed: Operation not permitted` → `FAIL_CLOSED` → `BOOTSTRAP_RC=78`; untrusted payload never ran. |
 | `LOCAL-08` | tmpfs `ENOSPC` resilience (3.3 MB output into 2 MiB tmpfs, 768 KiB artifact cap) | **PASSED** (3/3) | `ENOSPC_SUPERVISOR_RC=0`, `TMPFS_UMOUNT_OK`, valid `result.json` with `truncated=true`, `artifactTruncated=true`, `stdoutCapturedBytes=65536`, `stdoutFullBytes=786432`. |
 | `LOCAL-09` | Fail-closed when `user.max_user_namespaces!=0` and no seccomp helper | **PASSED** (1/1) | `user.max_user_namespaces=863`, `/proc/sys` read-only, `QAAS_SECCOMP_EXEC=/nonexistent` → `FAIL_CLOSED` → `BOOTSTRAP_RC=78`. |
@@ -103,8 +104,9 @@ Structured results: `spikes/railway-feasibility/local/evidence/local-proof-resul
 
 Before loading `qaas_egress`, the harness bound live HTTP listeners inside the hardened container to
 `169.254.169.254`, `100.100.100.200`, the resolved `backboard.railway.com` IPv4 (`104.18.25.53`), and
-`127.0.0.1:8080`, confirming each returned HTTP 200 (`MOCK_METADATA_OR_CONTROL_REACHED` /
-`MOCK_LOOPBACK_REACHED`). After bootstrap, the unprivileged runner's requests to those exact IPs were
+`127.0.0.1:8080`, polling all three endpoints until they returned HTTP 200 (bounded 10s timeout,
+failing with mock logs on timeout) rather than a blind `sleep`, and confirming
+`MOCK_METADATA_OR_CONTROL_REACHED` / `MOCK_LOOPBACK_REACHED`. After bootstrap, the unprivileged runner's requests to those exact IPs were
 rejected by `nftables` (`rc=7` connection refused via ICMP host-unreachable, or `rc=28` timeout for
 non-local internet IPs). Denials are therefore enforced by the VM firewall, not by absent listeners.
 
@@ -119,7 +121,7 @@ chain output {
     ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable
     ip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable
     ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable
-    ip daddr . tcp dport @allowed_tcp_v4 counter packets 829 bytes 50255 accept
+    ip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept
     ip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept
     ip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept
     ip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept
@@ -132,7 +134,7 @@ chain output {
 
 Cross-product regression (`allowedTcp`: registry/PyPI/allowed-target, `allowedUdp`: `9.9.9.9:53`):
 after an atomic table reload, 3 UDP/53 packets to `9.9.9.9` plus 3 UDP/53 packets to a resolved PyPI
-IPv4 (`184.196.134.133`) plus a TCP/443 SYN to `9.9.9.9` produced `allowed_udp_v4 counter packets 3`
+IPv4 (`98.87.125.143`) plus a TCP/443 SYN to `9.9.9.9` produced `allowed_udp_v4 counter packets 3`
 (only `9.9.9.9 . 53` accepted) and `counter packets 4 ... drop` (all 3 PyPI UDP/53 packets + the
 TCP/443 SYN dropped).
 
@@ -175,6 +177,54 @@ live Railway run:
     line caused `parseProbeLines` to split only the first `=`; emitted one `KEY=VALUE` per line.
 
 ## 4. Independent QA Review Disposition
+
+### Round 3 (head `dfd846e` → R4 remediation, 2026-12-16)
+
+Fresh independent QA verified **R1, R2, and R3 as FIXED** (16/16 adversarial `setsid`/daemon cases,
+`SPIKE-10` lossless/gapped/lying-stderr cases, and compiled x32 `SIGSYS` probes), but found
+`npm run local:proof` flaky (failed 2 of 3 runs) due to two blind-`sleep` readiness races (**R4**):
+
+1. **R4a — `LOCAL-06` sent `SIGTERM` after a blind `sleep 0.5`, before the bootstrap chain armed
+   `run-bounded.sh` traps (~1.1–1.2s under load).**
+   - *Fix:* `runner/run-bounded.sh` now writes `$CHILD_PID` to `QAAS_READY_FILE` (when set) immediately
+     after traps are installed, readers are started, and the payload (`timeout` or direct child) is
+     spawned. Production behavior is unchanged when `QAAS_READY_FILE` is unset. `LOCAL-06` sets
+     `QAAS_READY_FILE=/tmp/${tag}.ready` and polls for it every 50 ms (bounded 10s, failing fast if the
+     supervisor exits early) before sending `SIGTERM`. TERM-ignoring payloads (`C2`, `C5`, `T3`) also
+     write a payload-ready marker only after `trap "" TERM` is installed so KILL escalation is
+     deterministically exercised.
+   - *Production note:* callers issuing an immediate `ExecHandle.kill("TERM")` right after session
+     start should wait for `QAAS_READY_FILE` (or poll `/run/qaas/out/result.json` on early exit) so an
+     in-flight bootstrap is not killed before traps are armed.
+2. **R4b — `LOCAL-02`/`LOCAL-03` started mock HTTP listeners on ports 80/8080 and raced a blind
+   `sleep 0.5` before `curl`.**
+   - *Fix:* replaced the blind sleep with a bounded poll (every 100 ms, up to 10s) requiring all three
+     endpoints (`backboardIp:80`, `169.254.169.254:80`, `127.0.0.1:8080`) to answer HTTP 200, dumping
+     `/tmp/mock80.log` and `/tmp/mock8080.log` and failing with a clear
+     `MOCK_LISTENERS_NOT_READY after 10s` error on timeout.
+
+#### Operational constraints (QA non-blocking hardening notes)
+
+- **One active `run-bounded.sh` per `uid=10001` at a time:** the UID-wide detached-process sweep
+  signals all post-baseline `REAP_UID` processes (including on normal exit). This matches the Railway
+  architecture — one fresh microVM per attempt/shard (`destroyTracked()` / `idleTimeoutMinutes`) or
+  sequential `execHardened()` calls in a reused sandbox. **Concurrent same-UID execs in one reused
+  sandbox would kill each other's payloads**; supporting concurrent exec reuse would require per-exec
+  cgroups with `cgroup.kill` (or a dedicated UID per exec) instead of a UID-wide sweep.
+- **Zombies under a non-reaping PID 1:** when PID 1 is `sleep 300` (local Docker), detached
+  grandchildren killed after reparenting remain `<defunct>` (`Z`) until PID 1 exits. They are already
+  dead (no CPU, memory, or open FIFOs); `LOCAL-06` asserts zero surviving **live** `uid=10001`
+  processes, and Railway VM teardown bounds PID-table use.
+
+#### Round 3 verification results (2026-12-16)
+
+| Gate | Result |
+| --- | --- |
+| `npm run typecheck` | Clean (`strict` + `exactOptionalPropertyTypes`) |
+| `npm test` | **13/13 passed** (~13.7s) |
+| `npm run local:proof` × 3 consecutive runs | **3/3 PASSED** — each run **9/9 checks (`LOCAL-01`–`LOCAL-09`), 138/138 assertions passed** (exit `0`) |
+| Docker cleanup after each of the 3 runs | Zero leftover spike containers, networks, or `qaas-spike-local:*` images after every run |
+| `ruff check` / `ruff format --check` (`spikes/railway-feasibility`) | Clean |
 
 ### Round 2 (head `dce65cf` → R1–R3 remediation, 2026-12-16)
 

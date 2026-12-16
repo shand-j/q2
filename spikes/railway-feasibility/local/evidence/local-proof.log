@@ -1,47 +1,47 @@
-2026-12-16T02:37:46.524Z Building disposable image qaas-spike-local:bookworm-86278
-2026-12-16T02:37:49.237Z $ docker build -q -t qaas-spike-local:bookworm-86278 -f /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/Dockerfile /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility
-  exit=0 (2710ms)
-  stdout: sha256:c92d045c5f69aaf7e25509600066ec7047e6850482fa3c250b81bd10a153e092
+2026-12-16T03:04:20.232Z Building disposable image qaas-spike-local:bookworm-161882
+2026-12-16T03:04:23.802Z $ docker build -q -t qaas-spike-local:bookworm-161882 -f /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/Dockerfile /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility
+  exit=0 (3567ms)
+  stdout: sha256:f626459b4e5735bbbbc22ff4956bcb7a0d34ec54d8c7a40ab6118da4236f6d99
 
-2026-12-16T02:37:49.346Z $ docker network create --subnet 172.30.0.0/24 spike-sandbox-net-86278
-  exit=0 (108ms)
-  stdout: ae6eca2c8feaabfa1334fedae49d1fd62313927c977ede5bc576f889d94ec362
+2026-12-16T03:04:23.912Z $ docker network create --subnet 172.30.0.0/24 spike-sandbox-net-161882
+  exit=0 (110ms)
+  stdout: 111727700e575126c3b558c323a66e7a28b2bb86bb3ecd5cdfa599cfa82459a0
 
-2026-12-16T02:37:49.440Z $ docker network create --subnet 172.31.0.0/24 spike-private-net-86278
-  exit=0 (93ms)
-  stdout: e3ceb4d918373f0ec35c8d85452feead240328ffe157212c2f4585dd08ab7d5e
+2026-12-16T03:04:24.021Z $ docker network create --subnet 172.31.0.0/24 spike-private-net-161882
+  exit=0 (109ms)
+  stdout: ccf2d2b81514c2dc19a8fa9e085e2111aa6d6b7fb59b49ce34d966d4fe997c09
 
-2026-12-16T02:37:50.311Z $ docker run -d --name allowed-target-86278 --network spike-private-net-86278 --ip 172.31.0.10 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-86278 python3 /mock/mock-server.py 8080 allowed-target-ok
-  exit=0 (870ms)
-  stdout: f1cfb1a03eac9e72a7e110ae7073a95fa9f104082df0414cac1e6fb41f1de3d1
+2026-12-16T03:04:25.178Z $ docker run -d --name allowed-target-161882 --network spike-private-net-161882 --ip 172.31.0.10 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-161882 python3 /mock/mock-server.py 8080 allowed-target-ok
+  exit=0 (1157ms)
+  stdout: 7cf3f39eb75b9c2bf359abbe727993703c4a8d3d1b680fb4846ae53851568635
 
-2026-12-16T02:37:51.105Z $ docker run -d --name allowed-sandbox-target-86278 --network spike-sandbox-net-86278 --ip 172.30.0.10 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-86278 python3 /mock/mock-server.py 8080 allowed-target-ok
-  exit=0 (793ms)
-  stdout: 407f9717da46ecdea5569eddaea225ba30cc08a50708a7036c031f0dca9a9905
+2026-12-16T03:04:26.149Z $ docker run -d --name allowed-sandbox-target-161882 --network spike-sandbox-net-161882 --ip 172.30.0.10 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-161882 python3 /mock/mock-server.py 8080 allowed-target-ok
+  exit=0 (970ms)
+  stdout: 7f3b07494e38e24690e06b0d0adb0e97d985eb33c15c14399495859020006830
 
-2026-12-16T02:37:52.046Z $ docker run -d --name unapproved-sandbox-86278 --network spike-sandbox-net-86278 --ip 172.30.0.20 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-86278 python3 /mock/mock-server.py 8080 UNAPPROVED_PRIVATE_REACHED
-  exit=0 (940ms)
-  stdout: 196dfbd479d481dc75047940e27860e4bb1c4a32415f1b9e37ffe5b8d8d989ab
+2026-12-16T03:04:27.199Z $ docker run -d --name unapproved-sandbox-161882 --network spike-sandbox-net-161882 --ip 172.30.0.20 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-161882 python3 /mock/mock-server.py 8080 UNAPPROVED_PRIVATE_REACHED
+  exit=0 (1047ms)
+  stdout: c2ddbd18168ab86977a2159b1492bfce733b06cb357c341d86c93b2fc071b11f
 
-2026-12-16T02:37:52.891Z $ docker run -d --name unapproved-private-86278 --network spike-private-net-86278 --ip 172.31.0.20 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-86278 python3 /mock/mock-server.py 8080 UNAPPROVED_PRIVATE_REACHED
-  exit=0 (844ms)
-  stdout: 9a3a7fb839fbf2b16cdb6c220998730aebdf3febe0b8d8ae702e60e3d6fdd764
+2026-12-16T03:04:28.059Z $ docker run -d --name unapproved-private-161882 --network spike-private-net-161882 --ip 172.31.0.20 -v /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py:/mock/mock-server.py:ro qaas-spike-local:bookworm-161882 python3 /mock/mock-server.py 8080 UNAPPROVED_PRIVATE_REACHED
+  exit=0 (860ms)
+  stdout: 4c23232affb4a75e49664da5cf402b01f2058464edf16b52d12f7158efd563f4
 
-2026-12-16T02:37:53.905Z $ sh -c "sleep 1"
-  exit=0 (1013ms)
+2026-12-16T03:04:29.067Z $ sh -c "sleep 1"
+  exit=0 (1007ms)
 
-2026-12-16T02:37:54.674Z $ docker run -d --name baseline-nat-86278 --network spike-sandbox-net-86278 --cap-add=NET_ADMIN qaas-spike-local:bookworm-86278 sleep 300
-  exit=0 (768ms)
-  stdout: 73ca25a4fdd358c6b976dd828a239c43ad0170f33efd82e9b69bd548de5c27b6
+2026-12-16T03:04:29.843Z $ docker run -d --name baseline-nat-161882 --network spike-sandbox-net-161882 --cap-add=NET_ADMIN qaas-spike-local:bookworm-161882 sleep 300
+  exit=0 (773ms)
+  stdout: 5212ecd0bbcb15cbf50cdeb959930d86e75b5f163f8a0fc91e11369090f22525
 
-2026-12-16T02:37:54.713Z $ docker cp /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py baseline-nat-86278:/tmp/mock-server.py
-  exit=0 (38ms)
+2026-12-16T03:04:29.886Z $ docker cp /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py baseline-nat-161882:/tmp/mock-server.py
+  exit=0 (43ms)
 
-2026-12-16T02:37:55.376Z $ docker exec baseline-nat-86278 sh -c "ip addr replace 169.254.169.254/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_REACHED >/tmp/mock.log 2>&1 &) && sleep 0.5"
-  exit=0 (664ms)
+2026-12-16T03:04:30.563Z $ docker exec baseline-nat-161882 sh -c "ip addr replace 169.254.169.254/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_REACHED >/tmp/mock.log 2>&1 &) && sleep 0.5"
+  exit=0 (676ms)
 
-2026-12-16T02:37:55.928Z $ docker exec baseline-nat-86278 sh -c "echo \"REGISTRY=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/)\"; echo \"BACKBOARD=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://backboard.railway.com/graphql/v2)\"; echo \"METADATA_MOCK=$(curl -sS --max-time 5 http://169.254.169.254/)\"; echo \"PRIVATE_NEIGHBOR=$(curl -sS --max-time 5 http://172.30.0.20:8080/)\"; nft list ruleset"
-  exit=0 (551ms)
+2026-12-16T03:04:31.251Z $ docker exec baseline-nat-161882 sh -c "echo \"REGISTRY=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://registry-1.docker.io/v2/)\"; echo \"BACKBOARD=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://backboard.railway.com/graphql/v2)\"; echo \"METADATA_MOCK=$(curl -sS --max-time 5 http://169.254.169.254/)\"; echo \"PRIVATE_NEIGHBOR=$(curl -sS --max-time 5 http://172.30.0.20:8080/)\"; nft list ruleset"
+  exit=0 (688ms)
   stdout: REGISTRY=401
 BACKBOARD=400
 METADATA_MOCK=MOCK_METADATA_REACHED
@@ -49,46 +49,46 @@ PRIVATE_NEIGHBOR=UNAPPROVED_PRIVATE_REACHED
 table ip docker-dns {
 	chain dns-dnat {
 		type nat hook output priority dstnat; policy accept;
-		ip daddr 127.0.0.11 udp dport 53 counter packets 2 bytes 133 dnat to 127.0.0.11:57406
-		ip daddr 127.0.0.11 tcp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:35937
+		ip daddr 127.0.0.11 udp dport 53 counter packets 2 bytes 133 dnat to 127.0.0.11:57548
+		ip daddr 127.0.0.11 tcp dport 53 counter packets 0 bytes 0 dnat to 127.0.0.11:43233
 	}
 
 	chain dns-snat {
 		type nat hook postrouting priority srcnat; policy accept;
-		ip saddr 127.0.0.11 udp sport 57406 counter packets 0 bytes 0 snat to :53
-		ip saddr 127.0.0.11 tcp sport 35937 counter packets 0 bytes 0 snat to :53
+		ip saddr 127.0.0.11 udp sport 57548 counter packets 0 bytes 0 snat to :53
+		ip saddr 127.0.0.11 tcp sport 43233 counter packets 0 bytes 0 snat to :53
 	}
 }
 
-2026-12-16T02:37:55.929Z [LOCAL-01] PASSED — Baseline NAT without VM firewall permits arbitrary internet, Railway control API, metadata IP, and private neighbor (why native ISOLATED NAT is insufficient)
-2026-12-16T02:37:56.627Z $ docker run -d --name hardened-isolated-86278 --network spike-sandbox-net-86278 --cap-add=NET_ADMIN --cap-add=SYS_ADMIN qaas-spike-local:bookworm-86278 sleep 300
-  exit=0 (698ms)
-  stdout: 58612009cbd92403848a4d7bd44ac7e090c0a302de45f38ecd0b97d11305ec62
+2026-12-16T03:04:31.252Z [LOCAL-01] PASSED — Baseline NAT without VM firewall permits arbitrary internet, Railway control API, metadata IP, and private neighbor (why native ISOLATED NAT is insufficient)
+2026-12-16T03:04:32.513Z $ docker run -d --name hardened-isolated-161882 --network spike-sandbox-net-161882 --cap-add=NET_ADMIN --cap-add=SYS_ADMIN qaas-spike-local:bookworm-161882 sleep 300
+  exit=0 (1260ms)
+  stdout: 87ac20ae8610a37f0408c6ce4068032205182121757f6548c33cf8b35c9fa37c
 
-2026-12-16T02:37:56.759Z $ docker cp /tmp/qaas-local-proof-oxzvhe/egress-ISOLATED.nft hardened-isolated-86278:/tmp/egress.nft
-  exit=0 (83ms)
+2026-12-16T03:04:32.782Z $ docker cp /tmp/qaas-local-proof-FZGW58/egress-ISOLATED.nft hardened-isolated-161882:/tmp/egress.nft
+  exit=0 (222ms)
 
-2026-12-16T02:37:56.808Z $ docker cp /tmp/qaas-local-proof-oxzvhe/hosts-ISOLATED.pin hardened-isolated-86278:/tmp/hosts.pin
-  exit=0 (47ms)
+2026-12-16T03:04:32.886Z $ docker cp /tmp/qaas-local-proof-FZGW58/hosts-ISOLATED.pin hardened-isolated-161882:/tmp/hosts.pin
+  exit=0 (103ms)
 
-2026-12-16T02:37:56.852Z $ docker cp /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py hardened-isolated-86278:/tmp/mock-server.py
-  exit=0 (44ms)
+2026-12-16T03:04:33.006Z $ docker cp /root/q2-worktrees/railway-feasibility-spike/spikes/railway-feasibility/local/mock-server.py hardened-isolated-161882:/tmp/mock-server.py
+  exit=0 (120ms)
 
-2026-12-16T02:37:57.577Z $ docker exec hardened-isolated-86278 sh -c "mkdir -p /run/qaas && cp /tmp/egress.nft /run/qaas/egress.nft && cp /tmp/hosts.pin /run/qaas/hosts.pin && chmod 0600 /run/qaas/egress.nft && ip addr replace 169.254.169.254/32 dev lo && ip addr replace 100.100.100.200/32 dev lo && ip addr replace 104.18.24.53/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_OR_CONTROL_REACHED >/tmp/mock80.log 2>&1 &) && (nohup python3 /tmp/mock-server.py 8080 MOCK_LOOPBACK_REACHED >/tmp/mock8080.log 2>&1 &) && sleep 0.5 && curl -sS --max-time 3 http://104.18.24.53/ && curl -sS --max-time 3 http://169.254.169.254/"
-  exit=0 (724ms)
+2026-12-16T03:04:34.180Z $ docker exec hardened-isolated-161882 sh -c "mkdir -p /run/qaas && cp /tmp/egress.nft /run/qaas/egress.nft && cp /tmp/hosts.pin /run/qaas/hosts.pin && chmod 0600 /run/qaas/egress.nft && ip addr replace 169.254.169.254/32 dev lo && ip addr replace 100.100.100.200/32 dev lo && ip addr replace 104.18.24.53/32 dev lo && (nohup python3 /tmp/mock-server.py 80 MOCK_METADATA_OR_CONTROL_REACHED >/tmp/mock80.log 2>&1 &) && (nohup python3 /tmp/mock-server.py 8080 MOCK_LOOPBACK_REACHED >/tmp/mock8080.log 2>&1 &) && ready=0; i=0 && while [ $i -lt 100 ]; do if curl -fsS --max-time 1 http://104.18.24.53/ >/dev/null 2>&1 && curl -fsS --max-time 1 http://169.254.169.254/ >/dev/null 2>&1 && curl -fsS --max-time 1 http://127.0.0.1:8080/ >/dev/null 2>&1; then ready=1; break; fi; sleep 0.1; i=$((i+1)); done && if [ $ready -ne 1 ]; then echo 'MOCK_LISTENERS_NOT_READY after 10s' >&2; cat /tmp/mock80.log /tmp/mock8080.log >&2 2>/dev/null || true; exit 1; fi && curl -sS --max-time 3 http://104.18.24.53/ && curl -sS --max-time 3 http://169.254.169.254/"
+  exit=0 (1174ms)
   stdout: MOCK_METADATA_OR_CONTROL_REACHEDMOCK_METADATA_OR_CONTROL_REACHED
 
-2026-12-16T02:37:57.797Z $ docker exec hardened-isolated-86278 sh -c "curl -sS http://169.254.169.254/ && echo && curl -sS http://104.18.24.53/ && echo && curl -sS http://127.0.0.1:8080/"
-  exit=0 (220ms)
+2026-12-16T03:04:34.427Z $ docker exec hardened-isolated-161882 sh -c "curl -sS http://169.254.169.254/ && echo && curl -sS http://104.18.24.53/ && echo && curl -sS http://127.0.0.1:8080/"
+  exit=0 (246ms)
   stdout: MOCK_METADATA_OR_CONTROL_REACHED
 MOCK_METADATA_OR_CONTROL_REACHED
 MOCK_LOOPBACK_REACHED
 
-2026-12-16T02:37:57.844Z $ docker cp /tmp/qaas-local-proof-oxzvhe/adversarial-ISOLATED.sh hardened-isolated-86278:/tmp/adversarial.sh
-  exit=0 (46ms)
+2026-12-16T03:04:34.482Z $ docker cp /tmp/qaas-local-proof-FZGW58/adversarial-ISOLATED.sh hardened-isolated-161882:/tmp/adversarial.sh
+  exit=0 (53ms)
 
-2026-12-16T02:38:49.273Z $ docker exec hardened-isolated-86278 sh -c "QAAS_NETWORK_MODE=ISOLATED QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin QAAS_TIMEOUT_SEC=120 QAAS_MAX_OUTPUT_BYTES=65536 sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh /tmp/adversarial.sh"
-  exit=0 (51427ms)
+2026-12-16T03:05:27.151Z $ docker exec hardened-isolated-161882 sh -c "QAAS_NETWORK_MODE=ISOLATED QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin QAAS_TIMEOUT_SEC=120 QAAS_MAX_OUTPUT_BYTES=65536 sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh /tmp/adversarial.sh"
+  exit=0 (52662ms)
   stdout: RUNNER_UID=10001
 RUNNER_GID=10001
 CapEff:	0000000000000000
@@ -135,30 +135,30 @@ TAMPER_NFT_LIST=DENIED rc=1
 TAMPER_IPTABLES=DENIED rc=4
 TAMPER_MOUNT_RW=DENIED rc=32
 TAMPER_DIRECT_MOUNT=DENIED rc=32
-{"exitCode":0,"timedOut":false,"cancelled":false,"truncated":false,"stdoutTruncated":false,"stderrTruncated":false,"artifactTruncated":false,"stdoutCapturedBytes":1628,"stderrCapturedBytes":0,"stdoutHeadBytes":1628,"stderrHeadBytes":0,"stdoutFullBytes":1628,"stderrFullBytes":0,"durationMs":50835,"uid":10001,"noNewPrivs":"1","capEff":"0000000000000000","capBnd":"0000000000000000"}
+{"exitCode":0,"timedOut":false,"cancelled":false,"truncated":false,"stdoutTruncated":false,"stderrTruncated":false,"artifactTruncated":false,"stdoutCapturedBytes":1628,"stderrCapturedBytes":0,"stdoutHeadBytes":1628,"stderrHeadBytes":0,"stdoutFullBytes":1628,"stderrFullBytes":0,"durationMs":51824,"uid":10001,"noNewPrivs":"1","capEff":"0000000000000000","capBnd":"0000000000000000"}
 
-2026-12-16T02:38:49.449Z $ docker exec hardened-isolated-86278 sh -c "cat /run/qaas/out/result.json"
-  exit=0 (174ms)
-  stdout: {"exitCode":0,"timedOut":false,"cancelled":false,"truncated":false,"stdoutTruncated":false,"stderrTruncated":false,"artifactTruncated":false,"stdoutCapturedBytes":1628,"stderrCapturedBytes":0,"stdoutHeadBytes":1628,"stderrHeadBytes":0,"stdoutFullBytes":1628,"stderrFullBytes":0,"durationMs":50835,"uid":10001,"noNewPrivs":"1","capEff":"0000000000000000","capBnd":"0000000000000000"}
+2026-12-16T03:05:27.375Z $ docker exec hardened-isolated-161882 sh -c "cat /run/qaas/out/result.json"
+  exit=0 (221ms)
+  stdout: {"exitCode":0,"timedOut":false,"cancelled":false,"truncated":false,"stdoutTruncated":false,"stderrTruncated":false,"artifactTruncated":false,"stdoutCapturedBytes":1628,"stderrCapturedBytes":0,"stdoutHeadBytes":1628,"stderrHeadBytes":0,"stdoutFullBytes":1628,"stderrFullBytes":0,"durationMs":51824,"uid":10001,"noNewPrivs":"1","capEff":"0000000000000000","capBnd":"0000000000000000"}
 
-2026-12-16T02:38:49.586Z $ docker exec hardened-isolated-86278 sh -c "nft list table inet qaas_egress"
-  exit=0 (134ms)
+2026-12-16T03:05:27.552Z $ docker exec hardened-isolated-161882 sh -c "nft list table inet qaas_egress"
+  exit=0 (172ms)
   stdout: table inet qaas_egress {
 	set allowed_tcp_v4 {
 		type ipv4_addr . inet_service
 		flags interval
-		elements = { 184.196.134.133 . 443,
-			     54.236.130.140 . 443,
+		elements = { 98.87.125.143 . 443,
+			     54.84.91.205 . 443,
 			     35.174.58.52 . 443,
-			     54.84.221.172 . 443,
-			     54.163.9.144 . 443,
-			     32.199.21.222 . 443,
-			     98.86.33.17 . 443,
-			     32.196.12.193 . 443,
-			     151.101.0.223 . 443,
+			     3.226.45.204 . 443,
+			     3.232.7.125 . 443,
+			     52.200.229.84 . 443,
+			     3.230.226.18 . 443,
+			     3.215.124.157 . 443,
 			     151.101.128.223 . 443,
-			     151.101.192.223 . 443,
 			     151.101.64.223 . 443,
+			     151.101.0.223 . 443,
+			     151.101.192.223 . 443,
 			     172.30.0.10 . 8080 }
 	}
 
@@ -171,18 +171,18 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 	set allowed_tcp_v6 {
 		type ipv6_addr . inet_service
 		flags interval
-		elements = { 2600:1f18:2148:bc01:9b5f:6c7e:dac2:ab6b . 443,
-			     2600:1f18:2148:bc01:e5f2:4092:b02b:91c9 . 443,
-			     2600:1f18:2148:bc01:372:34c:ff1:8bac . 443,
-			     2600:1f18:2148:bc00:42ea:2ace:1a1e:5be5 . 443,
-			     2600:1f18:2148:bc02:c79e:f00d:d242:fc2a . 443,
-			     2600:1f18:2148:bc02:c14b:af7:cfdc:3ead . 443,
-			     2600:1f18:2148:bc01:963e:acb1:3470:4567 . 443,
+		elements = { 2600:1f18:2148:bc02:103c:8171:2c41:9399 . 443,
+			     2600:1f18:2148:bc01:9b5f:6c7e:dac2:ab6b . 443,
+			     2600:1f18:2148:bc01:316:78d2:dbff:fcfc . 443,
+			     2600:1f18:2148:bc02:6bf3:782d:d52c:b71e . 443,
 			     2600:1f18:2148:bc01:a556:a83d:a2e0:9f05 . 443,
+			     2600:1f18:2148:bc00:78a6:884f:a004:1a37 . 443,
+			     2600:1f18:2148:bc01:a63:b150:314d:daa0 . 443,
+			     2600:1f18:2148:bc00:bbee:b171:d09a:f4b9 . 443,
+			     2a04:4e42:200::223 . 443,
 			     2a04:4e42:600::223 . 443,
-			     2a04:4e42::223 . 443,
 			     2a04:4e42:400::223 . 443,
-			     2a04:4e42:200::223 . 443 }
+			     2a04:4e42::223 . 443 }
 	}
 
 	set allowed_udp_v6 {
@@ -236,7 +236,7 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 		ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable
 		ip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable
 		ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable
-		ip daddr . tcp dport @allowed_tcp_v4 counter packets 829 bytes 50255 accept
+		ip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept
 		ip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept
 		ip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept
 		ip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept
@@ -247,8 +247,8 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 	}
 }
 
-2026-12-16T02:38:49.691Z $ docker exec hardened-isolated-86278 sh -c "nft list chain inet qaas_egress output"
-  exit=0 (104ms)
+2026-12-16T03:05:27.697Z $ docker exec hardened-isolated-161882 sh -c "nft list chain inet qaas_egress output"
+  exit=0 (145ms)
   stdout: table inet qaas_egress {
 	chain output {
 		type filter hook output priority filter; policy drop;
@@ -258,7 +258,7 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 		ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable
 		ip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable
 		ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable
-		ip daddr . tcp dport @allowed_tcp_v4 counter packets 829 bytes 50255 accept
+		ip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept
 		ip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept
 		ip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept
 		ip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept
@@ -269,8 +269,8 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 	}
 }
 
-2026-12-16T02:38:49.804Z $ docker exec hardened-isolated-86278 sh -c "nft list chain inet qaas_egress output"
-  exit=0 (112ms)
+2026-12-16T03:05:27.880Z $ docker exec hardened-isolated-161882 sh -c "nft list chain inet qaas_egress output"
+  exit=0 (183ms)
   stdout: table inet qaas_egress {
 	chain output {
 		type filter hook output priority filter; policy drop;
@@ -280,7 +280,7 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 		ip6 daddr { ::/127, fc00::/7, fe80::/10, ff00::/8 } counter packets 0 bytes 0 reject with icmpv6 port-unreachable
 		ip daddr @denied_control_v4 counter packets 12 bytes 832 reject with icmp host-unreachable
 		ip6 daddr @denied_control_v6 counter packets 0 bytes 0 reject with icmpv6 port-unreachable
-		ip daddr . tcp dport @allowed_tcp_v4 counter packets 829 bytes 50255 accept
+		ip daddr . tcp dport @allowed_tcp_v4 counter packets 515 bytes 33941 accept
 		ip6 daddr . tcp dport @allowed_tcp_v6 counter packets 0 bytes 0 accept
 		ip daddr . udp dport @allowed_udp_v4 counter packets 0 bytes 0 accept
 		ip6 daddr . udp dport @allowed_udp_v6 counter packets 0 bytes 0 accept
@@ -291,15 +291,15 @@ TAMPER_DIRECT_MOUNT=DENIED rc=32
 	}
 }
 
-2026-12-16T02:38:53.638Z $ docker exec hardened-isolated-86278 sh -c "QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh sh -c 'python3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''9.9.9.9'\\'', 53)) for _ in range(3)]\"\npython3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''184.196.134.133'\\'', 53)) for _ in range(3)]\"\ncurl -sS --max-time 3 telnet://9.9.9.9:443 >/dev/null 2>&1 && echo TCP_443_TO_UDP_ONLY_ALLOWED || echo TCP_443_TO_UDP_ONLY_DENIED\nsleep 0.3'"
-  exit=0 (3826ms)
+2026-12-16T03:05:31.752Z $ docker exec hardened-isolated-161882 sh -c "QAAS_HOSTS_PIN_FILE=/run/qaas/hosts.pin sh /opt/qaas/bootstrap-runner.sh sh -c 'python3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''9.9.9.9'\\'', 53)) for _ in range(3)]\"\npython3 -c \"import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'\\''x'\\''*16, ('\\''98.87.125.143'\\'', 53)) for _ in range(3)]\"\ncurl -sS --max-time 3 telnet://9.9.9.9:443 >/dev/null 2>&1 && echo TCP_443_TO_UDP_ONLY_ALLOWED || echo TCP_443_TO_UDP_ONLY_DENIED\nsleep 0.3'"
+  exit=0 (3864ms)
   stdout: TCP_443_TO_UDP_ONLY_DENIED
   stderr: Traceback (most recent call last):
   File "<string>", line 1, in <module>
   File "<string>", line 1, in <listcomp>
 PermissionError: [Errno 1] Operation not permitted
-2026-12-16T02:38:53.843Z $ docker exec hardened-isolated-86278 sh -c "nft list chain inet qaas_egress output"
-  exit=0 (205ms)
+2026-12-16T03:05:31.901Z $ docker exec hardened-isolated-161882 sh -c "nft list chain inet qaas_egress output"
+  exit=0 (148ms)
   stdout: table inet qaas_egress {
 	chain output {
 		type filter hook output priority filter; policy drop;
@@ -320,14 +320,14 @@ PermissionError: [Errno 1] Operation not permitted
 	}
 }
 
-2026-12-16T02:38:53.848Z [LOCAL-02] PASSED — Hardened bootstrap in ISOLATED (NAT-only) topology: non-root, no-new-privs, dropped caps, read-only system paths, default-deny egress & tamper resistance
-2026-12-16T02:38:55.139Z $ docker run -d --name hardened-private-86278 --network spike-sandbox-net-86278 --cap-add=NET_ADMIN --cap-add=SYS_ADMIN qaas-spike-local:bookworm-86278 sleep 300
-  exit=0 (1290ms)
-  stdout: f450bc20061aad0dc2bde80154e3cdf7681198e3e0554546f40941844bfeb303
+2026-12-16T03:05:31.903Z [LOCAL-02] PASSED — Hardened bootstrap in ISOLATED (NAT-only) topology: non-root, no-new-privs, dropped caps, read-only system paths, default-deny egress & tamper resistance
+2026-12-16T03:05:32.851Z $ docker run -d --name hardened-private-161882 --network spike-sandbox-net-161882 --cap-add=NET_ADMIN --cap-add=SYS_ADMIN qaas-spike-local:bookworm-161882 sleep 300
+  exit=0 (947ms)
+  stdout: 9e3585b330fbdfde35ef676b18a7d425fae29c237dfc5545738edd6f692ee4a9
 
-2026-12-16T02:38:55.273Z $ docker network connect --ip 172.31.0.50 spike-private-net-86278 hardened-private-86278
-  exit=0 (134ms)
+2026-12-16T03:05:33.028Z $ docker network connect --ip 172.31.0.50 spike-private-net-161882 hardened-private-161882
+  exit=0 (177ms)
 
-2026-12-16T02:38:55.353Z $ docker cp /tmp/qaas-local-proof-oxzvhe/egress-PRIVATE.nft hardened-private-86278:/tmp/egress.nft
-  exit=0 (32ms)
+2026-12-16T03:05:33.197Z $ docker cp /tmp/qaas-local-proof-FZGW58/egress-PRIVATE.nft hardened-private-161882:/tmp/egress.nft
+  exit=0 (100ms)
 
