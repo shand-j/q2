@@ -66,11 +66,14 @@ RUN npm install --omit=dev
 
 COPY --chown=q2:q2 --from=builder /build/dist ./dist
 
-USER q2:q2
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# Do not set USER here. The entrypoint starts as root so it can chown the
+# Railway-supplied persistent volume, then drops to the q2 user before Node.
 EXPOSE 8080 8081
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD node -e "fetch('http://localhost:8080/healthz').then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))"
 
-ENTRYPOINT ["node", "dist/src/index.js"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
