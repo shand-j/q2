@@ -322,6 +322,10 @@ else
   CHILD_PID=$!
 fi
 
+if [ -n "${QAAS_READY_FILE:-}" ]; then
+  echo "$CHILD_PID" > "$QAAS_READY_FILE" 2>/dev/null || true
+fi
+
 wait "$CHILD_PID" 2>/dev/null || CHILD_RC=$?
 if [ "$CANCELLED" -eq 1 ]; then
   CHILD_RC="$CANCEL_RC"
