@@ -25,13 +25,13 @@ FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee
 
 ENV DEBIAN_FRONTEND=noninteractive \
     NODE_ENV=production \
+    HOME=/var/lib/q2 \
     Q2_STATE_DIR=/var/lib/q2 \
     Q2_REPOSITORY=shand-j/q2 \
     KIMI_CODE_HOME=/var/lib/q2/kimi \
     XDG_CONFIG_HOME=/var/lib/q2/config \
     KIMI_DISABLE_TELEMETRY=1 \
     KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12 \
-    LARK_APP_ID=cli_abab0ccd05b8de27 \
     RAILWAY_RUN_UID=0
 
 # Install system dependencies: git, Python, pip, GitHub CLI, and curl for uv.

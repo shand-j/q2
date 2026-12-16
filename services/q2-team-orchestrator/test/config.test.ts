@@ -34,9 +34,20 @@ describe("config", () => {
       "GITHUB_APP_ID",
       "GITHUB_APP_INSTALLATION_ID",
       "GITHUB_APP_PRIVATE_KEY",
-      "LARK_APP_ID",
       "LARK_APP_SECRET",
     ]);
+  });
+
+  it("treats LARK_APP_ID as runtime-only and optional", () => {
+    const env = {
+      GITHUB_APP_ID: "123",
+      GITHUB_APP_INSTALLATION_ID: "456",
+      GITHUB_APP_PRIVATE_KEY: "key",
+      LARK_APP_SECRET: "lark-secret",
+    };
+    const cfg = loadConfig(env);
+    assert.equal(cfg.larkAppId, null);
+    assert.deepEqual(missingCredentialNames(cfg, env), []);
   });
 
   it("reports no missing credentials when all are present", () => {

@@ -5,7 +5,7 @@
  * lock protects against concurrent updates from restarts or rolling deploys.
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export interface SessionState {
@@ -92,15 +92,10 @@ export function createStateManager(stateDir: string): StateManager {
 
     async save(state: OrchestratorState): Promise<void> {
       await this.ensureDirectories();
-      const tempFile = `${stateFile}.tmp`;
+      const tempFile = `${stateFile}.tmp.${process.pid}`;
       await writeFile(tempFile, JSON.stringify(state, null, 2));
-      await writeFile(stateFile, await readFile(tempFile));
-      // Best-effort cleanup; ignore errors on the temporary file.
-      try {
-        await import("node:fs/promises").then((fs) => fs.unlink(tempFile));
-      } catch {
-        // ignore
-      }
+      // Atomic same-filesystem rename so readers never see a partial state file.
+      await rename(tempFile, stateFile);
     },
   };
 }

@@ -105,9 +105,8 @@ export function missingCredentialNames(
       missing.push(name);
     }
   }
-  if (!cfg.larkAppId) {
-    missing.push("LARK_APP_ID");
-  }
+  // LARK_APP_ID is runtime-only and optional; if absent the Lark listener is
+  // not started and /status reports lark_configured=false.
   return missing;
 }
 

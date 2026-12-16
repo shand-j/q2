@@ -22,10 +22,12 @@ The service stays healthy in `waiting-for-credentials` until all of these are se
 
 Kimi authentication does **not** use `KIMI_MODEL_API_KEY` or direct Moonshot metered billing. It uses managed subscription OAuth persisted under `/var/lib/q2/kimi`.
 
-Non-secret defaults are already provided: `Q2_STATE_DIR=/var/lib/q2`,
-`Q2_REPOSITORY=shand-j/q2`, `KIMI_CODE_HOME=/var/lib/q2/kimi`,
-`XDG_CONFIG_HOME=/var/lib/q2/config`, `KIMI_DISABLE_TELEMETRY=1`,
-`KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12`, `LARK_APP_ID=cli_abab0ccd05b8de27`.
+Non-secret defaults are already provided: `HOME=/var/lib/q2`,
+`Q2_STATE_DIR=/var/lib/q2`, `Q2_REPOSITORY=shand-j/q2`,
+`KIMI_CODE_HOME=/var/lib/q2/kimi`, `XDG_CONFIG_HOME=/var/lib/q2/config`,
+`KIMI_DISABLE_TELEMETRY=1`, `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12`.
+`LARK_APP_ID` is runtime-only; set it in the Railway dashboard if the Lark
+listener is required.
 
 ## Kimi managed OAuth setup
 

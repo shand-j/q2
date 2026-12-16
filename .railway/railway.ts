@@ -790,7 +790,7 @@ export function buildRailwayProject(
       XDG_CONFIG_HOME: "/var/lib/q2/config",
       KIMI_DISABLE_TELEMETRY: "1",
       KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY: String(cfg.maxInstanceConcurrency),
-      LARK_APP_ID: "cli_abab0ccd05b8de27",
+      // LARK_APP_ID is runtime-only; set it in the Railway dashboard if Lark is used.
     },
   });
 
