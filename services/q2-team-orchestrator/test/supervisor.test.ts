@@ -18,7 +18,6 @@ const baseCfg: OrchestratorConfig = {
   kimiCodeHome: "/tmp/kimi",
   xdgConfigHome: "/tmp/config",
   kimiDisableTelemetry: true,
-  kimiDisableExtraUsage: true,
   agentSwarmMaxConcurrency: 12,
   larkAppId: null,
   requiredSecretNames: {
@@ -27,7 +26,6 @@ const baseCfg: OrchestratorConfig = {
     githubAppPrivateKey: "GITHUB_APP_PRIVATE_KEY",
     larkAppSecret: "LARK_APP_SECRET",
   },
-  kimiHomeMode: 0o700,
 };
 
 describe("supervisor", () => {
@@ -46,10 +44,7 @@ describe("supervisor", () => {
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
-    const kimiOAuth = createKimiOAuthManager({
-      kimiCodeHome: path.join(tmpDir, "kimi"),
-      mode: 0o700,
-    });
+    const kimiOAuth = createKimiOAuthManager(path.join(tmpDir, "kimi"));
     const supervisor = createSupervisor({
       cfg,
       stateManager,
@@ -70,10 +65,7 @@ describe("supervisor", () => {
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
-    const kimiOAuth = createKimiOAuthManager({
-      kimiCodeHome: path.join(tmpDir, "kimi"),
-      mode: 0o700,
-    });
+    const kimiOAuth = createKimiOAuthManager(path.join(tmpDir, "kimi"));
     const supervisor = createSupervisor({
       cfg,
       stateManager,
@@ -94,10 +86,7 @@ describe("supervisor", () => {
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
-    const kimiOAuth = createKimiOAuthManager({
-      kimiCodeHome: path.join(tmpDir, "kimi"),
-      mode: 0o700,
-    });
+    const kimiOAuth = createKimiOAuthManager(path.join(tmpDir, "kimi"));
     const supervisor = createSupervisor({
       cfg,
       stateManager,

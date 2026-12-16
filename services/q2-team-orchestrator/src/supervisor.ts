@@ -75,7 +75,6 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         KIMI_CODE_HOME: opts.cfg.kimiCodeHome,
         XDG_CONFIG_HOME: opts.cfg.xdgConfigHome,
         KIMI_DISABLE_TELEMETRY: opts.cfg.kimiDisableTelemetry ? "1" : "0",
-        KIMI_DISABLE_EXTRA_USAGE: opts.cfg.kimiDisableExtraUsage ? "1" : "0",
       },
       stdio: ["ignore", "pipe", "pipe"],
       detached: false,

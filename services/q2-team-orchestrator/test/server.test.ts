@@ -15,7 +15,6 @@ describe("server", () => {
     kimiCodeHome: "/tmp/kimi",
     xdgConfigHome: "/tmp/config",
     kimiDisableTelemetry: true,
-    kimiDisableExtraUsage: true,
     agentSwarmMaxConcurrency: 12,
     larkAppId: "cli_abab0ccd05b8de27",
     requiredSecretNames: {
@@ -24,7 +23,6 @@ describe("server", () => {
       githubAppPrivateKey: "GITHUB_APP_PRIVATE_KEY",
       larkAppSecret: "LARK_APP_SECRET",
     },
-    kimiHomeMode: 0o700,
   };
 
   before(async () => {

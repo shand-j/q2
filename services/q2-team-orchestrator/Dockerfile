@@ -28,10 +28,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     Q2_STATE_DIR=/var/lib/q2 \
     Q2_REPOSITORY=shand-j/q2 \
     KIMI_CODE_HOME=/var/lib/q2/kimi \
-    KIMI_HOME_MODE=700 \
     XDG_CONFIG_HOME=/var/lib/q2/config \
     KIMI_DISABLE_TELEMETRY=1 \
-    KIMI_DISABLE_EXTRA_USAGE=1 \
     KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12 \
     LARK_APP_ID=cli_abab0ccd05b8de27
 
@@ -69,9 +67,6 @@ RUN npm install --omit=dev
 COPY --chown=q2:q2 --from=builder /build/dist ./dist
 
 USER q2:q2
-
-# Persist orchestrator state on this volume mount.
-VOLUME ["/var/lib/q2"]
 
 EXPOSE 8080 8081
 

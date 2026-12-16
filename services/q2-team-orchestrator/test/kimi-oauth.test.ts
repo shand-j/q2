@@ -18,7 +18,7 @@ describe("kimi-oauth", () => {
 
   it("creates the Kimi home directory with restricted permissions", async () => {
     const kimiCodeHome = path.join(tmpDir, "kimi");
-    const manager = createKimiOAuthManager({ kimiCodeHome, mode: 0o700 });
+    const manager = createKimiOAuthManager(kimiCodeHome);
     await manager.ensureDirectory();
     const info = await stat(kimiCodeHome);
     assert.ok(info.isDirectory());
@@ -28,7 +28,7 @@ describe("kimi-oauth", () => {
 
   it("reports no valid session when the directory is empty", async () => {
     const kimiCodeHome = path.join(tmpDir, "kimi");
-    const manager = createKimiOAuthManager({ kimiCodeHome, mode: 0o700 });
+    const manager = createKimiOAuthManager(kimiCodeHome);
     await manager.ensureDirectory();
     assert.equal(await manager.hasValidSession(), false);
   });
@@ -37,14 +37,14 @@ describe("kimi-oauth", () => {
     const kimiCodeHome = path.join(tmpDir, "kimi");
     await mkdir(kimiCodeHome, { recursive: true });
     await writeFile(path.join(kimiCodeHome, "credentials.json"), "{}");
-    const manager = createKimiOAuthManager({ kimiCodeHome, mode: 0o700 });
+    const manager = createKimiOAuthManager(kimiCodeHome);
     assert.equal(await manager.hasValidSession(), true);
   });
 
   it("detects a valid session from a sessions directory", async () => {
     const kimiCodeHome = path.join(tmpDir, "kimi");
     await mkdir(path.join(kimiCodeHome, "sessions"), { recursive: true });
-    const manager = createKimiOAuthManager({ kimiCodeHome, mode: 0o700 });
+    const manager = createKimiOAuthManager(kimiCodeHome);
     assert.equal(await manager.hasValidSession(), true);
   });
 

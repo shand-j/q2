@@ -32,8 +32,6 @@ export interface OrchestratorConfig {
   xdgConfigHome: string;
   /** Disable Kimi telemetry. */
   kimiDisableTelemetry: boolean;
-  /** Keep Kimi Extra Usage (paid overage) disabled. */
-  kimiDisableExtraUsage: boolean;
   /** Max concurrent Kimi agents when swarm is enabled. */
   agentSwarmMaxConcurrency: number;
   /** Lark app id (non-secret). */
@@ -45,8 +43,6 @@ export interface OrchestratorConfig {
     githubAppPrivateKey: string;
     larkAppSecret: string;
   };
-  /** File mode for the Kimi home directory (e.g., "700"). */
-  kimiHomeMode: number;
 }
 
 const DEFAULT_REQUIRED_SECRET_NAMES = {
@@ -63,13 +59,6 @@ function parseIntEnv(value: string | undefined, fallback: number): number {
   return parsed;
 }
 
-function parseOctalMode(value: string | undefined, fallback: number): number {
-  if (value === undefined || value === "") return fallback;
-  const parsed = Number.parseInt(value, 8);
-  if (Number.isNaN(parsed)) return fallback;
-  return parsed;
-}
-
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorConfig {
   return {
     port: parseIntEnv(env.PORT, 8080),
@@ -79,7 +68,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorCo
     kimiCodeHome: env.KIMI_CODE_HOME ?? "/var/lib/q2/kimi",
     xdgConfigHome: env.XDG_CONFIG_HOME ?? "/var/lib/q2/config",
     kimiDisableTelemetry: env.KIMI_DISABLE_TELEMETRY !== "0",
-    kimiDisableExtraUsage: env.KIMI_DISABLE_EXTRA_USAGE !== "0",
     agentSwarmMaxConcurrency: parseIntEnv(
       env.KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY,
       12,
@@ -99,7 +87,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorCo
         env.Q2_SECRET_NAME_LARK_APP_SECRET ??
         DEFAULT_REQUIRED_SECRET_NAMES.larkAppSecret,
     },
-    kimiHomeMode: parseOctalMode(env.KIMI_HOME_MODE, 0o700),
   };
 }
 

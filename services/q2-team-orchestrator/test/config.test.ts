@@ -14,9 +14,7 @@ describe("config", () => {
     assert.equal(cfg.stateDir, "/var/lib/q2");
     assert.equal(cfg.repository, "shand-j/q2");
     assert.equal(cfg.kimiCodeHome, "/var/lib/q2/kimi");
-    assert.equal(cfg.kimiHomeMode, 0o700);
     assert.equal(cfg.kimiDisableTelemetry, true);
-    assert.equal(cfg.kimiDisableExtraUsage, true);
   });
 
   it("does not require any Kimi API key or direct metered config", () => {
@@ -24,6 +22,8 @@ describe("config", () => {
     assert.equal("kimiModelApiKey" in cfg.requiredSecretNames, false);
     assert.equal("kimiModelApiBase" in cfg, false);
     assert.equal("kimiModelName" in cfg, false);
+    assert.equal("kimiDisableExtraUsage" in cfg, false);
+    assert.equal("kimiHomeMode" in cfg, false);
   });
 
   it("reports non-Kimi credential names when absent", () => {

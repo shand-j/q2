@@ -4,25 +4,21 @@
  * The orchestrator does NOT use KIMI_MODEL_API_KEY or any direct Moonshot
  * metered API configuration. Instead, it relies on a managed OAuth credential
  * persisted under KIMI_CODE_HOME on the durable volume. The directory is
- * restricted to the service user (0700 by default) and is never included in
- * images, git, logs, or checkpoints. If the credential is absent the service
- * enters a waiting-for-kimi-oauth state and publishes instructions for an
- * admin to complete a fresh cloud OAuth device login inside the running
- * service.
+ * restricted to the service user (0700) and is never included in images, git,
+ * logs, or checkpoints. If the credential is absent the service enters a
+ * waiting-for-kimi-oauth state and publishes instructions for an admin to
+ * complete a fresh cloud OAuth device login inside the running service.
  */
 
 import { mkdir, readdir, stat, chmod } from "node:fs/promises";
 import path from "node:path";
 
+const KIMI_HOME_MODE = 0o700;
+
 export interface KimiOAuthManager {
   readonly kimiCodeHome: string;
   ensureDirectory(): Promise<void>;
   hasValidSession(): Promise<boolean>;
-}
-
-export interface KimiOAuthOptions {
-  kimiCodeHome: string;
-  mode: number;
 }
 
 function isSensitiveFile(name: string): boolean {
@@ -37,20 +33,20 @@ function isSensitiveFile(name: string): boolean {
   );
 }
 
-export function createKimiOAuthManager(opts: KimiOAuthOptions): KimiOAuthManager {
+export function createKimiOAuthManager(kimiCodeHome: string): KimiOAuthManager {
   return {
-    kimiCodeHome: opts.kimiCodeHome,
+    kimiCodeHome,
 
     async ensureDirectory(): Promise<void> {
-      await mkdir(opts.kimiCodeHome, { recursive: true });
-      await chmod(opts.kimiCodeHome, opts.mode);
+      await mkdir(kimiCodeHome, { recursive: true });
+      await chmod(kimiCodeHome, KIMI_HOME_MODE);
     },
 
     async hasValidSession(): Promise<boolean> {
       try {
-        const info = await stat(opts.kimiCodeHome);
+        const info = await stat(kimiCodeHome);
         if (!info.isDirectory()) return false;
-        const entries = await readdir(opts.kimiCodeHome, { withFileTypes: true });
+        const entries = await readdir(kimiCodeHome, { withFileTypes: true });
         // A valid session is assumed when there is at least one sensitive file
         // or directory inside the restricted Kimi home. The exact filenames are
         // an implementation detail of the Kimi CLI; we only check presence.

@@ -24,8 +24,7 @@ Kimi authentication does **not** use `KIMI_MODEL_API_KEY` or direct Moonshot met
 
 Non-secret defaults are already provided: `Q2_STATE_DIR=/var/lib/q2`,
 `Q2_REPOSITORY=shand-j/q2`, `KIMI_CODE_HOME=/var/lib/q2/kimi`,
-`KIMI_HOME_MODE=700`, `XDG_CONFIG_HOME=/var/lib/q2/config`,
-`KIMI_DISABLE_TELEMETRY=1`, `KIMI_DISABLE_EXTRA_USAGE=1`,
+`XDG_CONFIG_HOME=/var/lib/q2/config`, `KIMI_DISABLE_TELEMETRY=1`,
 `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY=12`, `LARK_APP_ID=cli_abab0ccd05b8de27`.
 
 ## Kimi managed OAuth setup

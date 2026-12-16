@@ -32,10 +32,7 @@ async function main(): Promise<void> {
     return !st.quotaPaused;
   });
 
-  const kimiOAuth = createKimiOAuthManager({
-    kimiCodeHome: cfg.kimiCodeHome,
-    mode: cfg.kimiHomeMode,
-  });
+  const kimiOAuth = createKimiOAuthManager(cfg.kimiCodeHome);
 
   const supervisor = createSupervisor({
     cfg,
