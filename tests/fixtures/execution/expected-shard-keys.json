@@ -1,0 +1,38 @@
+{
+  "instance_id": "11111111-1111-4111-8111-111111111111",
+  "profile_digest": "sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5",
+  "run_id": "55555555-5555-4555-8555-555555555555",
+  "run_spec_sha256": "sha256:707e2b350583ba1de0e7ad466b399287baa234991a81a956750c3c493933f7b5",
+  "shards": [
+    {
+      "attempt_1_idempotency_key": "idem:c3afbc134200ce49992773f06c821b6fca4001375fe9e1e5f2d420580b84ea4d",
+      "attempt_2_idempotency_key": "idem:788bd3bc0954cc79255737c6a48d955195f8d0479d1d555d1373e267ec758bc4",
+      "ordinal": 1,
+      "shard_key": "sha256:b2f5a987e24dd1c1fd774efa10cc206f943166eb172883df3abd25647a65b5e5",
+      "total": 4
+    },
+    {
+      "attempt_1_idempotency_key": "idem:54817c7d799a0f01532032214ccda46a829812830bda18dc6b0eb4f2b4cc10b4",
+      "attempt_2_idempotency_key": "idem:bfc61f2df7cbae7b92669d85230cf1e396f5f5f58038b3675a3e6ed35b9a48d0",
+      "ordinal": 2,
+      "shard_key": "sha256:f9f47691d1637f08389832c00e55346fde0cc47755b9e3766ce11fb5511b796f",
+      "total": 4
+    },
+    {
+      "attempt_1_idempotency_key": "idem:3a72d7f2cee3f030a35fc93a1677501c99d25c10cea8621e6ee0fac6d8a66ddc",
+      "attempt_2_idempotency_key": "idem:13fee92701119ddf5dc031a5b9ac072c294328809120cf6510ef6d8ac2942230",
+      "ordinal": 3,
+      "shard_key": "sha256:cb4cff360c76a528d2a14fc7f2d4b60d7fcba072f928d4aad2b3c01d088a8bae",
+      "total": 4
+    },
+    {
+      "attempt_1_idempotency_key": "idem:c1d4862fcd9de78ecd4e9900afc6442374c22a973cc3d11fc0a68689465ff678",
+      "attempt_2_idempotency_key": "idem:fe12fecce0b0a3817ca50f3f6675e64b68ade104b98e6b36bca33c84e9cb3dce",
+      "ordinal": 4,
+      "shard_key": "sha256:bbd406ca1b32efa2a55a3377e77b712b14b1375e6dad5a9a8df6b84102e9fbfa",
+      "total": 4
+    }
+  ],
+  "suite_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "total": 4
+}
