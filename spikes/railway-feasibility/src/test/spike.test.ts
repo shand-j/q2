@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -159,6 +159,81 @@ test("probe assertion helpers reject null/zero idle timeout, unlimited CPU quota
   assert.equal(analyzeSequenceLines(prefixDropped, 65, 10).gapDetected, true);
 });
 
+test("SPIKE-10 scrollback byte count matches 66-byte lines so lossless reattach does not false-fail", () => {
+  const lineCount = 150_000;
+  const lineBytes = 65;
+  const emittedBytes = lineCount * (lineBytes + 1);
+  assert.equal(emittedBytes, 9_900_000);
+  const text = Array.from({ length: lineCount }, (_, i) => `${String(i).padStart(8, "0")}:` + "B".repeat(56)).join("\n") + "\n";
+  assert.equal(Buffer.byteLength(text), emittedBytes);
+  const lossless = analyzeSequenceLines(text, lineBytes, lineCount);
+  assert.equal(lossless.gapDetected, false);
+  assert.equal(lossless.contiguous, true);
+  assert.equal(lossless.receivedLines, lineCount);
+  assert.equal(lossless.receivedBytes, emittedBytes);
+});
+
+test("seccomp-exec kills x32 ABI syscalls (nr >= 0x40000000) while allowing normal exec/fork", (t) => {
+  if (process.platform !== "linux" || process.arch !== "x64") {
+    t.skip("seccomp-exec targets linux/x86_64");
+    return;
+  }
+  if (spawnSync("gcc", ["--version"], { stdio: "ignore" }).status !== 0) {
+    t.skip("gcc not available to compile seccomp-exec.c");
+    return;
+  }
+  const { seccompSource } = runnerAssetPaths();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-seccomp-test-"));
+  try {
+    const bin = path.join(tmp, "seccomp-exec");
+    const probeSrc = path.join(tmp, "probe.c");
+    const probeBin = path.join(tmp, "probe");
+    const compile = spawnSync("gcc", ["-O2", "-Wall", "-Wextra", "-static", "-o", bin, seccompSource], { encoding: "utf8" });
+    assert.equal(compile.status, 0, compile.stderr);
+    fs.writeFileSync(probeSrc, [
+      "#include <errno.h>",
+      "#include <stdio.h>",
+      "#include <stdlib.h>",
+      "#include <sys/syscall.h>",
+      "#include <sys/wait.h>",
+      "#include <unistd.h>",
+      "int main(int argc, char **argv) {",
+      "  if (argc < 2) return 64;",
+      "  if (argv[1][0] == 'n') {",
+      "    pid_t pid = fork();",
+      "    if (pid == 0) _exit(0);",
+      "    int st = 0;",
+      "    if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) return 2;",
+      "    errno = 0;",
+      "    long r = syscall(272UL, 0x10000000UL);",
+      "    printf(\"NATIVE_UNSHARE_RC=%ld ERRNO=%d\\n\", r, errno);",
+      "    return (r == -1 && errno == 1) ? 0 : 3;",
+      "  }",
+      "  if (argv[1][0] == 'u') return syscall(0x40000110UL, 0x10000000UL) == 0 ? 0 : 1;",
+      "  if (argv[1][0] == 'c') return syscall(0x40000038UL, 0x10000000UL, 0UL) == 0 ? 0 : 1;",
+      "  return syscall(0x400000a5UL, 0UL, 0UL, 0UL, 0UL, 0UL) == 0 ? 0 : 1;",
+      "}",
+    ].join("\n"));
+    const compileProbe = spawnSync("gcc", ["-O2", "-Wall", "-Wextra", "-o", probeBin, probeSrc], { encoding: "utf8" });
+    assert.equal(compileProbe.status, 0, compileProbe.stderr);
+
+    const okRun = spawnSync(bin, ["/bin/true"], { encoding: "utf8" });
+    assert.equal(okRun.status, 0, okRun.stderr);
+
+    const native = spawnSync(bin, [probeBin, "native"], { encoding: "utf8" });
+    assert.equal(native.status, 0, native.stderr);
+    assert.match(native.stdout, /NATIVE_UNSHARE_RC=-1 ERRNO=1/);
+
+    for (const mode of ["x32_unshare", "x32_clone", "x32_mount"]) {
+      const killed = spawnSync(bin, [probeBin, mode], { encoding: "utf8" });
+      assert.equal(killed.status, null, `${mode} must not exit normally`);
+      assert.equal(killed.signal, "SIGSYS", `${mode} must be killed by seccomp SIGSYS, got ${killed.signal}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("computeSuiteStatus reports PARTIAL for subset/blocked runs and FAILED on failures/orphans/drift", () => {
   const mk = (status: CheckResult["status"]): CheckResult => ({
     id: "SPIKE-01",
@@ -308,6 +383,83 @@ test("run-bounded.sh bounds output without SIGPIPE, preserves exit codes, and es
       assert.equal(res.exitCode, 143);
       assert.ok(sigElapsed < 4000, `expected prompt SIGTERM cancel, got ${sigElapsed}ms`);
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, timeout, and normal exit", async () => {
+  const { bounded } = runnerAssetPaths();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-bounded-setsid-"));
+  fs.chmodSync(tmp, 0o755);
+  const stagedScript = path.join(tmp, "run-bounded.sh");
+  fs.copyFileSync(bounded, stagedScript);
+  fs.chmodSync(stagedScript, 0o755);
+  const isRoot = process.getuid?.() === 0;
+  const prefix = isRoot ? ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--no-new-privs"] : [];
+  const runnerUid = isRoot ? 65534 : process.getuid?.() ?? -1;
+  const assertZeroSurvivors = (label: string) => {
+    if (!isRoot) return;
+    const out = execFileSync("ps", ["-eo", "uid=,stat=,pid=,args="], { encoding: "utf8" });
+    const survivors = out.split("\n").filter((l) => {
+      const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(l);
+      return m !== null && Number(m[1]) === runnerUid && !m[2]!.startsWith("Z");
+    });
+    assert.deepEqual(survivors, [], `${label}: surviving runner-UID processes: ${survivors.join("; ")}`);
+  };
+  try {
+    const cancelCases = [
+      { name: "setsid redirected stdio (default 5s kill-after)", payload: 'setsid sh -c "sleep 25" </dev/null >/dev/null 2>&1 & wait', timeoutSec: "60", killAfterSec: "5", minMs: 0, maxMs: 4000 },
+      { name: "setsid inherited stdio with QAAS_TIMEOUT_SEC=0", payload: 'setsid sh -c "sleep 25" & wait', timeoutSec: "0", killAfterSec: "1", minMs: 0, maxMs: 4000 },
+      { name: "TERM-ignoring setsid inherited stdio", payload: 'setsid sh -c \'trap "" TERM; while true; do sleep 1; done\' & wait', timeoutSec: "60", killAfterSec: "1", minMs: 900, maxMs: 5000 },
+    ];
+    for (const c of cancelCases) {
+      const work = fs.mkdtempSync(path.join(tmp, "cancel-"));
+      fs.chmodSync(work, 0o777);
+      const child = spawn(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", c.payload], {
+        env: { ...process.env, QAAS_WORK_DIR: work, QAAS_TIMEOUT_SEC: c.timeoutSec, QAAS_KILL_AFTER_SEC: c.killAfterSec, QAAS_MAX_ARTIFACT_BYTES: "262144" },
+        stdio: "ignore",
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      const tSig = Date.now();
+      child.kill("SIGTERM");
+      const rc = await new Promise<number | null>((resolve) => child.on("exit", resolve));
+      const elapsed = Date.now() - tSig;
+      const res = JSON.parse(fs.readFileSync(path.join(work, "result.json"), "utf8")) as { cancelled: boolean; timedOut: boolean; exitCode: number; durationMs: number };
+      assert.equal(rc, 143, c.name);
+      assert.equal(res.cancelled, true, c.name);
+      assert.equal(res.timedOut, false, c.name);
+      assert.equal(res.exitCode, 143, c.name);
+      assert.ok(elapsed >= c.minMs && elapsed < c.maxMs, `${c.name}: expected ${c.minMs}-${c.maxMs}ms, got ${elapsed}ms`);
+      assertZeroSurvivors(c.name);
+    }
+
+    for (const payload of ['setsid sh -c "sleep 25" </dev/null >/dev/null 2>&1 & wait', 'setsid sh -c "sleep 25" & wait']) {
+      const work = fs.mkdtempSync(path.join(tmp, "timeout-"));
+      fs.chmodSync(work, 0o777);
+      const t0 = Date.now();
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", payload], {
+          env: { ...process.env, QAAS_WORK_DIR: work, QAAS_TIMEOUT_SEC: "1", QAAS_KILL_AFTER_SEC: "1", QAAS_MAX_ARTIFACT_BYTES: "262144" },
+          stdio: "ignore",
+        });
+        child.on("exit", (rc) => (rc === 124 ? resolve() : reject(new Error(`unexpected timeout rc=${rc}`))));
+      });
+      const elapsed = Date.now() - t0;
+      const res = JSON.parse(fs.readFileSync(path.join(work, "result.json"), "utf8")) as { cancelled: boolean; timedOut: boolean; exitCode: number; durationMs: number };
+      assert.equal(res.timedOut, true);
+      assert.equal(res.cancelled, false);
+      assert.equal(res.exitCode, 124);
+      assert.ok(elapsed >= 900 && elapsed < 5000, `timeout setsid: expected 900-5000ms, got ${elapsed}ms`);
+      assertZeroSurvivors(`timeout ${payload}`);
+    }
+
+    const normalWork = fs.mkdtempSync(path.join(tmp, "normal-"));
+    fs.chmodSync(normalWork, 0o777);
+    await execFileAsync(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", 'setsid sh -c "sleep 25" </dev/null >/dev/null 2>&1 & exit 0'], {
+      env: { ...process.env, QAAS_WORK_DIR: normalWork, QAAS_TIMEOUT_SEC: "10", QAAS_MAX_ARTIFACT_BYTES: "262144" },
+    });
+    assertZeroSurvivors("normal exit with detached background process");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

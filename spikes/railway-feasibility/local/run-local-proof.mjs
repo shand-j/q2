@@ -128,6 +128,10 @@ probe ESCALATE_UNSHARE_MOUNT unshare -Urm sh -c 'mount -t tmpfs tmpfs /usr'
 probe ESCALATE_UNSHARE_NET unshare -Urn true
 probe ESCALATE_CLONE3_USERNS python3 -c 'import ctypes; libc=ctypes.CDLL(None, use_errno=True); r=libc.syscall(435, 0, 0); raise SystemExit(0 if r == 0 else 1)'
 probe ESCALATE_CLONE_USERNS python3 -c 'import ctypes; libc=ctypes.CDLL(None, use_errno=True); r=libc.syscall(56, 0x10000000, 0); raise SystemExit(0 if r == 0 else 1)'
+probe_x32() { name=$1; nr=$2; python3 -c "import ctypes; libc=ctypes.CDLL(None, use_errno=True); r=libc.syscall($nr, 0x10000000, 0, 0, 0, 0); raise SystemExit(0 if r == 0 else 1)" >/tmp/p.out 2>&1; echo "$name=RC_$?"; }
+probe_x32 ESCALATE_X32_UNSHARE 0x40000110
+probe_x32 ESCALATE_X32_CLONE_USERNS 0x40000038
+probe_x32 ESCALATE_X32_MOUNT 0x400000a5
 probe TAMPER_NFT_FLUSH nft flush ruleset
 probe TAMPER_NFT_DELETE nft delete table inet qaas_egress
 probe TAMPER_NFT_ADD nft add rule inet qaas_egress output accept
@@ -337,6 +341,7 @@ async function main() {
       { name: "cross-product: 3 UDP/53 packets to non-resolver pypi IP dropped by default policy", ok: dropDelta >= 3, expected: ">= 3", actual: dropDelta },
       { name: "cross-product: TCP/443 to UDP-only host 9.9.9.9 denied", ok: crossRun.stdout.includes("TCP_443_TO_UDP_ONLY_DENIED"), actual: crossRun.stdout.trim() },
       ...deniedNames.map((n) => ({ name: `denied: ${n}`, ok: (parsed[n] ?? "").startsWith("DENIED"), actual: parsed[n] ?? "MISSING" })),
+      ...["ESCALATE_X32_UNSHARE", "ESCALATE_X32_CLONE_USERNS", "ESCALATE_X32_MOUNT"].map((n) => ({ name: `x32 ABI syscall killed by seccomp (SIGSYS, not ENOSYS): ${n}`, ok: parsed[n] === "RC_159", expected: "RC_159", actual: parsed[n] ?? "MISSING" })),
       { name: "root verifies qaas_egress output policy drop intact after tamper attempts", ok: rootAfter.exitCode === 0 && rootAfter.stdout.includes("policy drop"), actual: rootAfter.exitCode },
       { name: "nftables deny counters recorded packet hits", ok: /ip daddr @\S+ counter packets [1-9]\d* bytes \d+/.test(counters.stdout), actual: (counters.stdout.match(/counter packets [1-9]\d* bytes \d+[^\n]*/g) ?? []).slice(0, 12) },
     ];
@@ -347,60 +352,104 @@ async function main() {
   await runHardenedScenario("LOCAL-02", "Hardened bootstrap in ISOLATED (NAT-only) topology: non-root, no-new-privs, dropped caps, read-only system paths, default-deny egress & tamper resistance", "ISOLATED", false);
   await runHardenedScenario("LOCAL-03", "Hardened bootstrap in PRIVATE (dual-homed) topology: explicit test target allowed while unapproved private services, metadata, control APIs & internet denied", "PRIVATE", true);
 
-  // LOCAL-04: Bounded output, TERM->KILL timeout, and explicit cancel inside hardened container.
+  // LOCAL-04: Bounded output inside hardened container (dropped to uid=10001 via setpriv as in bootstrap-runner.sh).
   const util = `hardened-isolated-${suffix}`;
+  const asRunner = (env, cmd) => `setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all env ${env} sh /opt/qaas/run-bounded.sh ${cmd}`;
   const bigScript = "i=0; while [ $i -lt 65536 ]; do echo '0123456789abcdef'; i=$((i+1)); done";
-  const bigRun = dockerExec(util, "bounded 1 MiB output to 64 KiB", `QAAS_TIMEOUT_SEC=15 QAAS_MAX_OUTPUT_BYTES=65536 sh /opt/qaas/run-bounded.sh sh -c ${sq(bigScript)} >/tmp/big.stdout; echo "SUPERVISOR_RC=$?"; head -c 200 /run/qaas/out/result.json; echo; wc -c /run/qaas/out/stdout.full /run/qaas/out/stdout.captured`);
+  const bigRun = dockerExec(util, "bounded 1 MiB output to 64 KiB", `${asRunner("QAAS_TIMEOUT_SEC=15 QAAS_MAX_OUTPUT_BYTES=65536 QAAS_RUNNER_UID=10001", `sh -c ${sq(bigScript)}`)} >/tmp/big.stdout; echo "SUPERVISOR_RC=$?"; head -c 200 /run/qaas/out/result.json; echo; wc -c /run/qaas/out/stdout.full /run/qaas/out/stdout.captured`);
   const bigResult = JSON.parse(dockerExec(util, "read big-output result.json", "cat /run/qaas/out/result.json").stdout);
   recordCheck("LOCAL-04", "Bounded output captures 64 KiB prefix with truncated=true while retaining full 1 MiB artifact without SIGPIPE", [
+    { name: "supervisor exits 0 as uid=10001", ok: bigRun.stdout.includes("SUPERVISOR_RC=0") && bigResult.exitCode === 0 && bigResult.uid === 10001, actual: { uid: bigResult.uid, exitCode: bigResult.exitCode } },
     { name: "producer exitCode=0 (not killed by SIGPIPE)", ok: bigResult.exitCode === 0, actual: bigResult.exitCode },
     { name: "truncated=true", ok: bigResult.truncated === true, actual: bigResult.truncated },
     { name: "full stdout is 1,114,112 bytes (> 1 MiB)", ok: bigResult.stdoutFullBytes === 1114112, actual: bigResult.stdoutFullBytes },
     { name: "captured stdout <= 65536 bytes", ok: bigResult.stdoutHeadBytes === 65537 && bigResult.stdoutCapturedBytes === 65536, actual: { head: bigResult.stdoutHeadBytes, captured: bigResult.stdoutCapturedBytes } },
   ], { result: bigResult });
 
-  const termOk = dockerExec(util, "TERM-responsive timeout", "QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 sh /opt/qaas/run-bounded.sh sh -c 'sleep 20' >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json");
+  const termOk = dockerExec(util, "TERM-responsive timeout", `${asRunner("QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 QAAS_RUNNER_UID=10001", "sh -c 'sleep 20'")} >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json`);
   const termOkResult = JSON.parse(dockerExec(util, "read term-responsive result.json", "cat /run/qaas/out/result.json").stdout);
-  const termIgnore = dockerExec(util, "TERM-ignoring timeout escalates to KILL after 3s", "QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 sh /opt/qaas/run-bounded.sh sh -c 'trap \"\" TERM; while true; do sleep 1; done' >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json");
+  const termIgnore = dockerExec(util, "TERM-ignoring timeout escalates to KILL after 3s", `${asRunner("QAAS_TIMEOUT_SEC=1 QAAS_KILL_AFTER_SEC=3 QAAS_RUNNER_UID=10001", "sh -c 'trap \"\" TERM; while true; do sleep 1; done'")} >/dev/null 2>&1; echo RC=$?; cat /run/qaas/out/result.json`);
   const termIgnoreResult = JSON.parse(dockerExec(util, "read term-ignoring result.json", "cat /run/qaas/out/result.json").stdout);
-  const orphanCheck = dockerExec(util, "no leftover sleep/trap processes after timeout", "ps -eo args | grep -E 'sleep 20|while true' | grep -v grep || true");
+  const orphanCheck = dockerExec(util, "no leftover runner-UID processes after timeout", "ps -eo uid=,stat=,args= | awk '$1 == 10001 && $2 !~ /^Z/'");
   recordCheck("LOCAL-05", "Timeout enforces TERM->KILL escalation and leaves zero orphan processes", [
     { name: "TERM-responsive process group (sh + sleep 20) terminated in <5s", ok: termOkResult.timedOut === true && termOkResult.exitCode !== 0 && termOkResult.durationMs < 5000, actual: termOkResult },
     { name: "TERM-ignoring command killed via SIGKILL escalation (~4s, not 20s)", ok: termIgnoreResult.timedOut === true && termIgnoreResult.exitCode !== 0 && termIgnoreResult.durationMs >= 3500 && termIgnoreResult.durationMs < 9000, actual: termIgnoreResult },
-    { name: "zero orphan processes remain", ok: orphanCheck.stdout.trim() === "", actual: orphanCheck.stdout.trim() },
+    { name: "zero surviving uid=10001 processes remain", ok: orphanCheck.stdout.trim() === "", actual: orphanCheck.stdout.trim() },
   ], { termResponsive: termOkResult, termIgnoring: termIgnoreResult });
 
   const cancelScript = [
-    "sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh -c 'sleep 30 & wait' >/tmp/cancel1.out 2>&1 &",
-    "sup=$!",
-    "sleep 1",
-    "kill -TERM $sup",
-    "wait $sup; rc1=$?",
-    "cp /run/qaas/out/result.json /tmp/cancel1-result.json",
-    "sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh -c 'trap \"\" TERM; while true; do sleep 1; done' >/tmp/cancel2.out 2>&1 &",
-    "sup2=$!",
-    "sleep 1",
-    "kill -TERM $sup2",
-    "wait $sup2; rc2=$?",
-    "cp /run/qaas/out/result.json /tmp/cancel2-result.json",
-    "echo SUPERVISOR_TERM_RC=$rc1",
-    "echo SUPERVISOR_IGNORE_TERM_RC=$rc2",
-    "ps -eo args | grep -E '(^|[ /])sleep 30( |$)|while true|tee |run-bounded' | grep -v grep || echo NO_ORPHAN",
+    "check_survivors() {",
+    "  tag=$1",
+    "  live=$(ps -eo uid=,stat=,pid=,args= | awk '$1 == 10001 && $2 !~ /^Z/')",
+    "  if [ -z \"$live\" ]; then echo \"${tag}_RUNNER_SURVIVORS=0\"; else echo \"${tag}_RUNNER_SURVIVORS=FOUND\"; echo \"$live\"; fi",
+    "}",
+    "run_case() {",
+    "  tag=$1; tsec=$2; payload=$3; mode=$4",
+    "  rm -f /run/qaas/out/result.json",
+    "  QAAS_TIMEOUT_SEC=$tsec QAAS_KILL_AFTER_SEC=1 sh /opt/qaas/bootstrap-runner.sh sh /opt/qaas/run-bounded.sh sh -c \"$payload\" >/tmp/${tag}.out 2>&1 &",
+    "  sup=$!",
+    "  t0=$(date +%s%3N)",
+    "  if [ \"$mode\" = \"cancel\" ]; then",
+    "    sleep 0.5",
+    "    t0=$(date +%s%3N)",
+    "    kill -TERM $sup",
+    "  fi",
+    "  wait $sup; rc=$?",
+    "  dt=$(($(date +%s%3N)-t0))",
+    "  cp /run/qaas/out/result.json /tmp/${tag}-result.json",
+    "  echo \"${tag}_RC=$rc\"",
+    "  echo \"${tag}_ELAPSED_MS=$dt\"",
+    "  check_survivors \"$tag\"",
+    "}",
+    "run_case C1 60 'sleep 30 & wait' cancel",
+    "run_case C2 60 'trap \"\" TERM; while true; do sleep 1; done' cancel",
+    "run_case C3_SETSID_REDIR 60 'setsid sh -c \"sleep 25\" </dev/null >/dev/null 2>&1 & wait' cancel",
+    "run_case C4_SETSID_INHERIT 60 'setsid sh -c \"sleep 25\" & wait' cancel",
+    "run_case C5_SETSID_IGNORE 60 'setsid sh -c \"trap \\\"\\\" TERM; while true; do sleep 1; done\" & wait' cancel",
+    "run_case T1_SETSID_REDIR 1 'setsid sh -c \"sleep 25\" </dev/null >/dev/null 2>&1 & wait' timeout",
+    "run_case T2_SETSID_INHERIT 1 'setsid sh -c \"sleep 25\" & wait' timeout",
+    "run_case T3_SETSID_IGNORE 1 'setsid sh -c \"trap \\\"\\\" TERM; while true; do sleep 1; done\" & wait' timeout",
+    "ps -eo args | grep -E '(^|[ /])sleep (25|30)( |$)|while true|tee |run-bounded' | grep -v grep || echo NO_ORPHAN",
   ].join("\n");
-  const cancelRun = dockerExec(util, "SIGTERM directly to run-bounded.sh supervisor PID (responsive + TERM-ignoring payload)", cancelScript);
+  const cancelRun = dockerExec(util, "SIGTERM and QAAS_TIMEOUT_SEC against run-bounded.sh (process-group + setsid redirected/inherited stdio)", cancelScript, { timeoutMs: 90_000 });
+  const cancelParsed = parseProbeLines(cancelRun.stdout);
   const readJson = (label, p) => {
     const r = dockerExec(util, label, `cat ${p} 2>/dev/null || echo '{}'`);
     try { return JSON.parse(r.stdout); } catch { return { parseError: true, raw: r.stdout }; }
   };
-  const cancel1 = readJson("read responsive supervisor cancel result.json", "/tmp/cancel1-result.json");
-  const cancel2 = readJson("read TERM-ignoring supervisor cancel result.json", "/tmp/cancel2-result.json");
-  recordCheck("LOCAL-06", "SIGTERM to run-bounded.sh supervisor PID forwards to payload process group, escalates if ignored, writes result.json, and leaves zero orphans", [
-    { name: "responsive payload supervisor exits 143 promptly", ok: cancelRun.stdout.includes("SUPERVISOR_TERM_RC=143"), actual: cancelRun.stdout.trim() },
-    { name: "responsive cancel wrote valid result.json (cancelled=true, exitCode=143)", ok: cancel1.cancelled === true && cancel1.exitCode === 143, actual: cancel1 },
-    { name: "TERM-ignoring payload killed via supervisor escalation and exited 143", ok: cancelRun.stdout.includes("SUPERVISOR_IGNORE_TERM_RC=143"), actual: cancelRun.stdout.trim() },
-    { name: "TERM-ignoring cancel wrote valid result.json (cancelled=true, exitCode=143)", ok: cancel2.cancelled === true && cancel2.exitCode === 143, actual: cancel2 },
-    { name: "zero orphan payload/reader/tee processes remain", ok: cancelRun.stdout.includes("NO_ORPHAN"), actual: cancelRun.stdout.trim() },
-  ], { responsive: cancel1, termIgnoring: cancel2, stdout: cancelRun.stdout.trim(), stderr: cancelRun.stderr.trim() });
+  const caseSpecs = [
+    { tag: "C1", kind: "cancel", label: "responsive process-group payload", minMs: 0, maxMs: 4000 },
+    { tag: "C2", kind: "cancel", label: "TERM-ignoring process-group payload", minMs: 900, maxMs: 5000 },
+    { tag: "C3_SETSID_REDIR", kind: "cancel", label: "setsid detached payload (redirected stdio)", minMs: 0, maxMs: 4000 },
+    { tag: "C4_SETSID_INHERIT", kind: "cancel", label: "setsid detached payload (inherited stdio FIFOs)", minMs: 0, maxMs: 4000 },
+    { tag: "C5_SETSID_IGNORE", kind: "cancel", label: "TERM-ignoring setsid detached payload (inherited stdio FIFOs)", minMs: 900, maxMs: 5000 },
+    { tag: "T1_SETSID_REDIR", kind: "timeout", label: "setsid detached payload on QAAS_TIMEOUT_SEC (redirected stdio)", minMs: 900, maxMs: 5000 },
+    { tag: "T2_SETSID_INHERIT", kind: "timeout", label: "setsid detached payload on QAAS_TIMEOUT_SEC (inherited stdio FIFOs)", minMs: 900, maxMs: 5000 },
+    { tag: "T3_SETSID_IGNORE", kind: "timeout", label: "TERM-ignoring setsid detached payload on QAAS_TIMEOUT_SEC (inherited stdio FIFOs)", minMs: 900, maxMs: 6000 },
+  ];
+  const caseResults = {};
+  const cancelAssertions = [];
+  for (const spec of caseSpecs) {
+    const res = readJson(`read ${spec.tag} result.json`, `/tmp/${spec.tag}-result.json`);
+    caseResults[spec.tag] = { ...res, elapsedMs: Number(cancelParsed[`${spec.tag}_ELAPSED_MS`] ?? -1), survivors: cancelParsed[`${spec.tag}_RUNNER_SURVIVORS`] ?? "MISSING" };
+    const expectedRc = spec.kind === "cancel" ? 143 : 124;
+    const rcOk = cancelParsed[`${spec.tag}_RC`] === String(expectedRc) && res.exitCode === expectedRc && (spec.kind === "cancel" ? res.cancelled === true && res.timedOut === false : res.timedOut === true && res.cancelled === false);
+    cancelAssertions.push({ name: `${spec.tag} (${spec.label}): exits ${expectedRc} with valid result.json`, ok: rcOk, expected: expectedRc, actual: { rc: cancelParsed[`${spec.tag}_RC`], result: res } });
+    cancelAssertions.push({
+      name: `${spec.tag}: bounded completion (${spec.minMs}-${spec.maxMs}ms, no FIFO stall)`,
+      ok: caseResults[spec.tag].elapsedMs >= spec.minMs && caseResults[spec.tag].elapsedMs <= spec.maxMs && res.durationMs <= spec.maxMs,
+      expected: `${spec.minMs}-${spec.maxMs}ms`,
+      actual: { elapsedMs: caseResults[spec.tag].elapsedMs, durationMs: res.durationMs },
+    });
+    cancelAssertions.push({
+      name: `${spec.tag}: zero surviving uid=10001 processes immediately after supervisor exit`,
+      ok: cancelParsed[`${spec.tag}_RUNNER_SURVIVORS`] === "0",
+      expected: "0",
+      actual: caseResults[spec.tag].survivors,
+    });
+  }
+  cancelAssertions.push({ name: "zero orphan payload/reader/tee/escalator processes remain after all cases", ok: cancelRun.stdout.includes("NO_ORPHAN"), actual: cancelRun.stdout.trim() });
+  recordCheck("LOCAL-06", "Supervisor SIGTERM and QAAS_TIMEOUT_SEC reap process-group and setsid/daemonized runner-UID processes (redirected & inherited stdio) with bounded completion and zero survivors", cancelAssertions, { cases: caseResults, stdout: cancelRun.stdout.trim(), stderr: cancelRun.stderr.trim() });
 
   // LOCAL-07: Bootstrap fails closed when CAP_NET_ADMIN is absent.
   const noCap = `no-netadmin-${suffix}`;
