@@ -727,6 +727,35 @@ def test_schedule_resume_tolerates_small_provider_reset_fluctuation(
     assert len(notifier.scheduled) == 1
 
 
+def test_schedule_resume_reactivates_cancelled_job_on_reset_flap(
+    tmp_path: Path,
+) -> None:
+    scheduler = _make_scheduler(tmp_path)
+    registry = Registry()
+    first = QuotaState(
+        session_id="session_abc",
+        quota_type=QuotaType.FIVE_HOUR,
+        detected_at="2026-12-16T02:00:00+00:00",
+        reset_at="2026-12-16T05:31:35+00:00",
+        provider_message="5-hour limit",
+    )
+    second = QuotaState(
+        session_id="session_abc",
+        quota_type=QuotaType.FIVE_HOUR,
+        detected_at="2026-12-16T02:01:00+00:00",
+        reset_at="2026-12-16T05:31:00+00:00",
+        provider_message="5-hour limit",
+    )
+    job1 = scheduler._schedule_resume(registry, first)
+    job2 = scheduler._schedule_resume(registry, second)
+    assert job1 is not None and job2 is not None
+    assert job1.status == ResumeStatus.CANCELLED
+    reactivated = scheduler._schedule_resume(registry, first)
+    assert reactivated is job1
+    assert job1.status == ResumeStatus.SCHEDULED
+    assert job2.status == ResumeStatus.CANCELLED
+
+
 def test_run_loop_ticks_until_interrupted(tmp_path: Path, monkeypatch: Any) -> None:
     scheduler = _make_scheduler(tmp_path)
     ticks: list[int] = []

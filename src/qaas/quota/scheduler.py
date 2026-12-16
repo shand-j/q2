@@ -446,10 +446,13 @@ class QuotaScheduler:
     def _schedule_resume(
         self, registry: Registry, quota: QuotaState
     ) -> ResumeJob | None:
-        """Create or return an existing resume job for a quota state."""
+        """Create or return an active resume job for a quota state."""
         job_id = self._job_id(quota.session_id, quota.reset_at)
         existing = registry.jobs.get(job_id)
-        if existing is not None:
+        if existing is not None and existing.status not in (
+            ResumeStatus.CANCELLED,
+            ResumeStatus.SKIPPED,
+        ):
             return existing
 
         new_reset = parse_timestamp(quota.reset_at)
@@ -471,15 +474,6 @@ class QuotaScheduler:
                     return other
 
         now = self._utc_now().isoformat()
-        job = ResumeJob(
-            job_id=job_id,
-            session_id=quota.session_id,
-            scheduled_for=quota.reset_at,
-            status=ResumeStatus.SCHEDULED,
-            created_at=now,
-            updated_at=now,
-            quota_type=quota.quota_type,
-        )
         for other in registry.jobs.values():
             if (
                 other.session_id == quota.session_id
@@ -488,7 +482,25 @@ class QuotaScheduler:
                 in (ResumeStatus.SCHEDULED, ResumeStatus.FAILED, ResumeStatus.RUNNING)
             ):
                 self._cancel_job(other, f"superseded by {job_id} at {quota.reset_at}")
-        registry.jobs[job_id] = job
+
+        if existing is None:
+            job = ResumeJob(
+                job_id=job_id,
+                session_id=quota.session_id,
+                scheduled_for=quota.reset_at,
+                status=ResumeStatus.SCHEDULED,
+                created_at=now,
+                updated_at=now,
+                quota_type=quota.quota_type,
+            )
+            registry.jobs[job_id] = job
+        else:
+            job = existing
+            job.status = ResumeStatus.SCHEDULED
+            job.result = {}
+            job.next_retry_at = None
+            job.updated_at = now
+
         if self.notifier is not None:
             self.notifier.notify_scheduled(
                 event_id=job_id,
