@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 SCRIPT = Path("scripts/release/build_release_manifest.py")
 
 
@@ -272,3 +274,24 @@ def test_flag_validation_errors_exit_nonzero(repo_root: Path, tmp_path: Path) ->
         str(out),
     )
     assert bad_provenance.returncode == 2
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("source_identity", id="source-identity-list"),
+        pytest.param("acceptance_evidence", id="acceptance-evidence-list"),
+    ],
+)
+def test_check_reports_clean_problem_for_non_object_section(
+    repo_root: Path, tmp_path: Path, section: str
+) -> None:
+    """Regression: non-object manifest sections crashed --check with AttributeError."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest[section] = []
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1, proc.stderr
+    assert "must be a JSON object" in proc.stderr
+    assert "AttributeError" not in proc.stderr

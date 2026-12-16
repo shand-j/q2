@@ -343,3 +343,81 @@ def test_cli_missing_bundle_is_input_error(repo_root: Path, tmp_path: Path) -> N
     )
     assert proc.returncode == 2
     assert "unable to load PRD bundle" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_outcome",
+    [
+        pytest.param("error", id="error-outcome"),
+        pytest.param(None, id="null-outcome"),
+    ],
+)
+def test_invalid_case_outcome_is_input_error(
+    repo_root: Path, tmp_path: Path, bad_outcome: Any
+) -> None:
+    """Unknown or null case outcomes must fail closed (exit 2), never be ignored."""
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    write_report(
+        reports / "at-001-report.json",
+        {"AT-001-01": {"tests/synthetic/test_bad.py::test_bad": bad_outcome}},
+    )
+    proc = run_aggregator(repo_root, reports, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "invalid outcome" in proc.stderr
+
+
+def test_mixed_passed_unknown_outcome_fails_closed(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression: passed + unknown used to aggregate as passed and exit 0."""
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    write_report(
+        reports / "at-001-report.json",
+        {
+            "AT-001-01": {
+                "tests/synthetic/test_ok.py::test_ok": "passed",
+                "tests/synthetic/test_bad.py::test_bad": "error",
+            }
+        },
+    )
+    proc = run_aggregator(repo_root, reports, tmp_path / "out.json")
+    assert proc.returncode == 2, proc.stderr
+    assert "invalid outcome" in proc.stderr
+
+
+def test_all_required_skipped_exits_nonzero_without_allow_partial(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression: all present but one skipped used to exit 0 (treated as partial)."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    skipped_id = REQUIRED_IDS[0]
+    other_ids = REQUIRED_IDS[1:]
+    half = len(other_ids) // 2
+    entries1 = {
+        at_id: {"tests/synthetic/test_ok.py::test_ok": "passed"}
+        for at_id in other_ids[:half]
+    }
+    entries1[skipped_id] = {"tests/synthetic/test_skip.py::test_skip": "skipped"}
+    entries2 = {
+        at_id: {"tests/synthetic/test_ok.py::test_ok": "passed"}
+        for at_id in other_ids[half:]
+    }
+    write_report(reports_dir / "at-001-report.json", entries1)
+    write_report(reports_dir / "at-002-report.json", entries2)
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1, proc.stderr
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    assert combined["status"] == "partial"
+    assert combined["summary"]["skipped"] == 1
+    assert combined["summary"]["missing"] == 0
+
+    partial = tmp_path / "partial.json"
+    proc2 = run_aggregator(repo_root, reports_dir, partial, "--allow-partial")
+    assert proc2.returncode == 0, proc2.stderr
+    combined_partial = json.loads(partial.read_text(encoding="utf-8"))
+    assert combined_partial["status"] == "partial"

@@ -277,12 +277,26 @@ def render(manifest: dict[str, Any]) -> str:
     return json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def _expect_dict(value: Any, path: str, problems: list[str]) -> dict[str, Any] | None:
+    """Return value if it is a dict, else record a problem and return None."""
+    if isinstance(value, dict):
+        return value
+    problems.append(f"{path} must be a JSON object")
+    return None
+
+
 def verify_source_identity(
     manifest: dict[str, Any], repo_root: Path, problems: list[str]
 ) -> None:
     """Recompute every recorded digest and compare it to the worktree."""
-    identity = manifest.get("source_identity", {})
-    git = identity.get("git", {})
+    identity = _expect_dict(
+        manifest.get("source_identity", {}), "source_identity", problems
+    )
+    if identity is None:
+        return
+    git = _expect_dict(identity.get("git", {}), "source_identity.git", problems)
+    if git is None:
+        return
     try:
         actual_git = git_identity(repo_root)
         for key in ("commit", "tree", "tree_clean"):
@@ -294,68 +308,101 @@ def verify_source_identity(
     except RuntimeError as exc:
         problems.append(f"source_identity.git: unable to read git state: {exc}")
 
-    prd_bundle = identity.get("prd_bundle", {})
-    for key, rel in (("yaml_sha256", PRD_YAML), ("json_sha256", PRD_JSON)):
-        expected = prd_bundle.get(key)
-        path = repo_root / rel
-        if not path.is_file():
-            problems.append(f"{rel}: file missing during check")
-        else:
-            actual = sha256_file(path)
-            if expected != actual:
-                problems.append(f"{rel}: recorded {expected} != actual {actual}")
+    prd_bundle = _expect_dict(
+        identity.get("prd_bundle", {}), "source_identity.prd_bundle", problems
+    )
+    if prd_bundle is not None:
+        for key, rel in (("yaml_sha256", PRD_YAML), ("json_sha256", PRD_JSON)):
+            expected = prd_bundle.get(key)
+            path = repo_root / rel
+            if not path.is_file():
+                problems.append(f"{rel}: file missing during check")
+            else:
+                actual = sha256_file(path)
+                if expected != actual:
+                    problems.append(f"{rel}: recorded {expected} != actual {actual}")
 
-    contracts = identity.get("contracts", {})
-    recorded_schemas = contracts.get("schemas_sha256", {})
-    try:
-        actual_schemas = contract_schema_digests(repo_root)
-        if recorded_schemas != actual_schemas:
-            changed = sorted(
-                k
-                for k in set(recorded_schemas) | set(actual_schemas)
-                if recorded_schemas.get(k) != actual_schemas.get(k)
-            )
-            problems.append(f"contracts/v1 schema digests differ: {changed}")
-    except ValueError as exc:
-        problems.append(str(exc))
-    vector_expected = contracts.get("runspec_vector_sha256")
-    vector = repo_root / RUNSPEC_VECTOR
-    if vector.is_file() and vector_expected != sha256_file(vector):
-        problems.append(f"{RUNSPEC_VECTOR}: digest mismatch")
-    elif not vector.is_file():
-        problems.append(f"{RUNSPEC_VECTOR}: file missing during check")
+    contracts = _expect_dict(
+        identity.get("contracts", {}), "source_identity.contracts", problems
+    )
+    if contracts is not None:
+        recorded_schemas = contracts.get("schemas_sha256", {})
+        try:
+            actual_schemas = contract_schema_digests(repo_root)
+            if recorded_schemas != actual_schemas:
+                changed = sorted(
+                    k
+                    for k in set(recorded_schemas) | set(actual_schemas)
+                    if recorded_schemas.get(k) != actual_schemas.get(k)
+                )
+                problems.append(f"contracts/v1 schema digests differ: {changed}")
+        except ValueError as exc:
+            problems.append(str(exc))
+        vector_expected = contracts.get("runspec_vector_sha256")
+        vector = repo_root / RUNSPEC_VECTOR
+        if vector.is_file() and vector_expected != sha256_file(vector):
+            problems.append(f"{RUNSPEC_VECTOR}: digest mismatch")
+        elif not vector.is_file():
+            problems.append(f"{RUNSPEC_VECTOR}: file missing during check")
 
-    ofs = identity.get("ofs", {})
-    provenance = repo_root / ofs.get("provenance_path", OFS_PROVENANCE)
-    if provenance.is_file() and ofs.get("provenance_sha256") != sha256_file(provenance):
-        problems.append(f"{OFS_PROVENANCE}: digest mismatch")
-    elif not provenance.is_file():
-        problems.append(f"{OFS_PROVENANCE}: file missing during check")
+    ofs = _expect_dict(identity.get("ofs", {}), "source_identity.ofs", problems)
+    if ofs is not None:
+        provenance = repo_root / ofs.get("provenance_path", OFS_PROVENANCE)
+        if provenance.is_file() and ofs.get("provenance_sha256") != sha256_file(
+            provenance
+        ):
+            problems.append(f"{OFS_PROVENANCE}: digest mismatch")
+        elif not provenance.is_file():
+            problems.append(f"{OFS_PROVENANCE}: file missing during check")
 
 
 def verify_attached_digests(
     manifest: dict[str, Any], repo_root: Path, problems: list[str]
 ) -> None:
     """Re-verify digests of attached evidence files (AT report, live reports)."""
-    acceptance = manifest.get("acceptance_evidence", {})
-    attached = acceptance.get("aggregated_report")
-    if attached:
-        path = repo_root / attached.get("path", "")
-        if not path.is_file():
-            problems.append(f"aggregated AT report missing during check: {path}")
-        elif attached.get("sha256") != sha256_file(path):
-            problems.append(f"aggregated AT report digest mismatch: {path}")
+    acceptance = _expect_dict(
+        manifest.get("acceptance_evidence", {}), "acceptance_evidence", problems
+    )
+    if acceptance is not None:
+        attached = acceptance.get("aggregated_report")
+        if attached:
+            if not isinstance(attached, dict):
+                problems.append(
+                    "acceptance_evidence.aggregated_report must be a JSON object"
+                )
+            else:
+                path = repo_root / attached.get("path", "")
+                if not path.is_file():
+                    problems.append(
+                        f"aggregated AT report missing during check: {path}"
+                    )
+                elif attached.get("sha256") != sha256_file(path):
+                    problems.append(f"aggregated AT report digest mismatch: {path}")
 
-    live = manifest.get("live_qualification", {})
-    for name, report in live.get("reports", {}).items():
-        path = repo_root / report.get("path", "")
-        if not path.is_file():
-            problems.append(f"live evidence {name!r} missing during check: {path}")
-        elif report.get("sha256") != sha256_file(path):
-            problems.append(f"live evidence {name!r} digest mismatch")
+    live = _expect_dict(
+        manifest.get("live_qualification", {}), "live_qualification", problems
+    )
+    if live is not None:
+        reports = live.get("reports", {})
+        if not isinstance(reports, dict):
+            problems.append("live_qualification.reports must be a JSON object")
+        else:
+            for name, report in reports.items():
+                if not isinstance(report, dict):
+                    problems.append(f"live evidence {name!r} must be a JSON object")
+                    continue
+                path = repo_root / report.get("path", "")
+                if not path.is_file():
+                    problems.append(
+                        f"live evidence {name!r} missing during check: {path}"
+                    )
+                elif report.get("sha256") != sha256_file(path):
+                    problems.append(f"live evidence {name!r} digest mismatch")
 
-    provenance = manifest.get("review_provenance", {})
-    if provenance.get("status") == "attached":
+    provenance = _expect_dict(
+        manifest.get("review_provenance", {}), "review_provenance", problems
+    )
+    if provenance is not None and provenance.get("status") == "attached":
         path = repo_root / provenance.get("path", "")
         if not path.is_file():
             problems.append(f"review provenance missing during check: {path}")
@@ -385,12 +432,22 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
     verify_source_identity(manifest, repo_root, problems)
     verify_attached_digests(manifest, repo_root, problems)
 
-    for name, gate in sorted(manifest.get("quality_gates", {}).items()):
-        if gate.get("exit_code") != 0:
-            problems.append(f"quality gate {name!r} recorded exit_code != 0")
+    gates = _expect_dict(manifest.get("quality_gates", {}), "quality_gates", problems)
+    if gates is not None:
+        for name, gate in sorted(gates.items()):
+            if not isinstance(gate, dict):
+                problems.append(f"quality gate {name!r} must be a JSON object")
+            elif gate.get("exit_code") != 0:
+                problems.append(f"quality gate {name!r} recorded exit_code != 0")
 
-    signature = manifest.get("signature", {})
-    attestations = manifest.get("safety_attestations", {})
+    signature = _expect_dict(manifest.get("signature", {}), "signature", problems)
+    if signature is None:
+        signature = {}
+    attestations = _expect_dict(
+        manifest.get("safety_attestations", {}), "safety_attestations", problems
+    )
+    if attestations is None:
+        attestations = {}
     if (
         signature.get("detached_signature") is None
         and attestations.get("release_signature") != BLOCKED_SIGNATURE_ATTESTATION

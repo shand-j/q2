@@ -40,6 +40,7 @@ RELEASE_MILESTONES = ("M0", "M1")
 
 REPORT_NAME_RE = re.compile(r"^at-.+-report\.json$")
 AT_ID_PATTERN = re.compile(r"^AT-[0-9]{3}-[0-9]{2}$")
+VALID_OUTCOMES = {"passed", "failed", "skipped"}
 
 EXIT_OK = 0
 EXIT_ACCEPTANCE_UNMET = 1
@@ -144,11 +145,17 @@ def load_report(path: Path) -> dict[str, Any]:
         if not isinstance(entry, dict) or not isinstance(entry.get("at_id"), str):
             raise ValueError(f"{path.name}: acceptance_tests entries need at_id")
         cases = entry.get("cases", [])
-        if not isinstance(cases, list) or any(
-            not isinstance(c, dict) or not isinstance(c.get("nodeid"), str)
-            for c in cases
-        ):
-            raise ValueError(f"{path.name}: {entry['at_id']} has malformed cases")
+        if not isinstance(cases, list):
+            raise ValueError(f"{path.name}: {entry['at_id']} cases must be a list")
+        for case in cases:
+            if not isinstance(case, dict) or not isinstance(case.get("nodeid"), str):
+                raise ValueError(f"{path.name}: {entry['at_id']} has malformed cases")
+            outcome = case.get("outcome")
+            if outcome not in VALID_OUTCOMES:
+                raise ValueError(
+                    f"{path.name}: {entry['at_id']} case has invalid outcome "
+                    f"{outcome!r}"
+                )
     return data
 
 
@@ -322,8 +329,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--allow-partial",
         action="store_true",
         help=(
-            "Exit 0 with status 'partial'/'failed' recorded when required "
-            "ATs are missing or failed"
+            "Exit 0 while recording 'partial'/'failed' status when required "
+            "ATs are missing, failed, or skipped"
         ),
     )
     return parser.parse_args(argv)
@@ -354,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Conflicts (later source won): {len(combined['conflicts'])}")
     print(f"Overall status: {combined['status']}")
 
-    unmet = summary["failed"] > 0 or summary["missing"] > 0
+    unmet = summary["failed"] > 0 or summary["missing"] > 0 or summary["skipped"] > 0
     if unmet and args.allow_partial:
         print("Acceptance unmet but --allow-partial given; exiting 0")
         return EXIT_OK
