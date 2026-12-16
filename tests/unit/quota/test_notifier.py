@@ -123,6 +123,32 @@ def test_send_records_and_redacts_subprocess_result() -> None:
     assert result["returncode"] == 0
     assert SYNTHETIC_SECRET not in result["stdout"]
     assert mock_run.called
+    sent_cmd = mock_run.call_args.args[0]
+    assert sent_cmd[:3] == ["lark-cli", "im", "+messages-send"]
+    assert "--as" in sent_cmd and sent_cmd[sent_cmd.index("--as") + 1] == "bot"
+    assert "--text" in sent_cmd
+    assert "--idempotency-key" in sent_cmd
+
+
+def test_send_with_thread_id_uses_messages_reply() -> None:
+    notifier = LarkNotifier(chat_id="oc_test")
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout="ok", stderr=""),
+    ) as mock_run:
+        notifier.send(
+            Notification(
+                event_id="e8",
+                title="T",
+                body="B",
+                chat_id="oc_test",
+                thread_id="om_thread1",
+            )
+        )
+    sent_cmd = mock_run.call_args.args[0]
+    assert sent_cmd[:3] == ["lark-cli", "im", "+messages-reply"]
+    assert "--message-id" in sent_cmd
+    assert sent_cmd[sent_cmd.index("--message-id") + 1] == "om_thread1"
 
 
 def test_send_records_error_on_timeout_and_oserror() -> None:

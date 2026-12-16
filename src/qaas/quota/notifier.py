@@ -109,19 +109,33 @@ class LarkNotifier:
             A dictionary with the redacted CLI result and output.
         """
         content = self._redact(f"**{notification.title}**\n\n{notification.body}")
-        cmd = [
-            self.lark_cli,
-            "im",
-            "+messages-send",
-            "--chat-id",
-            notification.chat_id,
-            "--msg-type",
-            "text",
-            "--content",
-            content,
-        ]
+        idempotency_key = re.sub(r"[^A-Za-z0-9_-]", "-", notification.event_id)[:50]
         if notification.thread_id:
-            cmd.extend(["--thread-id", notification.thread_id])
+            cmd = [
+                self.lark_cli,
+                "im",
+                "+messages-reply",
+                "--message-id",
+                notification.thread_id,
+                "--as",
+                "bot",
+                "--text",
+                content,
+            ]
+        else:
+            cmd = [
+                self.lark_cli,
+                "im",
+                "+messages-send",
+                "--as",
+                "bot",
+                "--chat-id",
+                notification.chat_id,
+                "--text",
+                content,
+            ]
+        if idempotency_key:
+            cmd.extend(["--idempotency-key", idempotency_key])
         try:
             result = subprocess.run(
                 cmd,
