@@ -18,6 +18,7 @@ from qaas.deployment.errors import (
     MissingScopedTokenError,
 )
 from qaas.deployment.models import (
+    M0_M1_DISABLED_FLAG_ENVS,
     DeploymentRecord,
     DeploymentStatus,
     PlanAction,
@@ -435,6 +436,11 @@ class InMemoryRailwayBackend:
             if svc is None:
                 continue
             image = str(svc.config.get("image", ""))
+            raw_env = svc.config.get("env", {})
+            env_flags = {
+                flag: str(raw_env.get(flag, "false"))
+                for flag in M0_M1_DISABLED_FLAG_ENVS
+            }
             previous = self._latest_deployment(env, service_name)
             env.sequence += 1
             dep_hash = sha256_hex(plan.plan_digest + service_name)[:10]
@@ -452,6 +458,7 @@ class InMemoryRailwayBackend:
                 image=image,
                 plan_digest=plan.plan_digest,
                 previous_deployment_id=(previous.deployment_id if previous else None),
+                env_flags=env_flags,
             )
             env.deployments[dep_id] = deployment_record
             env.deployments[dep_id] = deployment_record.model_copy(

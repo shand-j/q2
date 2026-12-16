@@ -22,6 +22,7 @@ from qaas.deployment.errors import (
 )
 from qaas.deployment.inventory import build_inventory
 from qaas.deployment.models import (
+    M0_M1_DISABLED_FLAG_ENVS,
     DeploymentRecord,
     DeploymentStatus,
     LifecycleResult,
@@ -299,10 +300,10 @@ def rollback_instance(
         msg = f"service {target.service} not found in instance environment"
         raise DeploymentVerificationError(msg)
     current_flags = svc_record.config.get("env", {})
-    for flag in ("AGENT_AUTHORING", "EVENT_ACTIVATION", "INGESTION"):
-        if current_flags.get(flag) == "false":
-            target_env = target.model_dump()
-            if target_env.get(flag, "false") == "true":
+    for flag in M0_M1_DISABLED_FLAG_ENVS:
+        if current_flags.get(flag, "false") == "false":
+            target_flag = target.env_flags.get(flag, "false")
+            if target_flag == "true":
                 msg = f"rollback cannot broaden disabled flag {flag}"
                 raise FeatureFlagEscalationError(msg)
 
