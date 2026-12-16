@@ -38,7 +38,10 @@ uv run python scripts/ofs/validate_ofs.py                    # rc=$?
 npm test                                                     # rc=$?
 uv run python scripts/delivery/validate_backlog.py --offline # rc=$?
 
-# 3. Build the manifest.
+# 3. Build the manifest. Note: the default --output lives inside the repo,
+#    which dirties the tree. For pre-commit verification build outside the
+#    repo (as here); the final release manifest must be committed before
+#    --check is run (see "Tree cleanliness" below).
 uv run python scripts/release/build_release_manifest.py \
   --gate ruff-check=0 --gate ruff-format=0 --gate mypy=0 \
   --gate pytest-cov=0 --gate bundle=0 --gate codegen-check=0 \
@@ -48,8 +51,26 @@ uv run python scripts/release/build_release_manifest.py \
   --attest no_legacy_q_agent_import=confirmed \
   --attest website_unchanged_and_healthy=confirmed \
   --at-all-report docs/release/at-all-report.json \
-  --output docs/release/m1-release-manifest.json
+  --output /tmp/m1-release-manifest.json
 ```
+
+### Tree cleanliness and verification ordering
+
+The manifest records `source_identity.git.tree_clean` (`git status
+--porcelain` empty at build time), and `--check` compares the recorded value
+against the tree it runs in. The default `--output
+docs/release/m1-release-manifest.json` is untracked, so building with the
+default immediately dirties the tree: a build → `--check` sequence against
+the same worktree fails with
+`[FAIL] source_identity.git.tree_clean: recorded True != actual False`.
+Two supported flows:
+
+- **Pre-commit verification:** build to a path outside the repository (e.g.
+  `--output /tmp/m1-release-manifest.json`) and `--check` that file against
+  the clean tree.
+- **Release artifact:** build with the default in-repo output, `git add
+  docs/release/m1-release-manifest.json && git commit` so the tree is clean,
+  then run `--check` against the committed manifest.
 
 ## Manifest fields
 
@@ -139,10 +160,13 @@ lexicographically later source wins and the conflict is recorded in
 cases: `failed` if any case failed, else `passed` if any passed, else
 `skipped`; a required AT with no cases is `missing`.
 
-The 24 required M1 IDs (`AT-001-01..AT-001-05`, `AT-002-01..AT-002-04`,
-`AT-003-01..AT-003-05`, `AT-004-01..AT-004-05`, `AT-005-01..AT-005-05`) are
-always listed in `acceptance_tests`; AT IDs outside that set are reported
-under `extra_acceptance_tests`.
+The required M1 IDs are derived at runtime from
+`prd/Agentic-QE-PRDs.yaml` — every `acceptance_tests[].id` of the PRDs in
+milestones M0 and M1 (currently `AT-001-01..AT-001-05`,
+`AT-002-01..AT-002-04`, `AT-003-01..AT-003-05`, `AT-004-01..AT-004-05`,
+`AT-005-01..AT-005-05`, 24 total) — and are always listed in
+`acceptance_tests`; AT IDs outside the derived set are reported under
+`extra_acceptance_tests`.
 
 Exit codes:
 
@@ -154,8 +178,9 @@ Exit codes:
   `missing_required_at_ids`. Use `--allow-partial` to write the same report
   and exit `0` for release-prep scripting; the recorded `status` stays
   `failed`/`partial` so unmet acceptance is visible in the artifact itself.
-- `2` — input error: no reports found, unreadable JSON, or malformed report
-  structure.
+- `2` — input error: unreadable/missing/malformed PRD bundle (required IDs
+  are derived from it and fail closed), no reports found, unreadable JSON, or
+  malformed report structure.
 
 ## Offline verification (`--check`)
 
@@ -170,4 +195,8 @@ against the current worktree, verifies `git commit` / `tree` /
 `tree_clean` match the current repository state, requires canonical JSON form
 and schema version, and fails if any recorded gate has `exit_code != 0`.
 A null signature is accepted only when the blocked attestation is present.
+Because `tree_clean` is verified, `--check` only passes when the manifest
+lives in a tree as clean as the one it was built in — build outside the repo
+for pre-commit verification, or commit the in-repo default output before
+checking (see "Tree cleanliness and verification ordering" above).
 Exit `0` = verified; `1` = one or more problems printed to stderr.

@@ -4,10 +4,12 @@
 Reads every ``docs/release/at-*-report.json`` file produced by the pytest
 ``--at-report`` plugin (``qaas.testing.at_report``), maps every
 ``@pytest.mark.at("AT-xxx-yy")`` nodeid to its outcome, and emits a combined
-``at-all-report.json``. All 24 required M1 acceptance IDs
-(``AT-001-01..AT-005-05``) must be present and passed for a passing exit
-status; missing or failed required IDs are recorded in the report (never
-fabricated) and cause a nonzero exit unless ``--allow-partial`` is given.
+``at-all-report.json``. The required M1 acceptance IDs are derived at runtime
+from the PRD bundle (``prd/Agentic-QE-PRDs.yaml`` — the single source of
+truth): every ``acceptance_tests[].id`` of the PRDs in milestones M0 and M1.
+All required IDs must be present and passed for a passing exit status;
+missing or failed required IDs are recorded in the report (never fabricated)
+and cause a nonzero exit unless ``--allow-partial`` is given.
 
 The combined report is deterministic: sources are processed in sorted
 filename order, cases are keyed by nodeid, and the lexicographically later
@@ -24,18 +26,17 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_BUNDLE = REPO_ROOT / "prd" / "Agentic-QE-PRDs.yaml"
 DEFAULT_REPORTS_DIR = REPO_ROOT / "docs" / "release"
 DEFAULT_OUTPUT = DEFAULT_REPORTS_DIR / "at-all-report.json"
 COMBINED_NAME = "at-all-report.json"
 
-# Canonical 24 M1 acceptance test IDs from prd/Agentic-QE-PRDs.yaml
-# (PRD-001 has 5, PRD-002 has 4, PRD-003/004/005 have 5 each).
-REQUIRED_AT_IDS: tuple[str, ...] = tuple(
-    f"AT-{prd:03d}-{seq:02d}"
-    for prd, count in ((1, 5), (2, 4), (3, 5), (4, 5), (5, 5))
-    for seq in range(1, count + 1)
-)
+# M1 release scope: the M0 blueprint PRD plus the M1 PRDs, per the bundle's
+# milestones section (m1-readiness §6 requires AT-001-01..AT-005-05).
+RELEASE_MILESTONES = ("M0", "M1")
 
 REPORT_NAME_RE = re.compile(r"^at-.+-report\.json$")
 AT_ID_PATTERN = re.compile(r"^AT-[0-9]{3}-[0-9]{2}$")
@@ -43,6 +44,70 @@ AT_ID_PATTERN = re.compile(r"^AT-[0-9]{3}-[0-9]{2}$")
 EXIT_OK = 0
 EXIT_ACCEPTANCE_UNMET = 1
 EXIT_INPUT_ERROR = 2
+
+
+def load_required_at_ids(bundle_path: Path) -> list[str]:
+    """Derive required M1 AT IDs from the PRD bundle.
+
+    Reads ``milestones`` to find the PRDs in the M0/M1 release scope and
+    returns their ``acceptance_tests[].id`` values sorted. Fails closed with
+    ``ValueError`` when the bundle is missing, unreadable, or malformed, so a
+    stale or derived-from-nothing gate can never pass silently.
+    """
+    try:
+        data = yaml.safe_load(bundle_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"unable to load PRD bundle {bundle_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{bundle_path}: PRD bundle must be a mapping")
+    prds = data.get("prds")
+    milestones = data.get("milestones")
+    if not isinstance(prds, list) or not isinstance(milestones, list):
+        raise ValueError(f"{bundle_path}: PRD bundle lacks prds/milestones lists")
+
+    prd_by_id: dict[str, dict[str, Any]] = {}
+    for prd in prds:
+        if isinstance(prd, dict) and isinstance(prd.get("id"), str):
+            prd_by_id[prd["id"]] = prd
+
+    release_prd_ids: list[str] = []
+    for milestone in milestones:
+        if not isinstance(milestone, dict):
+            raise ValueError(f"{bundle_path}: malformed milestone entry")
+        if milestone.get("id") not in RELEASE_MILESTONES:
+            continue
+        members = milestone.get("prds")
+        if not isinstance(members, list) or any(
+            not isinstance(pid, str) for pid in members
+        ):
+            raise ValueError(
+                f"{bundle_path}: malformed prds list for milestone "
+                f"{milestone.get('id')!r}"
+            )
+        release_prd_ids.extend(members)
+
+    at_ids: list[str] = []
+    for prd_id in release_prd_ids:
+        prd = prd_by_id.get(prd_id)
+        if prd is None:
+            raise ValueError(f"{bundle_path}: milestone references unknown {prd_id}")
+        tests = prd.get("acceptance_tests")
+        if not isinstance(tests, list):
+            raise ValueError(f"{bundle_path}: {prd_id} lacks acceptance_tests list")
+        for test in tests:
+            at_id = test.get("id") if isinstance(test, dict) else None
+            if not isinstance(at_id, str) or not AT_ID_PATTERN.match(at_id):
+                raise ValueError(
+                    f"{bundle_path}: {prd_id} has malformed acceptance test "
+                    f"id {at_id!r}"
+                )
+            at_ids.append(at_id)
+
+    if not at_ids:
+        raise ValueError(
+            f"{bundle_path}: no acceptance tests declared for {RELEASE_MILESTONES}"
+        )
+    return sorted(at_ids)
 
 
 def display_path(path: Path) -> str:
@@ -158,7 +223,7 @@ def build_entry(at_id: str, cases: dict[str, dict[str, str]]) -> dict[str, Any]:
 def aggregate(
     reports_dir: Path,
     *,
-    required_ids: Iterable[str] = REQUIRED_AT_IDS,
+    required_ids: Iterable[str],
 ) -> dict[str, Any]:
     """Build the combined acceptance report from every report in reports_dir."""
     sources = find_report_files(reports_dir)
@@ -230,6 +295,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
+        "--bundle",
+        type=Path,
+        default=DEFAULT_BUNDLE,
+        help=(
+            "PRD bundle YAML used to derive the required M1 AT IDs "
+            f"(default: {display_path(DEFAULT_BUNDLE)})"
+        ),
+    )
+    parser.add_argument(
         "--reports-dir",
         type=Path,
         default=DEFAULT_REPORTS_DIR,
@@ -259,7 +333,8 @@ def main(argv: list[str] | None = None) -> int:
     """Aggregate reports, write the combined report, and return the exit code."""
     args = parse_args(argv)
     try:
-        combined = aggregate(args.reports_dir)
+        required_ids = load_required_at_ids(args.bundle)
+        combined = aggregate(args.reports_dir, required_ids=required_ids)
     except ValueError as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR

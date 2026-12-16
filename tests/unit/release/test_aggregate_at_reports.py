@@ -2,20 +2,38 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+import yaml
+
 SCRIPT = Path("scripts/release/aggregate_at_reports.py")
 FIXTURE_REPORTS = Path("tests/fixtures/release/reports")
+BUNDLE = Path("prd/Agentic-QE-PRDs.yaml")
+REPO_ROOT_FROM_FILE = Path(__file__).resolve().parents[3]
 
-REQUIRED_IDS = [
-    f"AT-{prd:03d}-{seq:02d}"
-    for prd, count in ((1, 5), (2, 4), (3, 5), (4, 5), (5, 5))
-    for seq in range(1, count + 1)
-]
+
+def _load_aggregator_module() -> Any:
+    """Load the aggregator module by path without mutating sys.path."""
+    spec = importlib.util.spec_from_file_location(
+        "aggregate_at_reports_under_test",
+        REPO_ROOT_FROM_FILE / SCRIPT,
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+AGG = _load_aggregator_module()
+
+# Derived from the real PRD bundle at collection time — never hardcoded here.
+REQUIRED_IDS = AGG.load_required_at_ids(REPO_ROOT_FROM_FILE / BUNDLE)
 
 
 def run_aggregator(
@@ -235,12 +253,93 @@ def test_report_without_acceptance_tests_is_input_error(
 
 
 def test_aggregate_function_merges_skipped_status(repo_root: Path) -> None:
-    sys.path.insert(0, str(repo_root / "scripts"))
-    try:
-        from release.aggregate_at_reports import aggregate
-    finally:
-        sys.path.pop(0)
-    reports_dir = repo_root / FIXTURE_REPORTS
-    combined: dict[str, Any] = aggregate(reports_dir)
+    combined: dict[str, Any] = AGG.aggregate(
+        repo_root / FIXTURE_REPORTS, required_ids=REQUIRED_IDS
+    )
     assert combined["status"] == "failed"
     assert combined["summary"]["conflicts"] == 1
+
+
+def test_required_at_ids_match_bundle_milestones(repo_root: Path) -> None:
+    """Derived required set must equal an independent parse of the bundle."""
+    bundle = yaml.safe_load((repo_root / BUNDLE).read_text(encoding="utf-8"))
+    expected = sorted(
+        test["id"]
+        for milestone in bundle["milestones"]
+        if milestone["id"] in AGG.RELEASE_MILESTONES
+        for prd_id in milestone["prds"]
+        for test in next(p for p in bundle["prds"] if p["id"] == prd_id)[
+            "acceptance_tests"
+        ]
+    )
+    derived = AGG.load_required_at_ids(repo_root / BUNDLE)
+    assert derived == expected
+    assert derived == REQUIRED_IDS
+    assert len(derived) == 24
+    assert all(AGG.AT_ID_PATTERN.match(at_id) for at_id in derived)
+    assert {at_id[:6] for at_id in derived} == {
+        "AT-001",
+        "AT-002",
+        "AT-003",
+        "AT-004",
+        "AT-005",
+    }
+
+
+@pytest.mark.parametrize(
+    "bundle_data",
+    [
+        pytest.param(
+            {
+                "prds": [],
+                "milestones": [
+                    {"id": "M0", "prds": []},
+                    {"id": "M1", "prds": []},
+                ],
+            },
+            id="no-acceptance-tests-in-scope",
+        ),
+        pytest.param(
+            {
+                "prds": [{"id": "PRD-001", "acceptance_tests": []}],
+                "milestones": [{"id": "M1", "prds": ["PRD-404"]}],
+            },
+            id="milestone-references-unknown-prd",
+        ),
+        pytest.param(
+            {"prds": [], "milestones": "not-a-list"},
+            id="malformed-milestones",
+        ),
+        pytest.param(
+            {
+                "prds": [{"id": "PRD-001", "acceptance_tests": [{"id": "bad"}]}],
+                "milestones": [{"id": "M1", "prds": ["PRD-001"]}],
+            },
+            id="malformed-acceptance-test-id",
+        ),
+    ],
+)
+def test_required_at_ids_fail_closed_on_bad_bundle(
+    tmp_path: Path, bundle_data: dict[str, Any]
+) -> None:
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_text(yaml.safe_dump(bundle_data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        AGG.load_required_at_ids(bundle)
+
+
+def test_missing_bundle_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        AGG.load_required_at_ids(tmp_path / "absent.yaml")
+
+
+def test_cli_missing_bundle_is_input_error(repo_root: Path, tmp_path: Path) -> None:
+    proc = run_aggregator(
+        repo_root,
+        repo_root / FIXTURE_REPORTS,
+        tmp_path / "out.json",
+        "--bundle",
+        str(tmp_path / "absent.yaml"),
+    )
+    assert proc.returncode == 2
+    assert "unable to load PRD bundle" in proc.stderr
