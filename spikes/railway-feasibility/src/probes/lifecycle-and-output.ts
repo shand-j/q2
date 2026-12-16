@@ -267,15 +267,27 @@ export async function runSpike10(ctx: ProbeContext): Promise<CheckResult> {
 
     const lineCount = 150_000;
     const lineBytes = 65;
-    const emittedBytes = lineCount * lineBytes;
-    const seqScript = `import sys\nfor i in range(${lineCount}): sys.stdout.write(f"{i:08d}:" + "B"*56 + "\\n")\nsys.stdout.flush()\nsys.stderr.write("EMITTED=${emittedBytes}")\n`;
+    const emittedBytes = lineCount * (lineBytes + 1);
+    const seqScript = [
+      "import sys",
+      "total = 0",
+      `for i in range(${lineCount}):`,
+      '    chunk = f"{i:08d}:" + "B"*56 + "\\n"',
+      "    sys.stdout.write(chunk)",
+      "    total += len(chunk.encode('utf-8'))",
+      "sys.stdout.flush()",
+      "sys.stderr.write(f'EMITTED={total}')",
+    ].join("\n");
     const scrollHandle = sb.exec(["python3", "-c", seqScript].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" "), { maxOutputBytes: emittedBytes + 65_536 });
     const scrollSession = await scrollHandle.sessionName;
     const scrollResult = await scrollHandle;
+    const directReturnedBytes = Buffer.byteLength(scrollResult.stdout);
     const reconnected = await Sandbox.connect(sb.id, sdkAuth(ctx));
     const reattached = await reconnected.exec({ sessionName: scrollSession }, { maxOutputBytes: emittedBytes + 65_536 });
     const gapReport = analyzeSequenceLines(reattached.stdout, lineBytes, lineCount);
-    const emittedConfirmed = scrollResult.stderr.includes(`EMITTED=${emittedBytes}`);
+    const emittedMatch = /EMITTED=(\d+)/.exec(scrollResult.stderr)?.[1];
+    const actualEmittedBytes = emittedMatch === undefined ? null : Number(emittedMatch);
+    const emittedConfirmed = actualEmittedBytes === emittedBytes && directReturnedBytes === emittedBytes && !scrollResult.truncated;
     const scrollbackIncompleteIfGapped = classifyShardOutcome({
       exitCode: reattached.exitCode,
       expectedArtifacts: ["complete-scrollback"],
@@ -283,16 +295,17 @@ export async function runSpike10(ctx: ProbeContext): Promise<CheckResult> {
     });
     measurements.durableScrollbackObservation = {
       emittedBytes,
+      actualEmittedBytes,
       clientMaxOutputBytes: emittedBytes + 65_536,
-      directReturnedBytes: Buffer.byteLength(scrollResult.stdout),
+      directReturnedBytes,
       directTruncated: scrollResult.truncated,
       reattached: gapReport,
       scrollbackIncompleteIfGapped,
       note: "Durable scrollback retains ~8 MiB; any prefix/mid-stream gap is detected by sequence analysis and classified incomplete, while the 12 MiB file artifact remains byte-exact.",
     };
     assertions.push(
-      { name: "9.75 MB sequence probe emitted exact byte count", ok: emittedConfirmed, expected: `EMITTED=${emittedBytes}`, actual: scrollResult.stderr.trim() },
-      { name: "durable scrollback reattach returned output and any gap is explicitly detected and classified incomplete", ok: gapReport.receivedBytes > 0 && (gapReport.gapDetected ? scrollbackIncompleteIfGapped === "incomplete" : gapReport.receivedBytes === emittedBytes && gapReport.contiguous), expected: "lossless or explicit gap -> incomplete", actual: { gapDetected: gapReport.gapDetected, contiguous: gapReport.contiguous, receivedBytes: gapReport.receivedBytes, missingLines: gapReport.missingLines, classification: scrollbackIncompleteIfGapped } },
+      { name: "9.9 MB sequence probe emitted and streamed exact 66-byte-line byte count", ok: emittedConfirmed, expected: { emittedBytes, directReturnedBytes: emittedBytes, truncated: false }, actual: { emittedBytes: actualEmittedBytes, directReturnedBytes, truncated: scrollResult.truncated } },
+      { name: "durable scrollback reattach returned output and any gap is explicitly detected and classified incomplete", ok: gapReport.receivedBytes > 0 && (gapReport.gapDetected ? scrollbackIncompleteIfGapped === "incomplete" : gapReport.receivedBytes === emittedBytes && gapReport.receivedBytes === directReturnedBytes && gapReport.contiguous), expected: "lossless or explicit gap -> incomplete", actual: { gapDetected: gapReport.gapDetected, contiguous: gapReport.contiguous, receivedBytes: gapReport.receivedBytes, directReturnedBytes, missingLines: gapReport.missingLines, classification: scrollbackIncompleteIfGapped } },
     );
   } catch (error) {
     assertions.push({ name: "bounded output/artifact probe executed", ok: false, expected: "success", actual: error instanceof Error ? error.message : String(error) });
