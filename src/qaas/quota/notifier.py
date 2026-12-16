@@ -2,10 +2,72 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
+
+from qaas.contracts.redaction import REDACTED, redact_payload, redact_text
+
+_SUPPLEMENTAL_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (
+        re.compile(
+            r"(?i)\b(authorization\s*:\s*(?:basic|bearer)\s+)"
+            r"[A-Za-z0-9._~+/=-]+"
+        ),
+        rf"\g<1>{REDACTED}",
+    ),
+    (
+        re.compile(r"(?i)\b(basic\s+)[A-Za-z0-9+/=]{8,}"),
+        rf"\g<1>{REDACTED}",
+    ),
+    (
+        re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{4,}"),
+        rf"\g<1>{REDACTED}",
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
+            r"client[_-]?secret|token|password|passwd|secret)\s*[:=]\s*)"
+            r"(?:\"[^\"\s]*\"|'[^'\s]*'|[^\s\"';,]+)"
+        ),
+        rf"\g<1>{REDACTED}",
+    ),
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b"),
+        REDACTED,
+    ),
+    (
+        re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"),
+        REDACTED,
+    ),
+)
+
+
+def redact_secret_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Redact credential spans while preserving surrounding diagnostic text."""
+    if not isinstance(text, str) or not text:
+        return ""
+    redacted = redact_text(text, extra_secrets)
+    for pattern, replacement in _SUPPLEMENTAL_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    return redacted
+
+
+def redact_result(payload: Any, extra_secrets: Iterable[str] = ()) -> Any:
+    """Recursively redact a structured result payload before persistence."""
+    secrets = tuple(s for s in extra_secrets if s)
+    cleaned = redact_payload(payload, secrets)
+    if isinstance(cleaned, dict):
+        return {
+            key: redact_secret_text(value, secrets) if isinstance(value, str) else value
+            for key, value in cleaned.items()
+        }
+    if isinstance(cleaned, str):
+        return redact_secret_text(cleaned, secrets)
+    return cleaned
 
 
 @dataclass
@@ -22,17 +84,20 @@ class Notification:
 class LarkNotifier:
     """Send notifications through the official lark-cli bot identity."""
 
-    def __init__(self, chat_id: str, lark_cli: str | Path = "lark-cli") -> None:
-        """Initialize the notifier with a target chat and CLI path."""
+    def __init__(
+        self,
+        chat_id: str,
+        lark_cli: str | Path = "lark-cli",
+        extra_secrets: Iterable[str] = (),
+    ) -> None:
+        """Initialize the notifier with a target chat, CLI path, and secrets."""
         self.chat_id = chat_id
         self.lark_cli = str(lark_cli)
+        self.extra_secrets = tuple(s for s in extra_secrets if s)
 
     def _redact(self, text: str) -> str:
-        """Remove anything that looks like a secret from notification text."""
-        for token in ("eP9V", "Bearer ", "token="):
-            if token in text:
-                text = text.split(token)[0] + f"{token}<redacted>"
-        return text
+        """Remove credential spans from notification text without truncating."""
+        return redact_secret_text(text, self.extra_secrets)
 
     def send(self, notification: Notification) -> dict[str, Any]:
         """Send a text message to the configured chat.
@@ -41,7 +106,7 @@ class LarkNotifier:
             notification: The notification to send.
 
         Returns:
-            A dictionary with the CLI result and output.
+            A dictionary with the redacted CLI result and output.
         """
         content = self._redact(f"**{notification.title}**\n\n{notification.body}")
         cmd = [
@@ -68,14 +133,14 @@ class LarkNotifier:
             return {
                 "event_id": notification.event_id,
                 "returncode": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
+                "stdout": self._redact(result.stdout or ""),
+                "stderr": self._redact(result.stderr or ""),
             }
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {
                 "event_id": notification.event_id,
                 "returncode": -1,
-                "error": str(exc),
+                "error": self._redact(str(exc)),
             }
 
     def notify_scheduled(
@@ -84,11 +149,18 @@ class LarkNotifier:
         session_id: str,
         reset_at: str,
         job_id: str,
+        usage_percent: float | None = None,
     ) -> dict[str, Any]:
         """Notify Q2 Delivery that a resume has been scheduled."""
+        usage_line = (
+            f"Current usage: `{usage_percent:.1f}%`.\n"
+            if usage_percent is not None
+            else ""
+        )
         body = (
-            f"Session `{session_id}` is quota-paused.\n"
-            f"Estimated reset: `{reset_at}`.\n"
+            f"Session `{session_id}` is quota-paused or approaching a limit.\n"
+            f"{usage_line}"
+            f"Scheduled resume (reset + jitter): `{reset_at}`.\n"
             f"Resume job: `{job_id}`."
         )
         return self.send(
@@ -107,16 +179,16 @@ class LarkNotifier:
         job_id: str,
         result: dict[str, Any],
     ) -> dict[str, Any]:
-        """Notify Q2 Delivery that a resume job ran."""
+        """Notify Q2 Delivery that a resume job was verified."""
         body = (
-            f"Session `{session_id}` resume job `{job_id}` completed.\n"
-            f"Return code: `{result.get('returncode')}`.\n"
-            f"Timed out: `{result.get('timed_out', False)}`."
+            f"Session `{session_id}` resume job `{job_id}` verified.\n"
+            f"Method: `{result.get('method', 'unknown')}`.\n"
+            f"Goal status: `{result.get('goal_status', 'active')}`."
         )
         return self.send(
             Notification(
                 event_id=event_id,
-                title="Quota recovery: resume executed",
+                title="Quota recovery: resume verified",
                 body=body,
                 chat_id=self.chat_id,
             )
