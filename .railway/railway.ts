@@ -769,7 +769,6 @@ export function buildRailwayProject(
   const q2TeamOrchestrator = service("q2-team-orchestrator", {
     source: github("shand-j/q2", {
       rootDirectory: "services/q2-team-orchestrator",
-      branch: "main",
     }),
     start: "node dist/src/index.js",
     healthcheck: "/healthz",
