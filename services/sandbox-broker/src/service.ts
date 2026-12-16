@@ -1,0 +1,1901 @@
+import { createHash, randomUUID } from "node:crypto";
+import { buildEgressDenialProbeCommand, RUNNER_GID, RUNNER_UID } from "./bootstrap.js";
+import { canonicalSha256 } from "./canonical.js";
+import { CapacityController, type WorkloadDemand } from "./capacity.js";
+import { effectiveConcurrencyLimit, type BrokerConfig } from "./config.js";
+import type {
+  ArtifactManifestEntry,
+  ExecutionRecord,
+  HealthResult,
+  LogChunk,
+  OperationResult,
+  ProvisionIntent,
+  ResourceSize,
+  SandboxProvenance,
+  ShardAttemptRecord,
+  ShardRecord,
+  TerminalOutcome,
+} from "./contracts.js";
+import { CONTRACT_VERSION } from "./contracts.js";
+import { InMemoryTaskCredentialBroker, type TaskCredentialBroker } from "./credentials.js";
+import { BrokerError, safeErrorMessage } from "./errors.js";
+import {
+  compileExecutionRequest,
+  type CompiledShard,
+  type PolicyContext,
+} from "./policy.js";
+import type { LoadedRunnerProfile } from "./profiles.js";
+import {
+  ExecInterruptedError,
+  ExecNotStartedError,
+  RailwayConnectionError,
+  RailwayRateLimitError,
+  SandboxFailedError,
+  SandboxNotFoundError,
+  type ExecResult,
+  type SandboxClient,
+  type SandboxHandleLike,
+  type SandboxInfo,
+} from "./railway/types.js";
+import { FakeRailwayClient } from "./railway/fake-client.js";
+import {
+  mergeK6Summaries,
+  mergePlaywrightReports,
+  normalizePlaywrightReport,
+  type MergedK6Report,
+  type MergedPlaywrightReport,
+} from "./reports.js";
+import { RealRailwayClient } from "./railway/real-client.js";
+import { FileStateStore, StateStore } from "./store.js";
+
+const RECOVERABLE_STATES = new Set<ShardAttemptRecord["state"]>([
+  "queued",
+  "provisioning",
+  "bootstrapping",
+  "running",
+  "reconciling",
+  "unknown",
+]);
+const ACTIVE_STATES = new Set<ShardAttemptRecord["state"]>([
+  "queued",
+  "provisioning",
+  "bootstrapping",
+  "running",
+  "reconciling",
+]);
+const CLOCK_SKEW_MS = 10_000;
+
+export class CancelledError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "CancelledError";
+  }
+}
+
+interface ActiveHandle {
+  executionId: string;
+  shardKey: string;
+  attempt: number;
+  controller: AbortController;
+  handle: { kill(signal?: "TERM" | "KILL"): Promise<boolean> } | null;
+  cancelled: boolean;
+  killTimer: NodeJS.Timeout | null;
+}
+
+export interface StartExecutionResult {
+  execution: ExecutionRecord;
+  duplicate: boolean;
+}
+
+export interface ReconcileResult {
+  reconciled: Array<{ execution_id: string; shard_key: string; outcome: string | null }>;
+  adopted_sandboxes: Array<{ execution_id: string; shard_key: string; sandbox_id: string }>;
+  destroyed_orphans: string[];
+  still_unknown: Array<{ execution_id: string; shard_key: string }>;
+}
+
+export interface BrokerMetrics {
+  executions_started_total: number;
+  duplicate_starts_total: number;
+  sandboxes_created_total: number;
+  sandboxes_destroyed_total: number;
+  orphan_count: number;
+  quota_denials_total: number;
+  policy_rejections_total: number;
+  infrastructure_failures_total: number;
+  cancellations_total: number;
+  active_sandboxes: number;
+  peak_active_sandboxes: number;
+  queued_shards: number;
+}
+
+export type RunReport =
+  | ({ workload: "playwright" } & MergedPlaywrightReport)
+  | ({ workload: "k6" } & MergedK6Report)
+  | { workload: string; shards_reported: number; shards_total: number };
+
+class LogSink {
+  #tail: Promise<void> = Promise.resolve();
+  #error: unknown = null;
+  readonly #write: (stream: LogChunk["stream"], text: string) => Promise<void>;
+  readonly #onError: (error: unknown) => void;
+
+  constructor(
+    write: (stream: LogChunk["stream"], text: string) => Promise<void>,
+    onError: (error: unknown) => void,
+  ) {
+    this.#write = write;
+    this.#onError = onError;
+  }
+
+  push(stream: LogChunk["stream"], text: string): void {
+    if (this.#error) return;
+    this.#tail = this.#tail
+      .then(() => this.#write(stream, text))
+      .catch((error: unknown) => {
+        if (!this.#error) {
+          this.#error = error;
+          this.#onError(error);
+        }
+      });
+  }
+
+  async flush(): Promise<void> {
+    await this.#tail;
+    if (this.#error) {
+      throw this.#error;
+    }
+  }
+}
+
+export class BrokerService {
+  readonly config: BrokerConfig;
+  readonly client: SandboxClient;
+  readonly store: StateStore;
+  readonly policyContext: PolicyContext;
+  readonly capacity: CapacityController;
+  readonly credentials: TaskCredentialBroker;
+  readonly #activeHandles = new Map<string, ActiveHandle>();
+  readonly #inFlight = new Set<Promise<void>>();
+  readonly #logger: (event: Record<string, unknown>) => void;
+  #initialized = false;
+  #closing = false;
+  readonly metrics: BrokerMetrics = {
+    executions_started_total: 0,
+    duplicate_starts_total: 0,
+    sandboxes_created_total: 0,
+    sandboxes_destroyed_total: 0,
+    orphan_count: 0,
+    quota_denials_total: 0,
+    policy_rejections_total: 0,
+    infrastructure_failures_total: 0,
+    cancellations_total: 0,
+    active_sandboxes: 0,
+    peak_active_sandboxes: 0,
+    queued_shards: 0,
+  };
+
+  constructor(options: {
+    config: BrokerConfig;
+    profiles: Map<string, LoadedRunnerProfile>;
+    store: StateStore;
+    client?: SandboxClient;
+    credentials?: TaskCredentialBroker;
+    logger?: (event: Record<string, unknown>) => void;
+  }) {
+    this.config = options.config;
+    this.store = options.store;
+    if (
+      (this.config.productionMode || this.config.railwayMode === "railway") &&
+      !(this.store instanceof FileStateStore)
+    ) {
+      throw new BrokerError(
+        "STATE_UNAVAILABLE",
+        "Memory-only state is forbidden in railway/production mode; a durable FileStateStore is required",
+      );
+    }
+    this.policyContext = { config: options.config, profiles: options.profiles };
+    this.client =
+      options.client ??
+      (options.config.railwayMode === "fake"
+        ? new FakeRailwayClient({
+            killGraceMs: options.config.killGraceMs,
+            ...(options.config.fakeScenarios ? { scenarios: options.config.fakeScenarios } : {}),
+          })
+        : new RealRailwayClient({
+            token: options.config.railwayToken,
+            authType: options.config.railwayAuthType,
+            ...(options.config.railwayEnvironmentId
+              ? { environmentId: options.config.railwayEnvironmentId }
+              : {}),
+            endpoint: options.config.railwayEndpoint,
+            killGraceMs: options.config.killGraceMs,
+          }));
+    this.credentials = options.credentials ?? new InMemoryTaskCredentialBroker();
+    this.capacity = new CapacityController({
+      maxGlobal: effectiveConcurrencyLimit(options.config),
+      maxInstance: options.config.maxInstanceConcurrency,
+      maxSource: options.config.maxSourceConcurrency,
+      maxBrowsers: options.config.maxBrowsers,
+      maxLoadGenerators: options.config.maxLoadGenerators,
+      maxFuzzers: options.config.maxFuzzers,
+      maxTargetConcurrency: options.config.maxTargetConcurrency,
+    });
+    this.#logger = options.logger ?? (() => undefined);
+  }
+
+  async init(): Promise<void> {
+    if (this.#initialized) return;
+    await this.store.init();
+    this.#initialized = true;
+    const interrupted: Array<{ executionId: string; shardKey: string }> = [];
+    for (const execution of await this.store.listExecutions()) {
+      for (const shard of execution.shards) {
+        const attempt = latestAttempt(shard);
+        if (!attempt || !RECOVERABLE_STATES.has(attempt.state) || isTerminalOutcome(attempt.outcome)) {
+          continue;
+        }
+        await this.#setShardOutcome(execution.execution_id, shard.shard_key, attempt.attempt, {
+          state: "unknown",
+          outcome: "unknown",
+          classification: "unknown",
+          error_code: "UNKNOWN_OUTCOME",
+          message: attempt.sandbox_id
+            ? "Broker restarted while shard was active; reconciling persisted sandbox before any retry"
+            : "Broker restarted with an open provision intent; scanning Railway sandboxes before any retry",
+          retryable: false,
+        });
+        interrupted.push({ executionId: execution.execution_id, shardKey: shard.shard_key });
+      }
+    }
+    if (interrupted.length > 0 || this.client) {
+      await this.reconcile({
+        instance_id: this.config.instanceId,
+        reason: "startup_recovery",
+        include_orphans: true,
+      });
+    }
+  }
+
+  async waitForIdle(): Promise<void> {
+    for (let tick = 0; tick < 1000; tick += 1) {
+      if (this.#inFlight.size > 0) {
+        await Promise.allSettled([...this.#inFlight]);
+        continue;
+      }
+      if (this.capacity.activeCount === 0 && this.capacity.queuedCount === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (this.#inFlight.size === 0 && this.capacity.activeCount === 0 && this.capacity.queuedCount === 0) {
+          return;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new BrokerError("INFRASTRUCTURE_FAILURE", "Broker did not become idle within timeout");
+  }
+
+  async close(): Promise<void> {
+    this.#closing = true;
+    while (this.#inFlight.size > 0) {
+      await Promise.allSettled([...this.#inFlight]);
+    }
+    for (const active of this.#activeHandles.values()) {
+      if (active.killTimer) clearTimeout(active.killTimer);
+    }
+    this.#activeHandles.clear();
+    await this.store.close();
+  }
+
+  compile(rawBody: unknown): {
+    run_spec_sha256: string;
+    profile_id: string;
+    profile_version: string;
+    profile_digest: string;
+    suite_digest: string;
+    attempt: number;
+    shards: Array<{
+      ordinal: number;
+      total: number;
+      shard_key: string;
+      idempotency_key: string;
+      session_name: string;
+      egress_policy_sha256: string;
+      bootstrap_sha256: string;
+      argv: string[];
+      resource_size: ResourceSize;
+      network_isolation: "ISOLATED" | "PRIVATE";
+    }>;
+  } {
+    const compiled = this.#compileWithPolicyMetrics(rawBody);
+    return {
+      run_spec_sha256: compiled.runSpecSha256,
+      profile_id: compiled.profile.profile.profile_id,
+      profile_version: compiled.profile.profile.version,
+      profile_digest: compiled.profile.digest,
+      suite_digest: compiled.shards[0]?.suiteDigest ?? "",
+      attempt: compiled.attempt,
+      shards: compiled.shards.map((s) => ({
+        ordinal: s.ordinal,
+        total: s.total,
+        shard_key: s.shardKey,
+        idempotency_key: s.idempotencyKey,
+        session_name: s.sessionName,
+        egress_policy_sha256: s.egressPolicySha256,
+        bootstrap_sha256: canonicalSha256(s.bootstrapScript),
+        argv: s.argv,
+        resource_size: s.resourceSize,
+        network_isolation: s.egressPlan.networkIsolation,
+      })),
+    };
+  }
+
+  #compileWithPolicyMetrics(rawBody: unknown): ReturnType<typeof compileExecutionRequest> {
+    try {
+      return compileExecutionRequest(rawBody, this.policyContext);
+    } catch (error) {
+      if (error instanceof BrokerError && error.status === 429) {
+        this.metrics.quota_denials_total += 1;
+      } else if (error instanceof BrokerError && error.status === 403) {
+        this.metrics.policy_rejections_total += 1;
+      }
+      throw error;
+    }
+  }
+
+  async startExecution(rawBody: unknown): Promise<StartExecutionResult> {
+    const compiled = this.#compileWithPolicyMetrics(rawBody);
+    const normalized = compiled.request;
+    const { runSpec } = compiled;
+
+    const existing = await this.store.findByRunIdempotency(
+      this.config.instanceId,
+      runSpec.run_id,
+      runSpec.idempotency_key,
+      compiled.attempt,
+    );
+    if (existing) {
+      if (existing.run_spec_sha256 !== compiled.runSpecSha256 || existing.profile_digest !== compiled.profile.digest) {
+        throw new BrokerError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used with a different RunSpec");
+      }
+      this.metrics.duplicate_starts_total += 1;
+      return { execution: existing, duplicate: true };
+    }
+
+    let previousExecutionId = compiled.previousExecutionId;
+    if (compiled.attempt > 1) {
+      const previous = previousExecutionId
+        ? await this.store.getExecution(previousExecutionId)
+        : await this.store.findByRunIdempotency(
+            this.config.instanceId,
+            runSpec.run_id,
+            runSpec.idempotency_key,
+            compiled.attempt - 1,
+          );
+      if (!previous) {
+        throw new BrokerError(
+          "VALIDATION_FAILED",
+          "A prior attempt is required when starting attempt > 1",
+        );
+      }
+      previousExecutionId = previous.execution_id;
+      if (
+        previous.run_id !== runSpec.run_id ||
+        previous.run_spec_sha256 !== compiled.runSpecSha256 ||
+        previous.instance_id !== this.config.instanceId
+      ) {
+        throw new BrokerError("IDEMPOTENCY_CONFLICT", "previous_execution_id does not match run_id and RunSpec digest");
+      }
+      if (!isRetryableInfrastructureExecution(previous)) {
+        throw new BrokerError(
+          "RETRY_NOT_PERMITTED",
+          "Only terminal, retryable infrastructure_failed or incomplete runs may create linked retries; reconcile unknown runs first",
+        );
+      }
+    } else if (normalized.previous_execution_id) {
+      throw new BrokerError("VALIDATION_FAILED", "previous_execution_id is only valid for attempt > 1");
+    }
+
+    const executionId = `exec_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ExecutionRecord = {
+      execution_id: executionId,
+      instance_id: this.config.instanceId,
+      run_id: runSpec.run_id,
+      intent_id: runSpec.intent_id,
+      idempotency_key: runSpec.idempotency_key,
+      run_spec_sha256: compiled.runSpecSha256,
+      attempt: compiled.attempt,
+      previous_execution_id: previousExecutionId,
+      source_key: compiled.sourceKey,
+      source_revision: runSpec.source.revision,
+      dependencies: structuredClone(runSpec.environment.dependencies ?? []),
+      workload: compiled.profile.profile.workload,
+      profile_id: compiled.profile.profile.profile_id,
+      profile_version: compiled.profile.profile.version,
+      profile_digest: compiled.profile.digest,
+      state: "queued",
+      outcome: null,
+      complete: false,
+      missing_required: [],
+      cancellation_requested: false,
+      cancellation_reason: null,
+      created_at: now,
+      updated_at: now,
+      shards: compiled.shards.map((shard) => ({
+        shard_key: shard.shardKey,
+        ordinal: shard.ordinal,
+        total: shard.total,
+        suite_digest: shard.suiteDigest,
+        current_attempt: compiled.attempt,
+        state: "queued",
+        outcome: null,
+        parameters: shard.parameters,
+        attempts: [
+          {
+            attempt: compiled.attempt,
+            shard_key: shard.shardKey,
+            idempotency_key: shard.idempotencyKey,
+            state: "queued",
+            outcome: null,
+            classification: null,
+            error_code: null,
+            message: null,
+            retryable: false,
+            retry_of_execution_id: previousExecutionId,
+            provision_intent: null,
+            sandbox_id: null,
+            session_name: shard.sessionName,
+            exit_code: null,
+            timed_out: false,
+            truncated: false,
+            started_at: now,
+            ended_at: null,
+            artifacts: [],
+            missing_evidence: [],
+            egress_denials: 0,
+            provenance: null,
+          },
+        ],
+      })),
+    };
+    await this.store.insertExecution(record);
+    await this.#log(executionId, "", compiled.attempt, "broker", "execution accepted and persisted");
+    this.metrics.executions_started_total += 1;
+    for (const shard of compiled.shards) {
+      await this.#scheduleShard(executionId, shard);
+    }
+    const current = await this.store.getExecution(executionId);
+    return { execution: current ?? record, duplicate: false };
+  }
+
+  async getExecution(id: string): Promise<ExecutionRecord> {
+    const record = await this.store.getExecution(id);
+    if (!record) {
+      throw new BrokerError("EXECUTION_NOT_FOUND", `Execution ${id} not found`);
+    }
+    return record;
+  }
+
+  async findExecutionByIdentity(identity: {
+    instance_id: string;
+    run_id: string;
+    idempotency_key: string;
+    attempt: number;
+    shard_id?: string | null;
+  }): Promise<ExecutionRecord> {
+    if (identity.instance_id !== this.config.instanceId) {
+      throw new BrokerError("CROSS_ENGAGEMENT", "Identity instance_id does not match broker engagement");
+    }
+    const record = await this.store.findByRunIdempotency(
+      identity.instance_id,
+      identity.run_id,
+      identity.idempotency_key,
+      identity.attempt,
+    );
+    if (!record) {
+      throw new BrokerError("EXECUTION_NOT_FOUND", "No execution recorded for the given identity");
+    }
+    return record;
+  }
+
+  async listShards(id: string): Promise<ShardRecord[]> {
+    const record = await this.getExecution(id);
+    return record.shards;
+  }
+
+  async getRunReport(id: string): Promise<RunReport> {
+    const record = await this.getExecution(id);
+    const total = record.shards[0]?.total ?? record.shards.length;
+    if (record.workload === "playwright") {
+      const reports = record.shards.flatMap((shard) => {
+        const data = latestAttempt(shard)?.report_data?.["playwright_json"];
+        if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+        return [normalizePlaywrightReport(data as Record<string, unknown>, shard.ordinal, total)];
+      });
+      return { workload: "playwright", ...mergePlaywrightReports(reports, total) };
+    }
+    if (record.workload === "k6") {
+      const summaries = record.shards.flatMap((shard) => {
+        const data = latestAttempt(shard)?.report_data?.["k6_summary"];
+        return data && typeof data === "object" && !Array.isArray(data)
+          ? [data as Record<string, unknown>]
+          : [];
+      });
+      return {
+        workload: "k6",
+        ...mergeK6Summaries(summaries, { expectedInstances: total }),
+      };
+    }
+    const reported = record.shards.filter((shard) => {
+      const data = latestAttempt(shard)?.report_data?.["junit_xml"];
+      return typeof data === "string" && data.length > 0;
+    }).length;
+    return { workload: record.workload, shards_reported: reported, shards_total: total };
+  }
+
+  fakeDebugSandboxes(): unknown {
+    if (this.config.railwayMode !== "fake" || this.config.productionMode || !(this.client instanceof FakeRailwayClient)) {
+      throw new BrokerError("EXECUTION_NOT_FOUND", "Route not found");
+    }
+    return {
+      stats: structuredClone(this.client.stats),
+      sandboxes: this.client.debugSnapshot(),
+    };
+  }
+
+  async getLogs(
+    id: string,
+    query: { shardKey?: string; afterSequence?: number; limit?: number } = {},
+  ): Promise<LogChunk[]> {
+    return this.store.getLogs(id, query);
+  }
+
+  async cancelExecution(id: string, reason: string, termGraceMs?: number): Promise<ExecutionRecord> {
+    const record = await this.getExecution(id);
+    if (record.instance_id !== this.config.instanceId) {
+      throw new BrokerError("CROSS_ENGAGEMENT", "Execution belongs to another engagement");
+    }
+    if (record.state === "terminal") {
+      return record;
+    }
+    await this.store.updateExecution(id, (draft) => {
+      draft.cancellation_requested = true;
+      draft.cancellation_reason = reason;
+    });
+    await this.#log(id, "", record.attempt, "broker", `cancellation requested: ${reason}`);
+    this.metrics.cancellations_total += 1;
+    const graceMs = termGraceMs ?? this.config.killGraceMs;
+    const removed = this.capacity.cancelQueued(id);
+    if (removed > 0) {
+      await this.store.updateExecution(id, (draft) => {
+        for (const shard of draft.shards) {
+          if (shard.state === "queued") {
+            const attempt = latestAttempt(shard);
+            if (attempt) {
+              Object.assign(attempt, {
+                state: "cancelled",
+                outcome: "cancelled",
+                classification: "product_failure",
+                error_code: null,
+                message: `Cancelled before start: ${reason}`,
+                ended_at: new Date().toISOString(),
+              });
+            }
+            shard.state = "cancelled";
+            shard.outcome = "cancelled";
+          }
+        }
+        this.#refreshExecutionSummary(draft);
+      });
+    }
+    await this.credentials.revokeForExecution(id);
+    const kills: Array<Promise<void>> = [];
+    for (const active of this.#activeHandles.values()) {
+      if (active.executionId !== id || active.cancelled) continue;
+      active.cancelled = true;
+      active.controller.abort(new CancelledError(reason));
+      const handle = active.handle;
+      if (handle) {
+        kills.push(
+          (async () => {
+            await handle.kill("TERM");
+            active.killTimer = setTimeout(() => {
+              void handle.kill("KILL").catch((error: unknown) => {
+                this.#logger({ level: "warn", event: "kill_signal_failed", execution_id: id, error: safeErrorMessage(error) });
+              });
+            }, graceMs);
+            active.killTimer.unref();
+          })(),
+        );
+      }
+    }
+    await Promise.all(kills);
+    return this.getExecution(id);
+  }
+
+  async reconcile(rawBody: unknown): Promise<ReconcileResult> {
+    if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
+      throw new BrokerError("VALIDATION_FAILED", "Reconcile request must be an object");
+    }
+    const body = rawBody as Record<string, unknown>;
+    const allowed = new Set(["instance_id", "execution_id", "include_orphans", "reason"]);
+    for (const key of Object.keys(body)) {
+      if (!allowed.has(key)) {
+        throw new BrokerError("VALIDATION_FAILED", `Unknown reconcile field '${key}'`);
+      }
+    }
+    if (body["instance_id"] !== this.config.instanceId) {
+      throw new BrokerError("CROSS_ENGAGEMENT", "Reconcile instance_id mismatch");
+    }
+    const executionId = typeof body["execution_id"] === "string" ? body["execution_id"] : undefined;
+    const includeOrphans = body["include_orphans"] ?? true;
+    if (typeof includeOrphans !== "boolean") {
+      throw new BrokerError("VALIDATION_FAILED", "include_orphans must be a boolean");
+    }
+    const executions = await this.store.listExecutions();
+    const targets = executions.filter((e) => !executionId || e.execution_id === executionId);
+    if (executionId && targets.length === 0) {
+      throw new BrokerError("EXECUTION_NOT_FOUND", `Execution ${executionId} not found`);
+    }
+    const result: ReconcileResult = {
+      reconciled: [],
+      adopted_sandboxes: [],
+      destroyed_orphans: [],
+      still_unknown: [],
+    };
+
+    if (includeOrphans) {
+      await this.#reconcileRemoteSandboxes(targets, result);
+    }
+
+    const refreshedTargets = (await this.store.listExecutions()).filter(
+      (e) => !executionId || e.execution_id === executionId,
+    );
+    for (const execution of refreshedTargets) {
+      for (const shard of execution.shards) {
+        const attempt = latestAttempt(shard);
+        if (!attempt) continue;
+        if (attempt.state === "unknown" || attempt.state === "reconciling" || attempt.outcome === "unknown") {
+          await this.reconcileShard(execution.execution_id, shard.shard_key);
+          const updated = await this.getExecution(execution.execution_id);
+          const updatedShard = updated.shards.find((s) => s.shard_key === shard.shard_key);
+          const updatedAttempt = updatedShard ? latestAttempt(updatedShard) : undefined;
+          if (!updatedShard || updatedShard.state === "unknown" || updatedAttempt?.outcome === "unknown") {
+            result.still_unknown.push({ execution_id: execution.execution_id, shard_key: shard.shard_key });
+          } else {
+            result.reconciled.push({
+              execution_id: execution.execution_id,
+              shard_key: shard.shard_key,
+              outcome: updatedShard.outcome,
+            });
+          }
+        }
+      }
+    }
+    this.#syncCapacityMetrics();
+    return result;
+  }
+
+  #syncCapacityMetrics(): void {
+    this.metrics.active_sandboxes = this.capacity.activeCount;
+    this.metrics.peak_active_sandboxes = Math.max(
+      this.metrics.peak_active_sandboxes,
+      this.capacity.activeCount,
+    );
+    this.metrics.queued_shards = this.capacity.queuedCount;
+  }
+
+  async #listAllRemoteSandboxes(): Promise<SandboxInfo[]> {
+    const all: SandboxInfo[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < 200; page += 1) {
+      const response = await this.client.list({ first: 50, ...(after ? { after } : {}) });
+      all.push(...response.items);
+      if (!response.nextCursor) {
+        return all;
+      }
+      after = response.nextCursor;
+    }
+    throw new BrokerError("MALFORMED_RESPONSE", "Sandbox list pagination exceeded 200 pages");
+  }
+
+  async #reconcileRemoteSandboxes(executions: ExecutionRecord[], result: ReconcileResult): Promise<void> {
+    const remote = await this.#listAllRemoteSandboxes();
+    const remoteById = new Map(remote.map((item) => [item.id, item]));
+    const liveTrackedIds = new Set<string>();
+    const openIntents: Array<{ execution: ExecutionRecord; shard: ShardRecord; attempt: ShardAttemptRecord }> = [];
+
+    for (const execution of executions) {
+      for (const shard of execution.shards) {
+        for (const attempt of shard.attempts) {
+          if (attempt.sandbox_id && attempt.provenance && !attempt.provenance.destroyed) {
+            if (ACTIVE_STATES.has(attempt.state)) {
+              liveTrackedIds.add(attempt.sandbox_id);
+            }
+          }
+          if (
+            attempt.provision_intent &&
+            (attempt.provision_intent.state === "intended" || attempt.provision_intent.state === "creating") &&
+            !attempt.sandbox_id
+          ) {
+            openIntents.push({ execution, shard, attempt });
+          }
+        }
+      }
+    }
+
+    for (const { execution, shard, attempt } of openIntents) {
+      const intent = attempt.provision_intent;
+      if (!intent) continue;
+      const matches = remote.filter((item) => {
+        if (item.status === "DESTROYED" || item.status === "DESTROYING") return false;
+        if (item.labels?.["qaas.provision_intent_id"]) {
+          return item.labels["qaas.provision_intent_id"] === intent.intent_id;
+        }
+        const createdMs = Date.parse(item.createdAt);
+        const intentMs = Date.parse(intent.created_at);
+        return (
+          item.image === intent.image &&
+          item.networkIsolation === intent.network_isolation &&
+          Number.isFinite(createdMs) &&
+          createdMs >= intentMs - CLOCK_SKEW_MS
+        );
+      });
+      if (matches.length === 1) {
+        const adopted = matches[0];
+        if (!adopted) continue;
+        await this.#adoptSandbox(execution.execution_id, shard.shard_key, attempt.attempt, intent, adopted);
+        liveTrackedIds.add(adopted.id);
+        result.adopted_sandboxes.push({
+          execution_id: execution.execution_id,
+          shard_key: shard.shard_key,
+          sandbox_id: adopted.id,
+        });
+      } else if (matches.length > 1) {
+        this.#logger({
+          level: "warn",
+          event: "ambiguous_orphan_match",
+          execution_id: execution.execution_id,
+          shard_key: shard.shard_key,
+          candidates: matches.map((m) => m.id),
+        });
+      } else if (Date.now() - Date.parse(intent.created_at) > 30_000) {
+        await this.#setShardOutcome(execution.execution_id, shard.shard_key, attempt.attempt, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "infrastructure_failure",
+          error_code: "INFRASTRUCTURE_FAILURE",
+          message: "Authoritative Railway sandbox list confirmed no VM exists for provision intent; safe to retry",
+          retryable: true,
+          provision_intent: { ...intent, state: "destroyed" },
+        });
+      }
+    }
+
+    for (const item of remote) {
+      if (item.status === "DESTROYED" || item.status === "DESTROYING") continue;
+      if (liveTrackedIds.has(item.id)) continue;
+      try {
+        const handle = await this.client.connect(item.id);
+        await handle.destroy();
+        this.metrics.sandboxes_destroyed_total += 1;
+        this.metrics.orphan_count += 1;
+        result.destroyed_orphans.push(item.id);
+        await this.#markSandboxDestroyedById(item.id);
+        this.#logger({
+          level: "warn",
+          event: "orphan_sandbox_destroyed",
+          sandbox_id: item.id,
+          image: item.image,
+        });
+      } catch (error) {
+        if (error instanceof SandboxNotFoundError) {
+          await this.#markSandboxDestroyedById(item.id);
+        } else {
+          this.#logger({
+            level: "error",
+            event: "orphan_destroy_failed",
+            sandbox_id: item.id,
+            error: safeErrorMessage(error),
+          });
+        }
+      }
+    }
+  }
+
+  async #adoptSandbox(
+    executionId: string,
+    shardKey: string,
+    attemptNumber: number,
+    intent: ProvisionIntent,
+    remote: SandboxInfo,
+  ): Promise<void> {
+    const execution = await this.getExecution(executionId);
+    const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
+    if (!profile) return;
+    const provenance: SandboxProvenance = {
+      sandbox_id: remote.id,
+      provision_intent_id: intent.intent_id,
+      image: intent.image,
+      region: remote.region,
+      resource_size: intent.resource_size,
+      network_isolation: intent.network_isolation,
+      runner_uid: -1,
+      runner_gid: -1,
+      egress_policy_sha256: intent.egress_policy_sha256,
+      egress_ruleset_sha256: null,
+      toolchain: structuredClone(profile.toolchain),
+      dependencies: structuredClone(execution.dependencies),
+      source_revision: execution.source_revision,
+      suite_digest: execution.shards.find((s) => s.shard_key === shardKey)?.suite_digest ?? "",
+      destroyed: false,
+      variations: ["sandbox adopted from write-ahead intent after restart"],
+    };
+    await this.store.updateExecution(executionId, (draft) => {
+      const shard = draft.shards.find((s) => s.shard_key === shardKey);
+      const attempt = shard?.attempts.find((a) => a.attempt === attemptNumber);
+      if (!shard || !attempt) return;
+      attempt.sandbox_id = remote.id;
+      attempt.session_name = intent.session_name;
+      attempt.provision_intent = { ...intent, state: "bound" };
+      attempt.provenance = provenance;
+      shard.state = "unknown";
+      shard.outcome = "unknown";
+      attempt.state = "unknown";
+      attempt.outcome = "unknown";
+      draft.state = "reconciling";
+      draft.outcome = "unknown";
+    });
+  }
+
+  async reconcileShard(executionId: string, shardKey: string): Promise<void> {
+    const execution = await this.getExecution(executionId);
+    const shard = execution.shards.find((s) => s.shard_key === shardKey);
+    const attempt = shard ? latestAttempt(shard) : undefined;
+    if (!shard || !attempt) return;
+    if (!attempt.sandbox_id) {
+      if (attempt.provision_intent && attempt.provision_intent.state !== "destroyed") {
+        const adoption: ReconcileResult = {
+          reconciled: [],
+          adopted_sandboxes: [],
+          destroyed_orphans: [],
+          still_unknown: [],
+        };
+        await this.#reconcileRemoteSandboxes([execution], adoption);
+        const adopted = (await this.getExecution(executionId)).shards.find((s) => s.shard_key === shardKey);
+        const adoptedAttempt = adopted ? latestAttempt(adopted) : undefined;
+        if (adoptedAttempt?.sandbox_id) {
+          await this.reconcileShard(executionId, shardKey);
+          return;
+        }
+      }
+      await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
+        state: "unknown",
+        outcome: "unknown",
+        classification: "unknown",
+        error_code: "UNKNOWN_OUTCOME",
+        message: "No sandbox identity is bound to this attempt after remote list reconciliation",
+        retryable: false,
+      });
+      return;
+    }
+    const sandboxId = attempt.sandbox_id;
+    await this.store.updateExecution(executionId, (draft) => {
+      const s = draft.shards.find((item) => item.shard_key === shardKey);
+      if (s) {
+        s.state = "reconciling";
+        const a = latestAttempt(s);
+        if (a) a.state = "reconciling";
+        this.#refreshExecutionSummary(draft);
+      }
+    });
+
+    let sandbox: SandboxHandleLike | null = null;
+    try {
+      sandbox = await this.client.connect(sandboxId);
+      await sandbox.refresh();
+      const sessions = await sandbox.sessions();
+      const session = attempt.session_name
+        ? sessions?.find((s) => s.name === attempt.session_name)
+        : sessions?.find((s) => s.command.includes("# qaas-runner-exec-v1"));
+      if (!attempt.session_name && session) {
+        await this.store.updateExecution(executionId, (draft) => {
+          const a = draft.shards.find((s) => s.shard_key === shardKey)?.attempts.find((x) => x.attempt === attempt.attempt);
+          if (a) a.session_name = session.name;
+        });
+      }
+      let result: ExecResult | null = null;
+      if (session?.running) {
+        const handle = sandbox.reattach(session.name, {
+          resumeFromLastRead: true,
+          captureOutput: true,
+          maxOutputBytes: 1024 * 1024,
+          signal: undefined,
+        });
+        result = await handle;
+      } else if (session && !session.running) {
+        result = {
+          exitCode: session.exitCode,
+          stdout: "",
+          stderr: "",
+          truncated: false,
+          timedOut: false,
+        };
+      }
+      const hasResult = await this.#fileExists(sandbox, "/qaas/out/result.json");
+      if (result || hasResult) {
+        await this.#finalizeFromSandbox(
+          executionId,
+          shardKey,
+          attempt.attempt,
+          sandbox,
+          result ?? { exitCode: null, stdout: "", stderr: "", truncated: false, timedOut: false },
+        );
+      } else {
+        await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
+          state: "incomplete",
+          outcome: "incomplete",
+          classification: "infrastructure_failure",
+          error_code: "INFRASTRUCTURE_FAILURE",
+          message: "Worker/sandbox lost before producing result.json; no test result exists",
+          retryable: true,
+          exit_code: null,
+          missing_evidence: ["result_json"],
+        });
+      }
+    } catch (error) {
+      const message =
+        error instanceof SandboxNotFoundError
+          ? "Sandbox no longer exists and no result was recovered; outcome unknown"
+          : `Reconciliation incomplete: ${safeErrorMessage(error)}`;
+      await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
+        state: "unknown",
+        outcome: "unknown",
+        classification: "unknown",
+        error_code: "UNKNOWN_OUTCOME",
+        message,
+        retryable: false,
+      });
+    } finally {
+      if (sandbox) {
+        await this.#destroySandbox(executionId, shardKey, attempt.attempt, sandbox);
+      }
+    }
+  }
+
+  async #scheduleShard(executionId: string, shard: CompiledShard): Promise<void> {
+    const execution = await this.getExecution(executionId);
+    const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
+    if (!profile) {
+      throw new BrokerError("PROFILE_NOT_FOUND", `Profile ${execution.profile_id} missing`);
+    }
+    const demand: WorkloadDemand = {
+      executionId,
+      shardKey: shard.shardKey,
+      instanceId: execution.instance_id,
+      sourceKey: execution.source_key,
+      workload: profile.workload,
+      browsers: profile.workload === "playwright" ? Number(shard.parameters["workers"] ?? 1) : 0,
+      loadGenerators: profile.workload === "k6" ? 1 : 0,
+      fuzzers: profile.workload === "security" || profile.workload === "api_contract" ? 1 : 0,
+      targets: shard.targetHost ? [`${shard.targetHost}:${String(shard.targetPort ?? 443)}`] : [],
+      vus: Number(shard.parameters["vus"] ?? 0),
+      rps: Number(shard.parameters["rate_limit"] ?? 0),
+      ceilings: {
+        browsers: profile.ceilings.browsers,
+        loadGenerators: profile.ceilings.load_generators,
+        fuzzers: profile.ceilings.fuzzers,
+        maxVus: profile.ceilings.max_vus,
+        maxRps: profile.ceilings.max_rps,
+      },
+    };
+    try {
+      this.capacity.enqueue(demand, async () => {
+        if (this.#closing) return;
+        const task = this.#executeShard(executionId, shard);
+        this.#inFlight.add(task);
+        try {
+          await task;
+        } finally {
+          this.#inFlight.delete(task);
+        }
+      });
+    } catch (error) {
+      if (error instanceof BrokerError && error.code === "WORKLOAD_CEILING_EXCEEDED") {
+        this.metrics.quota_denials_total += 1;
+        await this.#setShardOutcome(executionId, shard.shardKey, execution.attempt, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "provider_throttle",
+          error_code: "WORKLOAD_CEILING_EXCEEDED",
+          message: error.message,
+          retryable: true,
+        });
+        return;
+      }
+      throw error;
+    }
+    this.#syncCapacityMetrics();
+  }
+
+  async #executeShard(executionId: string, shard: CompiledShard): Promise<void> {
+    const execution = await this.getExecution(executionId);
+    const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
+    if (!profile) return;
+    const attemptNumber = execution.attempt;
+    const key = `${executionId}:${shard.shardKey}`;
+    if (execution.cancellation_requested) {
+      await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+        state: "cancelled",
+        outcome: "cancelled",
+        classification: "product_failure",
+        error_code: null,
+        message: `Cancelled before provisioning: ${execution.cancellation_reason ?? "cancelled"}`,
+        retryable: false,
+      });
+      return;
+    }
+
+    await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+      state: "provisioning",
+      outcome: null,
+    });
+    let sandbox: SandboxHandleLike | null = null;
+    let failedSandboxId: string | null = null;
+    let active: ActiveHandle | null = null;
+    let keepForReconcile = false;
+    const intentId = `intent_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const intent: ProvisionIntent = {
+      intent_id: intentId,
+      idempotency_key: shard.idempotencyKey,
+      execution_id: executionId,
+      shard_key: shard.shardKey,
+      attempt: attemptNumber,
+      profile_digest: execution.profile_digest,
+      image: profile.image,
+      region: shard.region,
+      network_isolation: shard.egressPlan.networkIsolation,
+      resource_size: shard.resourceSize,
+      egress_policy_sha256: shard.egressPolicySha256,
+      session_name: shard.sessionName,
+      state: "intended",
+      created_at: now,
+    };
+
+    try {
+      await this.store.updateExecution(executionId, (draft) => {
+        const a = draft.shards.find((s) => s.shard_key === shard.shardKey)?.attempts.find((x) => x.attempt === attemptNumber);
+        if (a) a.provision_intent = structuredClone(intent);
+      });
+      await this.#log(executionId, shard.shardKey, attemptNumber, "broker", `write-ahead provision intent ${intentId} persisted`);
+
+      await this.store.updateExecution(executionId, (draft) => {
+        const a = draft.shards.find((s) => s.shard_key === shard.shardKey)?.attempts.find((x) => x.attempt === attemptNumber);
+        if (a?.provision_intent) a.provision_intent.state = "creating";
+      });
+
+      sandbox = await this.client.create({
+        image: profile.image,
+        resources: { cpu: profile.resources.cpu, memoryGB: profile.resources.memoryGB },
+        ...(shard.region ? { region: shard.region } : {}),
+        idleTimeoutMinutes: this.config.idleTimeoutMinutes,
+        networkIsolation: shard.egressPlan.networkIsolation,
+        env: {
+          ...shard.sandboxEnv,
+          QAAS_EXECUTION_ID: executionId,
+          QAAS_PROVISION_INTENT_ID: intentId,
+        },
+        intentId,
+        idempotencyKey: shard.idempotencyKey,
+      });
+      this.metrics.sandboxes_created_total += 1;
+      const provenance: SandboxProvenance = {
+        sandbox_id: sandbox.id,
+        provision_intent_id: intentId,
+        image: profile.image,
+        region: sandbox.region,
+        resource_size: shard.resourceSize,
+        network_isolation: sandbox.networkIsolation,
+        runner_uid: -1,
+        runner_gid: -1,
+        egress_policy_sha256: shard.egressPolicySha256,
+        egress_ruleset_sha256: null,
+        toolchain: structuredClone(profile.toolchain),
+        dependencies: structuredClone(execution.dependencies),
+        source_revision: execution.source_revision,
+        suite_digest: shard.suiteDigest,
+        destroyed: false,
+        variations: [],
+      };
+      await this.store.updateExecution(executionId, (draft) => {
+        const s = draft.shards.find((item) => item.shard_key === shard.shardKey);
+        const a = s?.attempts.find((item) => item.attempt === attemptNumber);
+        if (a) {
+          a.sandbox_id = sandbox?.id ?? null;
+          a.session_name = shard.sessionName;
+          a.provision_intent = { ...intent, state: "bound" };
+          a.provenance = structuredClone(provenance);
+        }
+      });
+      await this.#log(executionId, shard.shardKey, attemptNumber, "broker", `fresh sandbox ${sandbox.id} provisioned`);
+
+      await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+        state: "bootstrapping",
+        outcome: null,
+      });
+      const bootResult = await sandbox.exec(shard.bootstrapScript, {
+        cwd: "/",
+        timeoutSec: 180,
+        maxOutputBytes: 65536,
+        captureOutput: true,
+        ephemeral: true,
+      });
+      if (bootResult.exitCode !== 0) {
+        throw new BrokerError(
+          "INFRASTRUCTURE_FAILURE",
+          `Sandbox root bootstrap failed with exit code ${String(bootResult.exitCode)}: ${bootResult.stderr.slice(0, 200)}`,
+        );
+      }
+      await this.#verifyEgressProof(executionId, shard.shardKey, attemptNumber, sandbox, provenance);
+
+      const controller = new AbortController();
+      active = {
+        executionId,
+        shardKey: shard.shardKey,
+        attempt: attemptNumber,
+        controller,
+        handle: null,
+        cancelled: execution.cancellation_requested,
+        killTimer: null,
+      };
+      this.#activeHandles.set(key, active);
+      const sink = new LogSink(
+        async (stream, text) => {
+          await this.#log(executionId, shard.shardKey, attemptNumber, stream, text);
+        },
+        () => {
+          controller.abort(new BrokerError("STATE_UNAVAILABLE", "Durable log persistence failed; aborting shard"));
+        },
+      );
+
+      await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+        state: "running",
+        outcome: null,
+      });
+      const handle = sandbox.exec(shard.runnerCommand, {
+        cwd: "/",
+        env: {},
+        timeoutSec: profile.timeout_sec,
+        maxOutputBytes: profile.max_output_bytes,
+        captureOutput: true,
+        ephemeral: false,
+        sessionName: shard.sessionName,
+        signal: controller.signal,
+        onStdout: (chunk) => sink.push("stdout", chunk),
+        onStderr: (chunk) => sink.push("stderr", chunk),
+      });
+      active.handle = handle;
+      if (active.cancelled) {
+        controller.abort(new CancelledError(execution.cancellation_reason ?? "cancelled"));
+        await handle.kill("TERM");
+        active.killTimer = setTimeout(() => {
+          void handle.kill("KILL").catch((error: unknown) => {
+            this.#logger({ level: "warn", event: "kill_signal_failed", execution_id: executionId, error: safeErrorMessage(error) });
+          });
+        }, this.config.killGraceMs);
+        active.killTimer.unref();
+      }
+      const result = await handle;
+      await sink.flush();
+      await this.#finalizeFromSandbox(executionId, shard.shardKey, attemptNumber, sandbox, result);
+    } catch (error) {
+      if (error instanceof SandboxFailedError) {
+        failedSandboxId = error.id;
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "infrastructure_failure",
+          error_code: "INFRASTRUCTURE_FAILURE",
+          message: `Sandbox provisioning failed: ${error.reason ?? error.status}`,
+          retryable: true,
+        });
+      } else if (error instanceof ExecNotStartedError) {
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "infrastructure_failure",
+          error_code: "INFRASTRUCTURE_FAILURE",
+          message: `Exec failed before command start: ${safeErrorMessage(error)}`,
+          retryable: true,
+        });
+      } else if (error instanceof CancelledError || (active?.cancelled && error === active.controller.signal.reason)) {
+        if (sandbox) {
+          await this.#finalizeCancelled(executionId, shard.shardKey, attemptNumber, sandbox);
+        } else {
+          await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+            state: "cancelled",
+            outcome: "cancelled",
+            classification: "product_failure",
+            error_code: null,
+            message: `Cancelled: ${safeErrorMessage(error)}`,
+            retryable: false,
+          });
+        }
+      } else if (error instanceof ExecInterruptedError || error instanceof RailwayConnectionError) {
+        if (error instanceof ExecInterruptedError) {
+          if (error.stdout) await this.#log(executionId, shard.shardKey, attemptNumber, "stdout", error.stdout);
+          if (error.stderr) await this.#log(executionId, shard.shardKey, attemptNumber, "stderr", error.stderr);
+        }
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "unknown",
+          outcome: "unknown",
+          classification: "unknown",
+          error_code: "UNKNOWN_OUTCOME",
+          message: sandbox
+            ? "Exec connection interrupted; reconciling persisted session and result.json before any retry"
+            : "Sandbox create connection interrupted; reconciling write-ahead intent via paginated sandbox list before any retry",
+          retryable: false,
+        });
+        keepForReconcile = true;
+        await this.reconcileShard(executionId, shard.shardKey);
+      } else if (error instanceof BrokerError && error.code === "STATE_UNAVAILABLE") {
+        this.metrics.infrastructure_failures_total += 1;
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "infrastructure_failure",
+          error_code: "STATE_UNAVAILABLE",
+          message: safeErrorMessage(error),
+          retryable: true,
+        });
+      } else if (error instanceof RailwayRateLimitError) {
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "provider_throttle",
+          error_code: "PROVIDER_THROTTLE",
+          message: "Railway provider rate limit encountered",
+          retryable: true,
+        });
+      } else {
+        this.metrics.infrastructure_failures_total += 1;
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "infrastructure_failure",
+          error_code: "INFRASTRUCTURE_FAILURE",
+          message: safeErrorMessage(error),
+          retryable: true,
+        });
+      }
+    } finally {
+      if (active) {
+        if (active.killTimer) clearTimeout(active.killTimer);
+        this.#activeHandles.delete(key);
+      }
+      await this.credentials.revokeForExecution(executionId);
+      if (sandbox && !keepForReconcile) {
+        const latest = await this.getExecution(executionId);
+        const destroyedAlready = latest.shards
+          .find((s) => s.shard_key === shard.shardKey)
+          ?.attempts.find((a) => a.attempt === attemptNumber)?.provenance?.destroyed;
+        if (!destroyedAlready) {
+          await this.#destroySandbox(executionId, shard.shardKey, attemptNumber, sandbox);
+        }
+      }
+      if (failedSandboxId) {
+        try {
+          const failed = await this.client.connect(failedSandboxId);
+          await failed.destroy();
+          await this.#markSandboxDestroyedById(failedSandboxId);
+        } catch (cleanupError) {
+          this.#logger({
+            level: "warn",
+            event: "failed_sandbox_cleanup_failed",
+            execution_id: executionId,
+            sandbox_id: failedSandboxId,
+            error: safeErrorMessage(cleanupError),
+          });
+        }
+      }
+      this.#syncCapacityMetrics();
+    }
+  }
+
+  async #verifyEgressProof(
+    executionId: string,
+    shardKey: string,
+    attemptNumber: number,
+    sandbox: SandboxHandleLike,
+    provenance: SandboxProvenance,
+  ): Promise<void> {
+    let proof: Record<string, unknown>;
+    try {
+      proof = JSON.parse(await sandbox.readFileText("/etc/qaas/egress-proof.json")) as Record<string, unknown>;
+    } catch (error) {
+      throw new BrokerError("POLICY_REJECTED", "Sandbox egress proof is missing or unreadable", { cause: error });
+    }
+    if (
+      proof["policy_sha256"] !== provenance.egress_policy_sha256 ||
+      proof["default_policy"] !== "drop" ||
+      proof["nft_active"] !== 1
+    ) {
+      throw new BrokerError("POLICY_REJECTED", "Sandbox egress firewall proof does not match the approved default-deny policy");
+    }
+    await this.store.updateExecution(executionId, (draft) => {
+      const a = draft.shards.find((s) => s.shard_key === shardKey)?.attempts.find((x) => x.attempt === attemptNumber);
+      if (a?.provenance) {
+        a.provenance.egress_ruleset_sha256 = typeof proof["ruleset_sha256"] === "string" ? proof["ruleset_sha256"] : null;
+      }
+    });
+  }
+
+  async #finalizeCancelled(
+    executionId: string,
+    shardKey: string,
+    attemptNumber: number,
+    sandbox: SandboxHandleLike,
+  ): Promise<void> {
+    const execution = await this.getExecution(executionId);
+    const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
+    const artifacts: ArtifactManifestEntry[] = [];
+    const missing: string[] = [];
+    if (profile) {
+      await this.#collectArtifacts(sandbox, {}, profile.required_evidence, artifacts, missing);
+    }
+    await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+      state: "cancelled",
+      outcome: "cancelled",
+      classification: "product_failure",
+      error_code: null,
+      message: `Cancelled by caller: ${execution.cancellation_reason ?? "cancelled"}`,
+      retryable: false,
+      artifacts,
+      missing_evidence: missing,
+    });
+  }
+
+  async #log(
+    executionId: string,
+    shardKey: string,
+    attempt: number,
+    stream: LogChunk["stream"],
+    text: string,
+    truncated = false,
+  ): Promise<void> {
+    await this.store.appendLog({
+      execution_id: executionId,
+      shard_key: shardKey,
+      attempt,
+      stream,
+      text: text.slice(0, 65536),
+      truncated: truncated || text.length > 65536,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  #refreshExecutionSummary(draft: ExecutionRecord): void {
+    const shards = draft.shards;
+    const anyActive = shards.some((s) => ACTIVE_STATES.has(s.state));
+    const anyUnknown = shards.some((s) => s.state === "unknown" || s.outcome === "unknown");
+    if (anyActive) {
+      draft.state = shards.some((s) => s.state === "reconciling") ? "reconciling" : "running";
+      draft.outcome = null;
+      return;
+    }
+    if (anyUnknown) {
+      draft.state = "reconciling";
+      draft.outcome = "unknown";
+      draft.complete = false;
+      return;
+    }
+    draft.state = "terminal";
+    const outcomes = shards.map((s) => s.outcome);
+    const missing: string[] = [];
+    for (const shard of shards) {
+      const attempt = latestAttempt(shard);
+      for (const item of attempt?.missing_evidence ?? []) {
+        missing.push(`${shard.ordinal}/${shard.total}:${item}`);
+      }
+      if (!attempt || attempt.outcome === null || attempt.outcome === "unknown") {
+        missing.push(`${shard.ordinal}/${shard.total}:terminal_result`);
+      }
+    }
+    draft.missing_required = [...new Set(missing)];
+    draft.complete = missing.length === 0;
+    draft.outcome = aggregateOutcomes(outcomes, draft.complete);
+  }
+
+  async #setShardOutcome(
+    executionId: string,
+    shardKey: string,
+    attemptNumber: number,
+    patch: Partial<ShardAttemptRecord> & { state: ShardAttemptRecord["state"] },
+  ): Promise<void> {
+    await this.store.updateExecution(executionId, (draft) => {
+      const shard = draft.shards.find((s) => s.shard_key === shardKey);
+      if (!shard) return;
+      const attempt = shard.attempts.find((a) => a.attempt === attemptNumber);
+      if (!attempt) return;
+      Object.assign(attempt, patch);
+      shard.state = patch.state;
+      shard.outcome = patch.outcome ?? null;
+      if (isTerminalState(patch.state)) {
+        attempt.ended_at = new Date().toISOString();
+        if (patch.provision_intent === undefined && attempt.provision_intent && patch.state !== "unknown") {
+          if (attempt.provenance?.destroyed) {
+            attempt.provision_intent.state = "destroyed";
+          }
+        }
+      }
+      this.#refreshExecutionSummary(draft);
+    });
+  }
+
+  async #markSandboxDestroyedById(sandboxId: string): Promise<void> {
+    for (const execution of await this.store.listExecutions()) {
+      let found = false;
+      for (const shard of execution.shards) {
+        for (const attempt of shard.attempts) {
+          if (attempt.sandbox_id === sandboxId || attempt.provenance?.sandbox_id === sandboxId) {
+            found = true;
+          }
+        }
+      }
+      if (found) {
+        await this.store.updateExecution(execution.execution_id, (draft) => {
+          for (const shard of draft.shards) {
+            for (const attempt of shard.attempts) {
+              if (attempt.sandbox_id === sandboxId || attempt.provenance?.sandbox_id === sandboxId) {
+                if (attempt.provenance) attempt.provenance.destroyed = true;
+                if (attempt.provision_intent) attempt.provision_intent.state = "destroyed";
+              }
+            }
+          }
+          this.#refreshExecutionSummary(draft);
+        });
+      }
+    }
+  }
+
+  async #destroySandbox(
+    executionId: string,
+    shardKey: string,
+    attemptNumber: number,
+    sandbox: SandboxHandleLike,
+  ): Promise<void> {
+    try {
+      await sandbox.destroy();
+      this.metrics.sandboxes_destroyed_total += 1;
+      await this.#markSandboxDestroyedById(sandbox.id);
+      await this.#log(executionId, shardKey, attemptNumber, "broker", `sandbox ${sandbox.id} destroyed`);
+    } catch (error) {
+      this.#logger({
+        level: "error",
+        event: "sandbox_destroy_failed",
+        execution_id: executionId,
+        sandbox_id: sandbox.id,
+        error: safeErrorMessage(error),
+      });
+      await this.#log(
+        executionId,
+        shardKey,
+        attemptNumber,
+        "broker",
+        `sandbox ${sandbox.id} destroy failed; queued for orphan reconciliation: ${safeErrorMessage(error)}`,
+      );
+    }
+  }
+
+  async #fileExists(sandbox: SandboxHandleLike, path: string): Promise<boolean> {
+    try {
+      await sandbox.statFile(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #readEgressDenials(sandbox: SandboxHandleLike): Promise<number> {
+    try {
+      const raw = await sandbox.readFileText("/qaas/out/egress-denials.json");
+      const parsed = JSON.parse(raw) as { count?: unknown };
+      if (typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count >= 0) {
+        return parsed.count;
+      }
+    } catch {
+      // fall back to firewall probe
+    }
+    try {
+      const probe = await sandbox.exec(buildEgressDenialProbeCommand(), {
+        cwd: "/",
+        timeoutSec: 10,
+        maxOutputBytes: 4096,
+        captureOutput: true,
+        ephemeral: true,
+      });
+      const firstLine = probe.stdout.trim().split("\n")[0] ?? "0";
+      const count = Number(firstLine);
+      return Number.isInteger(count) && count >= 0 ? count : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async #finalizeFromSandbox(
+    executionId: string,
+    shardKey: string,
+    attemptNumber: number,
+    sandbox: SandboxHandleLike,
+    result: ExecResult,
+  ): Promise<void> {
+    const execution = await this.getExecution(executionId);
+    const shard = execution.shards.find((s) => s.shard_key === shardKey);
+    const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
+    if (!shard || !profile) return;
+    const attempt = shard.attempts.find((a) => a.attempt === attemptNumber);
+    if (!attempt) return;
+
+    const artifacts: ArtifactManifestEntry[] = [];
+    const missingEvidence: string[] = [];
+    const reportData: Record<string, unknown> = {};
+    let resultJson: { exit_code?: unknown; uid?: unknown; gid?: unknown } | null = null;
+
+    try {
+      const rawResult = await sandbox.readFileText("/qaas/out/result.json");
+      const parsed = JSON.parse(rawResult) as Record<string, unknown>;
+      if (
+        Number.isInteger(parsed["exit_code"]) &&
+        Number.isInteger(parsed["uid"]) &&
+        Number.isInteger(parsed["gid"])
+      ) {
+        resultJson = {
+          exit_code: parsed["exit_code"],
+          uid: parsed["uid"],
+          gid: parsed["gid"],
+        };
+      }
+    } catch {
+      resultJson = null;
+    }
+
+    if (!resultJson) {
+      missingEvidence.push("result_json");
+    }
+    const egressDenials = await this.#readEgressDenials(sandbox);
+    await this.#collectArtifacts(sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
+    for (const [kind, filePath] of [
+      ["playwright_json", "/qaas/out/playwright-results.json"],
+      ["k6_summary", String(shard.parameters["summary_path"] ?? "/qaas/out/k6-summary.json")],
+      ["junit_xml", String(shard.parameters["junit_path"] ?? "/qaas/out/junit.xml")],
+    ] as const) {
+      if (artifacts.some((a) => a.evidence_kind === kind && !a.truncated)) {
+        try {
+          const raw = await sandbox.readFileText(filePath);
+          reportData[kind] = kind === "junit_xml" ? raw.slice(0, 65536) : (JSON.parse(raw) as unknown);
+        } catch {
+          // artifact digest was already captured; unparseable report is flagged by merge validation
+        }
+      }
+    }
+    if (Object.keys(reportData).length > 0) {
+      await this.store.updateExecution(executionId, (draft) => {
+        const a = draft.shards.find((s) => s.shard_key === shardKey)?.attempts.find((x) => x.attempt === attemptNumber);
+        if (a) a.report_data = structuredClone(reportData);
+      });
+    }
+
+    const runnerUid = typeof resultJson?.uid === "number" ? resultJson.uid : (attempt.provenance?.runner_uid ?? -1);
+    const runnerGid = typeof resultJson?.gid === "number" ? resultJson.gid : (attempt.provenance?.runner_gid ?? -1);
+    await this.store.updateExecution(executionId, (draft) => {
+      const a = draft.shards.find((s) => s.shard_key === shardKey)?.attempts.find((x) => x.attempt === attemptNumber);
+      if (a?.provenance) {
+        a.provenance.runner_uid = runnerUid;
+        a.provenance.runner_gid = runnerGid;
+      }
+    });
+
+    const commonPatch = {
+      exit_code: resultJson ? (resultJson.exit_code as number) : result.exitCode,
+      timed_out: result.timedOut,
+      truncated: result.truncated,
+      artifacts,
+      missing_evidence: [...new Set(missingEvidence)],
+      egress_denials: egressDenials,
+    };
+
+    if (resultJson && (resultJson.uid !== RUNNER_UID || resultJson.gid !== RUNNER_GID)) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "quarantined",
+        outcome: "quarantined",
+        classification: "security_signal",
+        error_code: "POLICY_REJECTED",
+        message: `Non-root execution proof violated (uid=${String(resultJson.uid)}, gid=${String(resultJson.gid)})`,
+        retryable: false,
+      });
+      return;
+    }
+
+    if (result.timedOut) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "infrastructure_failed",
+        outcome: "infrastructure_failed",
+        classification: "infrastructure_failure",
+        error_code: "INFRASTRUCTURE_FAILURE",
+        message: "Command deadline exceeded (TERM then KILL)",
+        retryable: true,
+      });
+      return;
+    }
+
+    if (missingEvidence.length > 0) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "incomplete",
+        outcome: "incomplete",
+        classification: result.exitCode === 0 ? "unknown" : "infrastructure_failure",
+        error_code: "INFRASTRUCTURE_FAILURE",
+        message: `Missing required evidence: ${[...new Set(missingEvidence)].join(", ")}`,
+        retryable: true,
+      });
+      return;
+    }
+
+    const authoritativeExitCode = resultJson ? (resultJson.exit_code as number) : result.exitCode;
+    if (authoritativeExitCode === 0) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "passed",
+        outcome: "passed",
+        classification: null,
+        error_code: null,
+        message: null,
+        retryable: false,
+        exit_code: 0,
+      });
+      return;
+    }
+    if (authoritativeExitCode !== null) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "failed",
+        outcome: "failed",
+        classification: "test_failure",
+        error_code: null,
+        message: `Test command exited with code ${String(authoritativeExitCode)}`,
+        retryable: false,
+      });
+      return;
+    }
+    await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+      ...commonPatch,
+      state: "incomplete",
+      outcome: "incomplete",
+      classification: "infrastructure_failure",
+      error_code: "INFRASTRUCTURE_FAILURE",
+      message: "No authoritative exit code recovered from session or result.json",
+      retryable: true,
+    });
+  }
+
+  async #collectArtifacts(
+    sandbox: SandboxHandleLike,
+    parameters: Record<string, string | number | boolean>,
+    requiredEvidence: string[],
+    artifacts: ArtifactManifestEntry[],
+    missing: string[],
+  ): Promise<void> {
+    const evidencePaths: Record<string, string> = {
+      result_json: "/qaas/out/result.json",
+      junit_xml: String(parameters["junit_path"] ?? "/qaas/out/junit.xml"),
+      k6_summary: String(parameters["summary_path"] ?? "/qaas/out/k6-summary.json"),
+      stdout_log: "/qaas/out/stdout.log",
+      stderr_log: "/qaas/out/stderr.log",
+      environment_provenance: "/etc/qaas/egress-proof.json",
+      playwright_json: "/qaas/out/playwright-results.json",
+    };
+    const seen = new Set<string>();
+    const recordFile = async (kind: string, filePath: string): Promise<boolean> => {
+      if (seen.has(`${kind}:${filePath}`)) return true;
+      seen.add(`${kind}:${filePath}`);
+      try {
+        const stat = await sandbox.statFile(filePath);
+        const stream = await sandbox.readFileStream(filePath);
+        const reader = stream.getReader();
+        const hash = createHash("sha256");
+        let size = 0;
+        let truncated = false;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            if (size + value.byteLength > this.config.artifactMaxBytes) {
+              const remaining = this.config.artifactMaxBytes - size;
+              if (remaining > 0) {
+                hash.update(value.subarray(0, remaining));
+                size += remaining;
+              }
+              truncated = true;
+              await reader.cancel();
+              break;
+            }
+            hash.update(value);
+            size += value.byteLength;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        artifacts.push({
+          name: filePath.split("/").pop() ?? filePath,
+          evidence_kind: kind,
+          path: filePath,
+          media_type: mediaTypeFor(filePath),
+          size_bytes: truncated ? stat.size : size,
+          sha256: `sha256:${hash.digest("hex")}`,
+          truncated,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    for (const kind of requiredEvidence) {
+      if (kind === "playwright_blob") {
+        try {
+          const entries = await sandbox.listFiles("/qaas/out/blob-report");
+          const zips = entries.filter((e) => !e.isDir && e.name.endsWith(".zip"));
+          if (zips.length === 0) {
+            missing.push("playwright_blob");
+            continue;
+          }
+          for (const zip of zips) {
+            if (!(await recordFile(kind, `/qaas/out/blob-report/${zip.name}`))) {
+              missing.push(`playwright_blob:${zip.name}`);
+            }
+          }
+        } catch {
+          missing.push("playwright_blob");
+        }
+        continue;
+      }
+      const filePath = evidencePaths[kind];
+      if (!filePath) {
+        missing.push(kind);
+        continue;
+      }
+      if (!(await recordFile(kind, filePath))) {
+        missing.push(kind);
+      }
+    }
+    await recordFile("stderr_log", "/qaas/out/stderr.log");
+    await recordFile("playwright_json", "/qaas/out/playwright-results.json");
+  }
+
+  toOperationResult(record: ExecutionRecord): OperationResult {
+    let state: OperationResult["state"];
+    let error: OperationResult["error"] = null;
+    if (record.outcome === "unknown" || record.state === "reconciling") {
+      state = "unknown";
+      error = {
+        error_class: "unknown",
+        code: "UNKNOWN_OUTCOME",
+        message: "Execution outcome is unknown pending reconciliation",
+        retryable: false,
+        outcome_unknown: true,
+      };
+    } else if (record.state === "queued") {
+      state = "accepted";
+    } else if (record.state === "running") {
+      state = "running";
+    } else if (record.outcome === "passed") {
+      state = "succeeded";
+    } else if (record.outcome === "cancelled") {
+      state = "cancelled";
+    } else {
+      state = "failed";
+      const failedAttempt = record.shards
+        .map((s) => latestAttempt(s))
+        .find((a) => a && a.outcome !== "passed" && a.outcome !== "cancelled");
+      error = {
+        error_class: failedAttempt?.classification ?? "infrastructure_failure",
+        code: failedAttempt?.error_code ?? `OUTCOME_${String(record.outcome ?? "incomplete").toUpperCase()}`,
+        message: failedAttempt?.message ?? `Execution finished with outcome ${String(record.outcome)}`,
+        retryable: failedAttempt?.retryable ?? false,
+        outcome_unknown: false,
+      };
+    }
+    return {
+      contract_version: CONTRACT_VERSION,
+      identity: {
+        instance_id: record.instance_id,
+        run_id: record.run_id,
+        attempt: record.attempt,
+        idempotency_key: record.idempotency_key,
+        request_sha256: record.run_spec_sha256,
+      },
+      state,
+      provider_handle: record.execution_id,
+      accepted_at: record.created_at,
+      updated_at: record.updated_at,
+      error,
+    };
+  }
+
+  health(): HealthResult {
+    return {
+      contract_version: CONTRACT_VERSION,
+      healthy: true,
+      checked_at: new Date().toISOString(),
+      capabilities: [
+        "start",
+        "status",
+        "shard_status",
+        "bounded_logs",
+        "cancel",
+        "reconcile",
+        "orphan_recovery",
+        "health",
+      ],
+      error: null,
+    };
+  }
+}
+
+export function latestAttempt(shard: ShardRecord): ShardAttemptRecord | undefined {
+  return shard.attempts[shard.attempts.length - 1];
+}
+
+export function isTerminalState(state: ShardAttemptRecord["state"]): boolean {
+  return (
+    state === "passed" ||
+    state === "failed" ||
+    state === "infrastructure_failed" ||
+    state === "cancelled" ||
+    state === "quarantined" ||
+    state === "incomplete"
+  );
+}
+
+function isTerminalOutcome(outcome: ShardAttemptRecord["outcome"]): boolean {
+  return outcome !== null && outcome !== "unknown";
+}
+
+export function isRetryableInfrastructureExecution(record: ExecutionRecord): boolean {
+  if (record.state !== "terminal") return false;
+  if (record.outcome !== "infrastructure_failed" && record.outcome !== "incomplete") return false;
+  const retryableAttempts = record.shards
+    .map((s) => latestAttempt(s))
+    .filter((a): a is ShardAttemptRecord => Boolean(a && (a.outcome === "infrastructure_failed" || a.outcome === "incomplete")));
+  if (retryableAttempts.length === 0) return false;
+  return retryableAttempts.every(
+    (a) =>
+      a.retryable &&
+      (a.classification === "infrastructure_failure" || a.classification === "provider_throttle"),
+  );
+}
+
+export function aggregateOutcomes(
+  outcomes: Array<TerminalOutcome | "unknown" | null>,
+  complete: boolean,
+): TerminalOutcome {
+  if (outcomes.includes("quarantined")) return "quarantined";
+  if (outcomes.includes("infrastructure_failed")) return "infrastructure_failed";
+  if (outcomes.includes("cancelled")) return "cancelled";
+  if (!complete || outcomes.length === 0 || outcomes.some((o) => o === "incomplete" || o === null || o === "unknown")) {
+    return "incomplete";
+  }
+  if (outcomes.includes("failed")) return "failed";
+  return "passed";
+}
+
+function mediaTypeFor(filePath: string): string {
+  if (filePath.endsWith(".json")) return "application/json";
+  if (filePath.endsWith(".xml")) return "application/xml";
+  if (filePath.endsWith(".zip")) return "application/zip";
+  return "text/plain";
+}

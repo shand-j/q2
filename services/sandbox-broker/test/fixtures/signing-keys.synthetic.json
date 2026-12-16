@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0.0",
+  "keyring_id": "qaas-runners-synthetic-v1",
+  "test_only": true,
+  "warning": "SYNTHETIC TEST-ONLY HMAC KEYRING. Publicly committed test vector; never use to sign or accept production runner profiles.",
+  "keys": [
+    {
+      "key_id": "qaas-synthetic-hmac-v1",
+      "algorithm": "HMAC-SHA256",
+      "test_only": true,
+      "secret_hex": "a2c49ba666722906a4cf1464da46dcaf1196d6b6215d136e7b740e4b28968672",
+      "description": "SYNTHETIC TEST ONLY: deterministic HMAC key for PRD-004 unit and contract tests."
+    }
+  ]
+}

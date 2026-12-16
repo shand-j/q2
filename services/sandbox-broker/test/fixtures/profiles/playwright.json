@@ -1,0 +1,133 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "playwright",
+  "version": "1.0.0",
+  "workload": "playwright",
+  "image": "mcr.microsoft.com/playwright/python:v1.49.0-noble@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "command_template_id": "playwright-shard-v1",
+  "command_templates": {
+    "playwright-shard-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "python3",
+        "-m",
+        "playwright",
+        "test",
+        "${suite_path}",
+        "--shard=${shard_index}/${shard_total}",
+        "--workers=${workers}",
+        "--reporter=blob,line"
+      ],
+      "env": {
+        "PYTHONHASHSEED": "${seed}",
+        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+        "CI": "1",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8"
+      }
+    }
+  },
+  "parameters": {
+    "suite_path": {
+      "type": "path",
+      "required": true,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$"
+    },
+    "target_url": {
+      "type": "url",
+      "required": true
+    },
+    "shard_index": {
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "min": 1,
+      "max": 64
+    },
+    "shard_total": {
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "min": 1,
+      "max": 64
+    },
+    "workers": {
+      "type": "integer",
+      "required": false,
+      "default": 2,
+      "min": 1,
+      "max": 4
+    },
+    "seed": {
+      "type": "integer",
+      "required": false,
+      "default": 42,
+      "min": 0,
+      "max": 4294967295
+    }
+  },
+  "resources": {
+    "cpu": 4,
+    "memoryGB": 8,
+    "resource_size": "medium"
+  },
+  "timeout_sec": 1200,
+  "max_output_bytes": 2097152,
+  "network_policy_ref": "netpol-playwright-v1",
+  "network_isolation": "ISOLATED",
+  "allow_private_network": false,
+  "egress_destinations": [
+    {
+      "host": "cdn.playwright.dev",
+      "ports": [
+        443
+      ],
+      "purpose": "package_registry"
+    },
+    {
+      "host": "app.synthetic.internal",
+      "ports": [
+        443
+      ],
+      "purpose": "test_target"
+    }
+  ],
+  "isolation_profile": "railway-sandbox-vm-isolated-v1",
+  "required_evidence": [
+    "result_json",
+    "playwright_blob",
+    "playwright_json",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": {
+    "kind": "playwright",
+    "max_shards": 8,
+    "report_format": "blob"
+  },
+  "toolchain": {
+    "runtime": "python-playwright",
+    "runtime_version": "1.49.0",
+    "browser_version": "chromium-131.0.6778.33",
+    "driver_version": "playwright-python-1.49.0",
+    "dependency_lock_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "ceilings": {
+    "browsers": 4,
+    "load_generators": 0,
+    "fuzzers": 0,
+    "targets": 1,
+    "max_vus": 0,
+    "max_rps": 0
+  },
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "key_id": "qaas-synthetic-hmac-v1",
+    "digest": "sha256:ef96b713cf1ac9ad2e706b36b0451e54e44c3237900cc3bd78a14bf5a8fd9a2c",
+    "value": "c39bbbb982e43abf118cc9ce6079cd6ebb437da7d5a6dda25409e8412e823372"
+  }
+}
