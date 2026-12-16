@@ -1,52 +1,196 @@
-"""Detect quota-paused sessions by reading Kimi session logs."""
+"""Detect quota-paused sessions from authoritative Kimi wire logs and usage."""
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import UTC
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
-from qaas.quota.models import QuotaState, QuotaType, SessionState
-from qaas.quota.reset import compute_reset_at
+from qaas.quota.models import (
+    QuotaState,
+    QuotaType,
+    QuotaWindowUsage,
+    SessionState,
+)
+from qaas.quota.reset import compute_reset_at, detect_quota_type, parse_timestamp
+
+APPROACHING_LIMIT_THRESHOLD: Final[float] = 0.80
 
 _QUOTA_ERROR_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:Goal \[paused\]|Paused after provider API error)[^\n]{0,320}?"
-    r"(quota|usage\s+limit|5[-\s]?hour|monthly|weekly)",
+    r"(?:5[-\s]?hour(?:\s+usage\s+limit)?|"
+    r"monthly(?:\s+(?:usage\s+)?(?:quota|limit))?|"
+    r"weekly(?:\s+(?:usage\s+)?(?:quota|limit))?)",
     re.IGNORECASE,
 )
-_FIVE_HOUR_RE: Final[re.Pattern[str]] = re.compile(
-    r"5[-\s]?hour\s+usage\s+limit",
+_QUOTA_SIGNAL_RE: Final[re.Pattern[str]] = re.compile(
+    r"(usage\s+limit|quota\s+(?:exceeded|exhausted|reached)|"
+    r"5[-\s]?hour\s+usage|monthly\s+quota|weekly\s+quota|"
+    r"APIProviderQuotaExhaustedError)",
     re.IGNORECASE,
 )
-_MONTHLY_RE: Final[re.Pattern[str]] = re.compile(
-    r"monthly\s+(?:usage\s+)?quota", re.IGNORECASE
+_AUTHORITATIVE_EVENTS: Final[frozenset[str]] = frozenset(
+    {
+        "goal.create",
+        "goal.update",
+        "goal.clear",
+        "turn.started",
+        "turn.prompt",
+        "turn.ended",
+        "profile.bind",
+    }
 )
-_WEEKLY_RE: Final[re.Pattern[str]] = re.compile(
-    r"weekly\s+(?:usage\s+)?quota", re.IGNORECASE
-)
 
 
-def _quota_type_from_message(message: str) -> QuotaType:
-    """Infer quota type from the provider error message."""
-    if _FIVE_HOUR_RE.search(message):
-        return QuotaType.FIVE_HOUR
-    if _MONTHLY_RE.search(message):
-        return QuotaType.MONTHLY
-    if _WEEKLY_RE.search(message):
-        return QuotaType.WEEKLY
-    return QuotaType.UNKNOWN
+@dataclass
+class GoalSnapshot:
+    """Latest goal lifecycle state reconstructed from a session's wire log."""
+
+    status: str = "none"
+    goal_id: str | None = None
+    objective: str | None = None
+    reason: str | None = None
+    updated_at: datetime | None = None
+    created_at: datetime | None = None
+    last_turn_started_at: datetime | None = None
+    last_turn_ended_at: datetime | None = None
+    last_turn_reason: str | None = None
+    last_quota_error_at: datetime | None = None
+    last_quota_error_message: str | None = None
+    last_quota_type: QuotaType = QuotaType.UNKNOWN
+    model: str | None = None
+
+    @property
+    def is_quota_paused(self) -> bool:
+        """Return True if the latest goal state is a quota pause/block."""
+        if self.status not in ("paused", "blocked"):
+            return False
+        if self.reason and _QUOTA_SIGNAL_RE.search(self.reason):
+            return True
+        return (
+            self.last_quota_error_at is not None
+            and self.updated_at is not None
+            and self.last_quota_error_at <= self.updated_at
+        )
 
 
-def _parse_iso_timestamp(value: str) -> str:
-    """Normalize a millisecond-epoch or ISO timestamp to an ISO string."""
-    if value.isdigit():
-        from datetime import datetime
+def _record_timestamp(record: dict[str, Any]) -> datetime | None:
+    """Extract a normalized UTC timestamp from a wire record."""
+    return parse_timestamp(record.get("time") or record.get("created_at"))
 
-        ms = int(value)
-        return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat()
-    return value
+
+def inspect_wire_jsonl(path: Path) -> GoalSnapshot:
+    """Reconstruct the latest goal state from ``wire.jsonl`` in file order.
+
+    Only authoritative lifecycle records (``goal.create``, ``goal.update``,
+    ``goal.clear``, ``turn.started``/``turn.prompt``, ``turn.ended``, and
+    ``profile.bind``) mutate goal state. Tool outputs and assistant prose are
+    never treated as goal transitions.
+    """
+    snapshot = GoalSnapshot()
+    try:
+        handle = path.open("r", encoding="utf-8", errors="replace")
+    except OSError:
+        return snapshot
+
+    with handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw: Any = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            event = raw.get("event")
+            if (
+                raw.get("type") == "context.append_loop_event"
+                and isinstance(event, dict)
+                and event.get("type") in _AUTHORITATIVE_EVENTS
+            ):
+                record = {**event, "time": event.get("time") or raw.get("time")}
+            else:
+                record = raw
+            _apply_wire_record(snapshot, record)
+    return snapshot
+
+
+def _apply_wire_record(snapshot: GoalSnapshot, record: dict[str, Any]) -> None:
+    """Apply one decoded wire record to the running goal snapshot."""
+    rec_type = record.get("type")
+    if rec_type not in _AUTHORITATIVE_EVENTS:
+        return
+    ts = _record_timestamp(record)
+    if ts is not None and (snapshot.updated_at is None or ts >= snapshot.updated_at):
+        snapshot.updated_at = ts
+
+    if rec_type == "profile.bind":
+        model = record.get("modelAlias") or record.get("model")
+        if isinstance(model, str):
+            snapshot.model = model
+        return
+
+    if rec_type == "goal.create":
+        snapshot.status = "active"
+        snapshot.goal_id = _optional_str(record.get("goalId"))
+        snapshot.objective = _optional_str(record.get("objective"))
+        snapshot.reason = None
+        snapshot.created_at = ts or snapshot.created_at
+        snapshot.last_quota_error_at = None
+        snapshot.last_quota_error_message = None
+        snapshot.last_quota_type = QuotaType.UNKNOWN
+        return
+
+    if rec_type == "goal.clear":
+        snapshot.status = "cleared"
+        snapshot.reason = None
+        return
+
+    if rec_type == "goal.update":
+        status = record.get("status")
+        if isinstance(status, str) and status:
+            snapshot.status = status
+            reason = record.get("reason")
+            snapshot.reason = reason if isinstance(reason, str) else None
+        elif snapshot.status == "none":
+            snapshot.status = "active"
+        return
+
+    if rec_type in ("turn.started", "turn.prompt"):
+        if ts is not None:
+            snapshot.last_turn_started_at = ts
+        if snapshot.status in ("paused", "blocked"):
+            snapshot.status = "active"
+            snapshot.reason = None
+        return
+
+    if rec_type == "turn.ended":
+        if ts is not None:
+            snapshot.last_turn_ended_at = ts
+        reason = record.get("reason")
+        snapshot.last_turn_reason = reason if isinstance(reason, str) else None
+        error = record.get("error")
+        if isinstance(error, dict):
+            name = error.get("name")
+            message = error.get("message")
+            combined = f"{name or ''} {message or ''}"
+            qtype = detect_quota_type(combined)
+            if name == "APIProviderQuotaExhaustedError" or qtype != QuotaType.UNKNOWN:
+                snapshot.last_quota_error_at = ts or snapshot.updated_at
+                snapshot.last_quota_error_message = (
+                    message if isinstance(message, str) else combined.strip()
+                )
+                snapshot.last_quota_type = qtype
+
+
+def _optional_str(value: Any) -> str | None:
+    """Return a string value or ``None``."""
+    return value if isinstance(value, str) else None
 
 
 def find_session_log_paths(session_dir: Path) -> list[Path]:
@@ -66,48 +210,25 @@ def find_session_log_paths(session_dir: Path) -> list[Path]:
 
 
 def _scan_text_for_quota_error(text: str) -> tuple[str, QuotaType] | None:
-    """Return the first quota error sentence and its type found in text."""
+    """Return the latest quota error sentence and its type found in text."""
+    result: tuple[str, QuotaType] | None = None
     for match in _QUOTA_ERROR_RE.finditer(text):
         start = max(0, match.start() - 120)
         end = min(len(text), match.end() + 240)
         snippet = text[start:end]
-        quota_type = _quota_type_from_message(snippet)
-        return snippet, quota_type
-    return None
-
-
-def _scan_wire_jsonl(path: Path) -> tuple[str, str, QuotaType] | None:
-    """Scan a Kimi wire.jsonl file for the most recent quota error."""
-    result: tuple[str, str, QuotaType] | None = None
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            event = record.get("event", {})
-            if event.get("type") != "tool.result":
-                continue
-            output = event.get("result", {}).get("output", "")
-            if not isinstance(output, str):
-                continue
-            found = _scan_text_for_quota_error(output)
-            if found is not None:
-                message, quota_type = found
-                result = (
-                    str(record.get("time", "")),
-                    message,
-                    quota_type,
-                )
+        quota_type = detect_quota_type(match.group(0))
+        if quota_type == QuotaType.UNKNOWN:
+            quota_type = detect_quota_type(snippet)
+        result = (snippet, quota_type)
     return result
 
 
 def _scan_plain_log(path: Path) -> tuple[str, str, QuotaType] | None:
-    """Scan a plain text log file for the most recent quota error."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    """Scan a legacy plain text log file for the latest quota error."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
     found = _scan_text_for_quota_error(text)
     if found is None:
         return None
@@ -115,51 +236,166 @@ def _scan_plain_log(path: Path) -> tuple[str, str, QuotaType] | None:
     return "", message, quota_type
 
 
+def select_window(
+    windows: list[QuotaWindowUsage],
+    quota_type: QuotaType,
+) -> QuotaWindowUsage | None:
+    """Select the provider window matching ``quota_type`` with highest usage."""
+    matches = [w for w in windows if w.quota_type == quota_type]
+    if not matches:
+        return None
+    return max(matches, key=lambda w: w.used_ratio)
+
+
+def approaching_windows(
+    windows: list[QuotaWindowUsage],
+    threshold: float = APPROACHING_LIMIT_THRESHOLD,
+) -> list[QuotaWindowUsage]:
+    """Return distinct quota windows at or above the usage threshold."""
+    by_type: dict[QuotaType, QuotaWindowUsage] = {}
+    for window in windows:
+        if not window.is_approaching(threshold):
+            continue
+        current = by_type.get(window.quota_type)
+        if current is None or window.used_ratio > current.used_ratio:
+            by_type[window.quota_type] = window
+    return list(by_type.values())
+
+
+def _resolve_reset(
+    quota_type: QuotaType,
+    detected_dt: datetime,
+    windows: list[QuotaWindowUsage],
+) -> tuple[datetime, float | None]:
+    """Compute reset time and usage percent from matching provider windows."""
+    matched = select_window(windows, quota_type)
+    provider_reset = (
+        parse_timestamp(matched.reset_at)
+        if matched is not None and matched.reset_at
+        else None
+    )
+    exhausted = [w for w in windows if w.used_ratio >= 1.0 and w.reset_at]
+    for window in exhausted:
+        candidate = parse_timestamp(window.reset_at)
+        if candidate is not None and (
+            provider_reset is None or candidate > provider_reset
+        ):
+            provider_reset = candidate
+    reset_at = compute_reset_at(
+        quota_type,
+        detected_dt,
+        provider_reset_at=provider_reset,
+    )
+    usage_percent = matched.usage_percent if matched is not None else None
+    return reset_at, usage_percent
+
+
 def detect_quota_pause(
     session: SessionState,
     session_base_dir: Path,
+    usage: list[QuotaWindowUsage] | None = None,
+    now: datetime | None = None,
+    threshold: float = APPROACHING_LIMIT_THRESHOLD,
 ) -> QuotaState | None:
-    """Detect whether a session is paused due to a quota limit.
+    """Detect whether a session needs a quota-reset resume.
+
+    Authoritative ``wire.jsonl`` state takes precedence: completed, cleared,
+    or goal-less sessions never produce a resume. Paused/blocked goals resume
+    at the provider's exact ``resetAt`` when available. Active goals that are
+    not currently executing (no live lock holder) schedule a preventive resume
+    at reset when any quota window reaches ``threshold`` (default 80%).
 
     Args:
         session: The session to inspect.
-        session_base_dir: Root directory containing workspace session folders
-            (e.g. ``~/.kimi-code/sessions``).
+        session_base_dir: Root directory containing workspace session folders.
+        usage: Optional provider quota windows from ``GET /api/v1/oauth/usage``.
+        now: Optional current UTC time override for deterministic tests.
+        threshold: Usage ratio threshold for approaching-limit scheduling.
 
     Returns:
-        A ``QuotaState`` if a quota pause is detected, otherwise ``None``.
+        A ``QuotaState`` if recovery should be scheduled, otherwise ``None``.
     """
     session_dir = session_base_dir / session.workspace_id / session.session_id
     if not session_dir.exists():
         return None
 
-    for log_path in find_session_log_paths(session_dir):
-        if log_path.name == "wire.jsonl":
-            found = _scan_wire_jsonl(log_path)
-        else:
-            found = _scan_plain_log(log_path)
-        if found is not None:
-            raw_ts, message, quota_type = found
-            break
-    else:
+    windows = usage or []
+    wire = session_dir / "agents" / "main" / "wire.jsonl"
+    if wire.exists():
+        snapshot = inspect_wire_jsonl(wire)
+        if snapshot.status in ("complete", "cleared", "none"):
+            return None
+
+        if snapshot.is_quota_paused:
+            detected_dt = (
+                snapshot.updated_at
+                or snapshot.last_quota_error_at
+                or now
+                or datetime.now(UTC)
+            )
+            message = (
+                snapshot.reason
+                or snapshot.last_quota_error_message
+                or "Quota limit reached"
+            )
+            quota_type = detect_quota_type(message)
+            if quota_type == QuotaType.UNKNOWN:
+                quota_type = snapshot.last_quota_type
+            reset_at, usage_percent = _resolve_reset(quota_type, detected_dt, windows)
+            return QuotaState(
+                session_id=session.session_id,
+                quota_type=quota_type,
+                detected_at=detected_dt.isoformat(),
+                reset_at=reset_at.isoformat(),
+                provider_message=message,
+                usage_percent=usage_percent,
+            )
+
+        if snapshot.status == "active" and not session.is_running:
+            current = now or datetime.now(UTC)
+            candidates = [
+                w
+                for w in approaching_windows(windows, threshold)
+                if w.reset_at and parse_timestamp(w.reset_at) is not None
+            ]
+            if not candidates:
+                return None
+            min_dt = datetime.min.replace(tzinfo=UTC)
+            latest = max(
+                candidates,
+                key=lambda w: parse_timestamp(w.reset_at) or min_dt,
+            )
+            reset_dt = parse_timestamp(latest.reset_at)
+            if reset_dt is None:
+                return None
+            reset_at = compute_reset_at(
+                latest.quota_type, current, provider_reset_at=reset_dt
+            )
+            return QuotaState(
+                session_id=session.session_id,
+                quota_type=latest.quota_type,
+                detected_at=current.isoformat(),
+                reset_at=reset_at.isoformat(),
+                provider_message=(
+                    f"Approaching {latest.quota_type.value} quota limit "
+                    f"({latest.usage_percent:.1f}% used)"
+                ),
+                usage_percent=latest.usage_percent,
+            )
         return None
 
-    from datetime import datetime
-
-    detected_at = (
-        _parse_iso_timestamp(raw_ts) if raw_ts else datetime.now(UTC).isoformat()
-    )
-    detected_dt = datetime.fromisoformat(detected_at)
-    created_dt = (
-        datetime.fromisoformat(session.created_at)
-        if session.created_at is not None
-        else None
-    )
-    reset_at = compute_reset_at(quota_type, detected_dt, created_dt)
-    return QuotaState(
-        session_id=session.session_id,
-        quota_type=quota_type,
-        detected_at=detected_at,
-        reset_at=reset_at.isoformat(),
-        provider_message=message,
-    )
+    for log_path in find_session_log_paths(session_dir):
+        found = _scan_plain_log(log_path)
+        if found is not None:
+            raw_ts, message, quota_type = found
+            detected_dt = parse_timestamp(raw_ts) or now or datetime.now(UTC)
+            reset_at, usage_percent = _resolve_reset(quota_type, detected_dt, windows)
+            return QuotaState(
+                session_id=session.session_id,
+                quota_type=quota_type,
+                detected_at=detected_dt.isoformat(),
+                reset_at=reset_at.isoformat(),
+                provider_message=message,
+                usage_percent=usage_percent,
+            )
+    return None

@@ -24,6 +24,8 @@ class ResumeStatus(StrEnum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+    BLOCKED = "blocked"
 
 
 @dataclass
@@ -41,7 +43,26 @@ class SessionState:
     created_at: str | None = None
     updated_at: str | None = None
     is_running: bool = False
-    pending_interaction: bool = False
+    pending_interaction: str = "none"
+
+
+@dataclass
+class QuotaWindowUsage:
+    """Provider-reported usage for a single quota window."""
+
+    quota_type: QuotaType
+    used_ratio: float
+    reset_at: str | None = None
+    source_key: str = ""
+
+    @property
+    def usage_percent(self) -> float:
+        """Return usage as a percentage in ``[0, 100+]``."""
+        return self.used_ratio * 100.0
+
+    def is_approaching(self, threshold: float = 0.80) -> bool:
+        """Return True when usage meets or exceeds the warning threshold."""
+        return self.used_ratio >= threshold
 
 
 @dataclass
@@ -67,12 +88,17 @@ class ResumeJob:
     created_at: str
     executed_at: str | None = None
     result: dict[str, Any] = field(default_factory=dict)
+    quota_type: QuotaType = QuotaType.UNKNOWN
+    attempts: int = 0
+    next_retry_at: str | None = None
+    updated_at: str | None = None
 
 
 @dataclass
 class Registry:
     """Persisted registry of role sessions and scheduled resume jobs."""
 
-    version: int = 1
+    version: int = 2
     sessions: dict[str, SessionState] = field(default_factory=dict)
     jobs: dict[str, ResumeJob] = field(default_factory=dict)
+    usage: dict[str, dict[str, Any]] = field(default_factory=dict)

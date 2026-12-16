@@ -4,14 +4,29 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from qaas.quota.models import QuotaType
 
 _RESET_PATTERNS: Final[tuple[tuple[re.Pattern[str], QuotaType], ...]] = (
-    (re.compile(r"5[-\s]?hour\s+usage\s+limit", re.IGNORECASE), QuotaType.FIVE_HOUR),
-    (re.compile(r"monthly\s+(?:usage\s+)?quota", re.IGNORECASE), QuotaType.MONTHLY),
-    (re.compile(r"weekly\s+(?:usage\s+)?quota", re.IGNORECASE), QuotaType.WEEKLY),
+    (
+        re.compile(
+            r"(?:5[-\s]?hour\s+usage\s+limit|5[-\s]?hour\s+window)", re.IGNORECASE
+        ),
+        QuotaType.FIVE_HOUR,
+    ),
+    (
+        re.compile(
+            r"(?:monthly\s+(?:usage\s+)?quota|monthly\s+usage\s+limit)", re.IGNORECASE
+        ),
+        QuotaType.MONTHLY,
+    ),
+    (
+        re.compile(
+            r"(?:weekly\s+(?:usage\s+)?quota|weekly\s+usage\s+limit)", re.IGNORECASE
+        ),
+        QuotaType.WEEKLY,
+    ),
 )
 
 _JITTER_SECONDS_MIN: Final[int] = 60
@@ -31,60 +46,106 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _add_jitter(dt: datetime) -> datetime:
-    """Add a deterministic small safety offset based on the input timestamp."""
-    seconds = _JITTER_SECONDS_MIN + (
-        dt.second % (_JITTER_SECONDS_MAX - _JITTER_SECONDS_MIN + 1)
-    )
-    return dt + timedelta(seconds=seconds)
+def normalize_utc(value: datetime) -> datetime:
+    """Return an aware UTC datetime, assuming UTC for naive inputs."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def parse_timestamp(value: Any) -> datetime | None:
+    """Parse epoch milliseconds/seconds or ISO-8601 into an aware UTC datetime.
+
+    Naive ISO timestamps are interpreted as UTC. Invalid or missing values
+    return ``None`` instead of raising ``TypeError`` or ``ValueError``.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, datetime):
+        return normalize_utc(value)
+    if isinstance(value, (int, float)):
+        return _from_epoch(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+            return _from_epoch(float(text))
+        iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        try:
+            return normalize_utc(datetime.fromisoformat(iso))
+        except ValueError:
+            return None
+    return None
+
+
+def _from_epoch(value: float) -> datetime | None:
+    """Convert an epoch value (ms when large, seconds otherwise) to UTC."""
+    try:
+        seconds = value / 1000.0 if abs(value) >= 1e11 else float(value)
+        return datetime.fromtimestamp(seconds, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _add_jitter(dt: datetime, detected_at: datetime) -> datetime:
+    """Add a deterministic 60-120s offset from untruncated reset + detection."""
+    base = normalize_utc(dt)
+    detected = normalize_utc(detected_at)
+    span = _JITTER_SECONDS_MAX - _JITTER_SECONDS_MIN + 1
+    mixed = int(base.timestamp() * 1000) ^ (int(detected.timestamp() * 1_000_000) * 31)
+    seconds = _JITTER_SECONDS_MIN + (mixed % span)
+    return base + timedelta(seconds=seconds)
 
 
 def compute_reset_at(
     quota_type: QuotaType,
     error_detected_at: datetime,
-    session_created_at: datetime | None,
+    session_created_at: datetime | None = None,
+    provider_reset_at: datetime | None = None,
 ) -> datetime:
-    """Compute the earliest safe resume time after the quota window resets.
+    """Compute the safe resume time after the quota window resets.
+
+    Provider ``resetAt`` is authoritative when present and in the future.
+    Fallback windows are anchored on ``error_detected_at`` in UTC rather than
+    session creation time. A deterministic 60-120s jitter is added before any
+    second-level truncation so jitter is never constant.
 
     Args:
         quota_type: The detected quota window type.
-        error_detected_at: UTC datetime when the quota error was observed.
-        session_created_at: UTC datetime when the session began. Used as a
-            conservative estimate of the rolling window start for the five-hour
-            quota.
+        error_detected_at: Datetime when the quota error was observed.
+        session_created_at: Accepted for backward compatibility; not used as
+            a reset anchor because sessions routinely outlive quota windows.
+        provider_reset_at: Exact reset timestamp reported by the provider.
 
     Returns:
-        A UTC datetime at or shortly after the estimated reset, including a
-        small jitter to avoid racing the provider window boundary.
+        An aware UTC datetime shortly after the reset boundary.
     """
-    if quota_type == QuotaType.FIVE_HOUR:
-        window_start = session_created_at or error_detected_at
-        reset = window_start + timedelta(hours=5)
+    del session_created_at
+    detected = normalize_utc(error_detected_at)
+    provider = normalize_utc(provider_reset_at) if provider_reset_at else None
+
+    if provider is not None and provider > detected:
+        base = provider
+    elif quota_type == QuotaType.FIVE_HOUR:
+        base = detected + timedelta(hours=5)
     elif quota_type == QuotaType.MONTHLY:
-        if session_created_at is not None and session_created_at.month == 12:
-            reset = session_created_at.replace(
-                year=session_created_at.year + 1, month=1, day=1
-            )
-        elif session_created_at is not None:
-            reset = session_created_at.replace(
-                month=session_created_at.month + 1, day=1
+        if detected.month == 12:
+            base = detected.replace(
+                year=detected.year + 1, month=1, day=1, hour=0, minute=0, second=0
             )
         else:
-            now = _utc_now()
-            if now.month == 12:
-                reset = now.replace(year=now.year + 1, month=1, day=1)
-            else:
-                reset = now.replace(month=now.month + 1, day=1)
-        reset = reset.replace(hour=0, minute=0, second=0, microsecond=0)
+            base = detected.replace(
+                month=detected.month + 1, day=1, hour=0, minute=0, second=0
+            )
     elif quota_type == QuotaType.WEEKLY:
-        week_start = session_created_at or _utc_now()
-        days_until_sunday = (6 - week_start.weekday()) % 7
-        reset = week_start + timedelta(days=days_until_sunday)
-        reset = reset.replace(hour=0, minute=0, second=0, microsecond=0)
+        days_until_sunday = (6 - detected.weekday()) % 7
+        if days_until_sunday == 0:
+            days_until_sunday = 7
+        base = (detected + timedelta(days=days_until_sunday)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
     else:
-        reset = error_detected_at + timedelta(hours=1)
+        base = detected + timedelta(hours=1)
 
-    if reset <= error_detected_at:
-        reset = error_detected_at + timedelta(minutes=5)
-
-    return _add_jitter(reset)
+    return _add_jitter(base, detected)

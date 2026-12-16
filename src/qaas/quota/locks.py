@@ -1,0 +1,175 @@
+"""Inspection of Kimi single-writer session locks and live process identity."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_CLOCK_TOLERANCE_MS = 5_000
+
+
+@dataclass(frozen=True)
+class SessionLock:
+    """Parsed single-writer lock record for a Kimi session."""
+
+    session_id: str
+    pid: int
+    token: str | None
+    hostname: str
+    started_at_ms: float | None
+    client_identity: str | None
+
+
+def session_lock_path(kimi_dir: Path, session_id: str) -> Path:
+    """Return the lock file path for a session ID."""
+    safe_id = Path(session_id).name
+    return kimi_dir / "locks" / "sessions" / f"{safe_id}.lock"
+
+
+def read_session_lock(kimi_dir: Path, session_id: str) -> SessionLock | None:
+    """Read a session lock file without following malformed data."""
+    path = session_lock_path(kimi_dir, session_id)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data: Any = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    pid = data.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    started = data.get("startedAt")
+    started_ms = (
+        float(started)
+        if isinstance(started, (int, float)) and not isinstance(started, bool)
+        else None
+    )
+    token = data.get("token")
+    hostname = data.get("hostname")
+    identity = data.get("clientIdentity")
+    return SessionLock(
+        session_id=session_id,
+        pid=pid,
+        token=token if isinstance(token, str) else None,
+        hostname=hostname if isinstance(hostname, str) else "",
+        started_at_ms=started_ms,
+        client_identity=identity if isinstance(identity, str) else None,
+    )
+
+
+def _boot_time_ms() -> float | None:
+    """Return system boot time in epoch milliseconds from ``/proc/stat``."""
+    try:
+        with Path("/proc/stat").open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("btime "):
+                    return float(line.split()[1]) * 1000.0
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _proc_start_time_ms(pid: int) -> tuple[str, float | None]:
+    """Return ``(state, process_start_epoch_ms)`` from ``/proc/<pid>/stat``."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        rparen = stat.rfind(")")
+        if rparen == -1:
+            return "", None
+        fields = stat[rparen + 2 :].split()
+        state = fields[0]
+        start_ticks = float(fields[19])
+        hz = float(os.sysconf("SC_CLK_TCK"))
+        boot_ms = _boot_time_ms()
+        start_ms = (boot_ms + (start_ticks / hz) * 1000.0) if boot_ms else None
+        return state, start_ms
+    except (OSError, ValueError, IndexError):
+        return "", None
+
+
+def _read_cmdline(pid: int) -> list[str]:
+    """Read NUL-separated argv from ``/proc/<pid>/cmdline``."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
+
+
+def is_kimi_process(pid: int) -> bool:
+    """Return True when ``pid`` is a live (non-zombie) Kimi CLI/server process."""
+    if pid <= 0:
+        return False
+    state, _ = _proc_start_time_ms(pid)
+    if state in ("", "Z", "X"):
+        return False
+    argv = _read_cmdline(pid)
+    if not argv:
+        return False
+    names = [Path(arg).name.lower() for arg in argv[:2]]
+    joined = " ".join(argv[:3]).lower()
+    return (
+        any(
+            name == "kimi" or name.startswith("kimi-code") or name.startswith("kimi.")
+            for name in names
+        )
+        or "/kimi " in f" {joined} "
+        or "kimi-code" in joined
+    )
+
+
+def is_lock_holder_alive(
+    lock: SessionLock,
+    workspace_root: str | None = None,
+) -> bool:
+    """Verify the lock holder PID is still the same live Kimi process.
+
+    Guards against PID reuse by checking hostname, boot time, process start
+    time (from ``/proc/<pid>/stat``), zombie state, and ``kimi`` cmdline
+    identity, plus an optional workspace cwd match.
+    """
+    hostname = socket.gethostname()
+    if lock.hostname and lock.hostname != hostname:
+        return False
+    if not is_kimi_process(lock.pid):
+        return False
+    _, proc_start_ms = _proc_start_time_ms(lock.pid)
+    if lock.started_at_ms is not None:
+        boot_ms = _boot_time_ms()
+        if boot_ms is not None and lock.started_at_ms < boot_ms - _CLOCK_TOLERANCE_MS:
+            return False
+        if (
+            proc_start_ms is not None
+            and proc_start_ms > lock.started_at_ms + _CLOCK_TOLERANCE_MS
+        ):
+            return False
+    if workspace_root:
+        try:
+            cwd = Path(f"/proc/{lock.pid}/cwd").readlink()
+        except OSError:
+            return False
+        if os.path.realpath(cwd) != os.path.realpath(workspace_root):
+            return False
+    return True
+
+
+def get_live_lock_holder(
+    kimi_dir: Path,
+    session_id: str,
+    workspace_root: str | None = None,
+) -> SessionLock | None:
+    """Return the lock record only if a verified live Kimi process holds it."""
+    lock = read_session_lock(kimi_dir, session_id)
+    if lock is None:
+        return None
+    if not is_lock_holder_alive(lock, workspace_root):
+        return None
+    return lock
