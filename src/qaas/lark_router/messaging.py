@@ -9,12 +9,17 @@ from typing import Any, cast
 
 from qaas.lark_router.config import RouterSettings
 from qaas.lark_router.models import OutboundMessage
+from qaas.lark_router.redact import redact_diagnostic
 
 logger = logging.getLogger(__name__)
 
 
 class LarkMessengerError(Exception):
     """Raised when outbound messaging fails."""
+
+    def __init__(self, message: str, *, transient: bool = True) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 class LarkMessenger:
@@ -24,23 +29,48 @@ class LarkMessenger:
         self.settings = settings
         self._lark_cli = str(settings.lark_cli_bin)
 
-    def send(self, message: OutboundMessage) -> dict[str, Any]:
-        """Send a text message to the originating chat."""
-        argv = [
-            self._lark_cli,
-            "im",
-            "+messages-send",
-            "--as",
-            "bot",
-            "--chat-id",
-            message.chat_id,
-            "--text",
-            message.text,
-        ]
+    def build_argv(self, message: OutboundMessage) -> list[str]:
+        """Build the lark-cli argv for a reply or top-level message."""
+        argv = [self._lark_cli, "im"]
         if message.reply_to_message_id:
-            argv.extend(["--reply-to", message.reply_to_message_id])
+            argv.extend(
+                [
+                    "+messages-reply",
+                    "--as",
+                    "bot",
+                    "--message-id",
+                    message.reply_to_message_id,
+                    "--text",
+                    message.text,
+                ]
+            )
+            if message.reply_in_thread:
+                argv.append("--reply-in-thread")
+        else:
+            argv.extend(
+                [
+                    "+messages-send",
+                    "--as",
+                    "bot",
+                    "--chat-id",
+                    message.chat_id,
+                    "--text",
+                    message.text,
+                ]
+            )
+        if message.idempotency_key:
+            argv.extend(["--idempotency-key", message.idempotency_key[:50]])
+        return argv
 
-        logger.debug("Sending Lark message: chat=%s", message.chat_id)
+    def send(self, message: OutboundMessage) -> dict[str, Any]:
+        """Send a text reply (or top-level message) to the originating chat."""
+        argv = self.build_argv(message)
+        logger.debug(
+            "Sending Lark message: command=%s chat=%s reply_to=%s",
+            argv[2],
+            message.chat_id,
+            message.reply_to_message_id,
+        )
         try:
             proc = subprocess.run(
                 argv,
@@ -52,20 +82,40 @@ class LarkMessenger:
             )
         except subprocess.TimeoutExpired as exc:
             msg = "Lark message send timed out"
-            raise LarkMessengerError(msg) from exc
+            raise LarkMessengerError(msg, transient=True) from exc
         except OSError as exc:
-            msg = f"Failed to start lark-cli: {exc}"
-            raise LarkMessengerError(msg) from exc
+            logger.error("Failed to start lark-cli: %s", redact_diagnostic(str(exc)))
+            msg = "Failed to start lark-cli"
+            raise LarkMessengerError(msg, transient=True) from exc
 
         if proc.returncode != 0:
-            stderr = proc.stderr.strip()
-            msg = f"lark-cli messages-send exited {proc.returncode}: {stderr[:500]}"
-            raise LarkMessengerError(msg)
+            logger.warning(
+                "lark-cli %s exited %s: %s",
+                argv[2],
+                proc.returncode,
+                redact_diagnostic(proc.stderr),
+            )
+            msg = f"lark-cli {argv[2]} exited {proc.returncode}"
+            raise LarkMessengerError(msg, transient=proc.returncode != 2)
 
         try:
-            return cast(dict[str, Any], json.loads(proc.stdout))
+            payload = cast(dict[str, Any], json.loads(proc.stdout))
         except json.JSONDecodeError as exc:
             logger.warning(
-                "Could not parse messages-send output: %s", proc.stdout[:500]
+                "Could not parse %s output: %s",
+                argv[2],
+                redact_diagnostic(proc.stdout),
             )
-            return {"raw": proc.stdout, "parse_error": str(exc)}
+            msg = f"lark-cli {argv[2]} returned non-JSON output"
+            raise LarkMessengerError(msg, transient=True) from exc
+
+        if payload.get("ok") is False:
+            logger.warning(
+                "lark-cli %s returned error envelope: %s",
+                argv[2],
+                redact_diagnostic(proc.stdout),
+            )
+            msg = f"lark-cli {argv[2]} returned an error envelope"
+            raise LarkMessengerError(msg, transient=False)
+
+        return payload

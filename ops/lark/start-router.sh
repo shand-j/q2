@@ -25,8 +25,9 @@ cd "${WORKTREE}"
 
 ROUTING_CONFIG="${WORKTREE}/ops/lark/q2-routing.json"
 if [[ ! -f "${ROUTING_CONFIG}" ]]; then
-  mkdir -p "$(dirname "${ROUTING_CONFIG}")"
-  git -C "${WORKTREE}" show remotes/origin/ops/lark-collaboration:ops/lark/q2-routing.json >"${ROUTING_CONFIG}"
+  echo "ERROR: routing config missing at ${ROUTING_CONFIG}." >&2
+  echo "Merge PR #18 (ops/lark-collaboration) or provide QAAS_LARK_ROUTER_ROUTING_CONFIG_PATH." >&2
+  exit 1
 fi
 
 export QAAS_LARK_ROUTER_REPO_PATH="${REPO}"
@@ -36,9 +37,13 @@ export QAAS_LARK_ROUTER_STATE_DIR="${STATE_DIR}"
 export QAAS_LARK_ROUTER_KIMI_BIN="/root/.kimi-code/bin/kimi"
 export QAAS_LARK_ROUTER_LARK_CLI_BIN="lark-cli"
 
-LOG_FILE="${LOG_DIR}/lark-router.log"
-PYTHONPATH="${WORKTREE}/src:${PYTHONPATH:-}"
 VENV_PYTHON="${WORKTREE}/.venv/bin/python"
+PYTHONPATH="${WORKTREE}/src:${PYTHONPATH:-}"
+export PYTHONPATH
+
+"${VENV_PYTHON}" -m qaas.lark_router.cli validate-config
+
+LOG_FILE="${LOG_DIR}/lark-router.log"
 exec nohup "${VENV_PYTHON}" -m qaas.lark_router.cli >"${LOG_FILE}" 2>&1 &
 echo $! >"${PID_FILE}"
 chmod 600 "${PID_FILE}"
