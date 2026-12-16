@@ -47,13 +47,26 @@ def test_consultancy_and_client_profiles_render_independently(
         assert rendered.service_env["workflow-worker"]["AGENT_AUTHORING"] == "false"
         assert rendered.service_env["sandbox-broker"]["AGENT_AUTHORING"] == "false"
 
-        images = [
-            node["config"]["source"]["image"]
-            for node in rendered.graph["resources"]
-            if node["kind"] == "service"
+        services = [
+            node for node in rendered.graph["resources"] if node["kind"] == "service"
         ]
-        assert len(images) == 6
-        assert all("@sha256:" in img for img in images)
+        assert len(services) == 7
+
+        image_sources = [
+            node["config"]["source"]["image"]
+            for node in services
+            if node["config"].get("source", {}).get("type") == "image"
+        ]
+        assert len(image_sources) == 6
+        assert all("@sha256:" in img for img in image_sources)
+
+        github_sources = [
+            node["config"]["source"]
+            for node in services
+            if node["config"].get("source", {}).get("type") == "github"
+        ]
+        assert len(github_sources) == 1
+        assert github_sources[0]["repo"] == "shand-j/q2"
 
         assert "RAILWAY_TOKEN" in rendered.service_env["sandbox-broker"]
         for svc, env in rendered.service_env.items():
