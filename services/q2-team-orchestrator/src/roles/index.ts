@@ -6,12 +6,6 @@
 
 import { runRole } from "./runner.js";
 
-function generateSessionId(role: string): string {
-  const ts = Date.now().toString(36);
-  const random = Math.random().toString(36).slice(2, 8);
-  return `${role}-${ts}-${random}`;
-}
-
 async function main(): Promise<void> {
   const role = process.argv[2];
   if (!role) {
@@ -19,9 +13,11 @@ async function main(): Promise<void> {
   }
   await runRole({
     role,
-    sessionId: generateSessionId(role),
     repository: process.env.Q2_REPOSITORY ?? "shand-j/q2",
     stateDir: process.env.Q2_STATE_DIR ?? "/var/lib/q2",
+    kimiCodeHome: process.env.KIMI_CODE_HOME ?? "/var/lib/q2/kimi",
+    xdgConfigHome: process.env.XDG_CONFIG_HOME ?? "/var/lib/q2/config",
+    kimiDisableTelemetry: process.env.KIMI_DISABLE_TELEMETRY !== "0",
   });
 }
 

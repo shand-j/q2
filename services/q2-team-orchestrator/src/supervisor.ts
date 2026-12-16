@@ -40,13 +40,11 @@ export interface Supervisor {
   getStateSnapshot(): OrchestratorState | null;
 }
 
-const ROLES = [
-  "technical-lead",
-  "delivery-manager",
-  "independent-qa",
-  "security-reviewer",
-  "quota-recovery",
-] as const;
+// Only the Technical Lead and Delivery Manager are durable primary roles.
+// The Lead is responsible for dispatching independent QA/security/developer
+// subagents inside its own Kimi session; we do not launch fake standalone
+// roles for those specialities.
+const PRIMARY_ROLES = ["technical-lead", "delivery-manager"] as const;
 
 const KIMI_OAUTH_POLL_INTERVAL_MS = 30000;
 
@@ -70,13 +68,14 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     const child = spawn(process.execPath, [script, role], {
       env: {
         ...process.env,
+        HOME: opts.cfg.stateDir,
         Q2_REPOSITORY: opts.cfg.repository,
         Q2_STATE_DIR: opts.cfg.stateDir,
         KIMI_CODE_HOME: opts.cfg.kimiCodeHome,
         XDG_CONFIG_HOME: opts.cfg.xdgConfigHome,
         KIMI_DISABLE_TELEMETRY: opts.cfg.kimiDisableTelemetry ? "1" : "0",
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       detached: false,
     });
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -107,7 +106,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     state = await opts.stateManager.load();
     state.bootedAt = new Date().toISOString();
     await opts.stateManager.save(state);
-    for (const role of ROLES) {
+    for (const role of PRIMARY_ROLES) {
       if (children.has(role)) continue;
       children.set(role, spawnRole(role));
     }
