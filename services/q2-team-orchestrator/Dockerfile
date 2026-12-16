@@ -1,7 +1,27 @@
 # syntax=docker/dockerfile:1
 # Pinned, minimal non-root image for the q2 durable team orchestrator.
-# Includes Kimi 2.10.0, Node 22, Python/uv, git, GitHub CLI, and Lark CLI 1.0.101.
-FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+# Includes Kimi 2.10.0, Node 24 (Kimi 2.10.0 requires >=24.15.0), Python/uv,
+# git, GitHub CLI, and Lark CLI 1.0.101.
+
+# ---------------------------------------------------------------------------
+# Builder stage: compile TypeScript with dev dependencies.
+# ---------------------------------------------------------------------------
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS builder
+
+WORKDIR /build
+
+# package-lock.json is managed at the workspace root, so npm install is used
+# here because the image build context is the service directory.
+COPY package.json ./
+RUN npm install
+
+COPY . .
+RUN npm run build
+
+# ---------------------------------------------------------------------------
+# Runtime stage: minimal image with only production dependencies.
+# ---------------------------------------------------------------------------
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 
 ENV DEBIAN_FRONTEND=noninteractive \
     NODE_ENV=production \
@@ -23,8 +43,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv via pip for a pinned, reproducible Python toolchain.
-RUN pip3 install --no-cache-dir --break-system-packages uv==0.6.21
+# Install uv via the official pinned installer for a reproducible Python toolchain.
+RUN curl -LsSf https://astral.sh/uv/0.13.16/install.sh | sh && \
+    mv "$HOME/.local/bin/uv" /usr/local/bin/uv && \
+    mv "$HOME/.local/bin/uvx" /usr/local/bin/uvx
 
 # Install Kimi Code CLI 2.10.0 and Lark CLI 1.0.101 globally.
 RUN npm install -g \
@@ -32,20 +54,17 @@ RUN npm install -g \
     @larksuite/cli@1.0.101
 
 # Create non-root runtime user and persistent state directory.
-RUN groupadd -r q2 -g 1000 && \
-    useradd -r -g q2 -u 1000 -d /var/lib/q2 -s /bin/bash q2 && \
+RUN groupadd -r q2 -g 1001 && \
+    useradd -r -g q2 -u 1001 -d /var/lib/q2 -s /bin/bash q2 && \
     mkdir -p /var/lib/q2 /app && \
     chown -R q2:q2 /var/lib/q2 /app
 
 WORKDIR /app
 
-# Install service dependencies as root (image layer) then switch user.
-COPY --chown=q2:q2 package.json package-lock.json* ./
-RUN npm ci --omit=dev
+COPY --chown=q2:q2 package.json ./
+RUN npm install --omit=dev
 
-# Copy and build application source.
-COPY --chown=q2:q2 . .
-RUN npm run build
+COPY --chown=q2:q2 --from=builder /build/dist ./dist
 
 USER q2:q2
 
