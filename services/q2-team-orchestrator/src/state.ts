@@ -5,7 +5,7 @@
  * lock protects against concurrent updates from restarts or rolling deploys.
  */
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export interface SessionState {
@@ -27,6 +27,10 @@ export interface OrchestratorState {
   quotaPaused: boolean;
   kimiOAuthReady: boolean;
   lastKimiOAuthCheckAt: string | null;
+  larkConsumerReady: boolean;
+  larkConfigured: boolean;
+  /** Bounded set of recently seen Lark message IDs for deduplication. */
+  larkSeenMessageIds: string[];
 }
 
 export interface StateManager {
@@ -35,6 +39,7 @@ export interface StateManager {
   save(state: OrchestratorState): Promise<void>;
   ensureDirectories(): Promise<void>;
   sessionPath(sessionId: string): string;
+  scanSessions(): Promise<SessionState[]>;
 }
 
 const STATE_FILE = "orchestrator/state.json";
@@ -58,6 +63,33 @@ export function createStateManager(stateDir: string): StateManager {
 
     sessionPath(sessionId: string): string {
       return path.join(stateDir, "orchestrator", "sessions", `${sessionId}.json`);
+    },
+
+    async scanSessions(): Promise<SessionState[]> {
+      const sessionsDir = path.join(stateDir, "orchestrator", "sessions");
+      try {
+        const files = await readdir(sessionsDir);
+        const sessions: SessionState[] = [];
+        for (const file of files) {
+          if (!file.endsWith(".json")) continue;
+          try {
+            const raw = await readFile(path.join(sessionsDir, file), "utf8");
+            sessions.push(JSON.parse(raw) as SessionState);
+          } catch {
+            // Ignore unreadable session files.
+          }
+        }
+        return sessions;
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          "code" in err &&
+          (err as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          return [];
+        }
+        throw err;
+      }
     },
 
     async load(): Promise<OrchestratorState> {
@@ -84,6 +116,9 @@ export function createStateManager(stateDir: string): StateManager {
             quotaPaused: false,
             kimiOAuthReady: false,
             lastKimiOAuthCheckAt: null,
+            larkConsumerReady: false,
+            larkConfigured: false,
+            larkSeenMessageIds: [],
           };
         }
         throw err;

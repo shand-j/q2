@@ -1,11 +1,11 @@
 /**
  * Process supervisor for the q2 team orchestrator.
  *
- * Manages the health server, single-writer state lock, child role processes,
- * Lark webhook listener, Kimi OAuth readiness polling, and graceful shutdown.
- * If non-Kimi credentials are missing the supervisor stays alive without
- * spawning agents. If the Kimi OAuth session is missing it waits for an admin
- * to complete a fresh cloud device login inside the service.
+ * Manages the health server, single-writer state lock, real Kimi primary role
+ * processes, the official `lark-cli event consume` consumer, Kimi OAuth
+ * readiness polling, quota recovery, and graceful shutdown. Status is never
+ * reported ready until real primary role sessions and the Lark consumer (when
+ * configured) are independently true.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -19,7 +19,8 @@ import type { QuotaMonitor } from "./quota.js";
 import type { KimiOAuthManager } from "./kimi-oauth.js";
 import { kimiOAuthInstructions } from "./kimi-oauth.js";
 import { createServer } from "./server.js";
-import { createLarkServer } from "./lark-server.js";
+import { createLarkConsumer, type LarkMessageEvent } from "./lark-consumer.js";
+import { createLarkRouter, type RoleTarget } from "./lark-router.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -47,17 +48,20 @@ export interface Supervisor {
 const PRIMARY_ROLES = ["technical-lead", "delivery-manager"] as const;
 
 const KIMI_OAUTH_POLL_INTERVAL_MS = 30000;
+const STATUS_CHECK_INTERVAL_MS = 10000;
+const MAX_SEEN_MESSAGE_IDS = 1000;
 
 export function createSupervisor(opts: SupervisorOptions): Supervisor {
   let status: OrchestratorStatus = opts.credentialsPresent
     ? "initializing"
     : "waiting-for-credentials";
   let server: http.Server | null = null;
-  let larkServer: http.Server | null = null;
+  let larkConsumer: { child: ChildProcess; stop(): void } | null = null;
   const children = new Map<string, ChildProcess>();
   let state: OrchestratorState | null = null;
   let shutdownInProgress = false;
   let oauthPollTimer: ReturnType<typeof setInterval> | null = null;
+  let statusCheckTimer: ReturnType<typeof setInterval> | null = null;
 
   const updateStatus = (next: OrchestratorStatus): void => {
     status = next;
@@ -92,10 +96,12 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         }
       }
     });
-    child.once("exit", (code) => {
+    child.once("exit", (code, signal) => {
       children.delete(role);
-      if (!shutdownInProgress && code !== 0) {
-        process.stderr.write(`[supervisor] role ${role} exited ${code}, marking degraded\n`);
+      if (!shutdownInProgress) {
+        process.stderr.write(
+          `[supervisor] role ${role} exited code=${code} signal=${signal}\n`,
+        );
         updateStatus("degraded");
       }
     });
@@ -103,14 +109,15 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
   };
 
   const startRoles = async (): Promise<void> => {
-    state = await opts.stateManager.load();
-    state.bootedAt = new Date().toISOString();
-    await opts.stateManager.save(state);
+    const sessions = await opts.stateManager.scanSessions();
+    const sessionByRole = new Map(sessions.map((s) => [s.role, s]));
     for (const role of PRIMARY_ROLES) {
       if (children.has(role)) continue;
+      const existing = sessionByRole.get(role);
+      // Never restart a completed goal into duplicate work.
+      if (existing?.status === "completed") continue;
       children.set(role, spawnRole(role));
     }
-    updateStatus("ready");
   };
 
   const stopChildren = async (): Promise<void> => {
@@ -119,13 +126,19 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       clearInterval(oauthPollTimer);
       oauthPollTimer = null;
     }
+    if (statusCheckTimer) {
+      clearInterval(statusCheckTimer);
+      statusCheckTimer = null;
+    }
+    larkConsumer?.stop();
+    larkConsumer = null;
     const procs = Array.from(children.entries());
     children.clear();
-    for (const [role, child] of procs) {
+    for (const [, child] of procs) {
       child.kill("SIGTERM");
     }
     const timeouts = procs.map(
-      ([role, child]) =>
+      ([, child]) =>
         new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             child.kill("SIGKILL");
@@ -140,23 +153,144 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     await Promise.all(timeouts);
   };
 
-  const maybeStartLarkServer = async (): Promise<void> => {
-    if (opts.cfg.larkAppId && process.env.LARK_APP_SECRET) {
-      larkServer = createLarkServer({
-        port: opts.cfg.larkWebhookPort,
-        host: "0.0.0.0",
-        cfg: {
-          appId: opts.cfg.larkAppId,
-          appSecret: process.env.LARK_APP_SECRET,
-        },
-      });
-      await new Promise<void>((resolve, reject) => {
-        larkServer?.listen(opts.cfg.larkWebhookPort, "0.0.0.0", () => {
-          resolve();
-        });
-        larkServer?.once("error", reject);
-      });
+  const larkConfigured = (): boolean =>
+    Boolean(opts.cfg.larkAppId && process.env.LARK_APP_SECRET);
+
+  const formatLarkPrompt = (event: LarkMessageEvent, target: RoleTarget): string => {
+    const who = event.sender_id;
+    const where = event.chat_id;
+    return `Lark ${event.chat_type} message to ${target} from ${who} in ${where}: ${event.content}`;
+  };
+
+  const startLarkConsumer = async (): Promise<void> => {
+    state = await opts.stateManager.load();
+    state.larkConfigured = larkConfigured();
+    await opts.stateManager.save(state);
+
+    if (!state.larkConfigured) {
+      process.stdout.write(
+        "[orchestrator] Lark not configured; chat routing unavailable\n",
+      );
+      return;
     }
+
+    if (larkConsumer) return;
+
+    const router = createLarkRouter({
+      allowedChatIds: opts.cfg.larkAllowlistChatIds,
+      callbacks: {
+        onRoute: (event, target) => {
+          const child = children.get(target);
+          if (child?.stdin?.writable) {
+            const prompt = formatLarkPrompt(event, target);
+            child.stdin.write(JSON.stringify({ type: "prompt", content: prompt }) + "\n");
+          } else {
+            process.stderr.write(
+              `[orchestrator] cannot route Lark message to ${target}: process unavailable\n`,
+            );
+          }
+        },
+        onIgnored: (event, reason) => {
+          process.stdout.write(
+            `[orchestrator] ignored Lark message ${event.message_id}: ${reason}\n`,
+          );
+        },
+      },
+    });
+
+    larkConsumer = createLarkConsumer({
+      appId: opts.cfg.larkAppId!,
+      appSecret: process.env.LARK_APP_SECRET!,
+      callbacks: {
+        onReady: async () => {
+          process.stdout.write("[orchestrator] lark consumer ready\n");
+          state = await opts.stateManager.load();
+          state.larkConsumerReady = true;
+          await opts.stateManager.save(state);
+        },
+        onEvent: async (event) => {
+          state = await opts.stateManager.load();
+          if (state.larkSeenMessageIds.includes(event.message_id)) {
+            return;
+          }
+          state.larkSeenMessageIds.push(event.message_id);
+          if (state.larkSeenMessageIds.length > MAX_SEEN_MESSAGE_IDS) {
+            state.larkSeenMessageIds.shift();
+          }
+          await opts.stateManager.save(state);
+          router.handle(event);
+        },
+        onError: async (message) => {
+          process.stderr.write(`[orchestrator] lark consumer error: ${message}\n`);
+          state = await opts.stateManager.load();
+          state.larkConsumerReady = false;
+          await opts.stateManager.save(state);
+          updateStatus("degraded");
+        },
+      },
+    });
+  };
+
+  const evaluateStatus = async (): Promise<void> => {
+    state = await opts.stateManager.load();
+
+    if (!state.kimiOAuthReady) {
+      updateStatus("waiting-for-kimi-oauth");
+      return;
+    }
+
+    const sessions = await opts.stateManager.scanSessions();
+    const sessionByRole = new Map(sessions.map((s) => [s.role, s]));
+
+    // Detect quota pause from any primary role session.
+    let anyPaused = false;
+    for (const role of PRIMARY_ROLES) {
+      const s = sessionByRole.get(role);
+      if (s?.status === "paused") {
+        anyPaused = true;
+        break;
+      }
+    }
+    if (anyPaused && !state.quotaPaused) {
+      state.quotaPaused = true;
+      await opts.stateManager.save(state);
+    }
+
+    if (state.quotaPaused) {
+      updateStatus("degraded");
+      return;
+    }
+
+    // Require a running real session for every primary role.
+    for (const role of PRIMARY_ROLES) {
+      const s = sessionByRole.get(role);
+      const child = children.get(role);
+      if (s?.status !== "running" || !child) {
+        updateStatus("degraded");
+        return;
+      }
+    }
+
+    if (state.larkConfigured && !state.larkConsumerReady) {
+      updateStatus("degraded");
+      return;
+    }
+
+    updateStatus("ready");
+  };
+
+  const scheduleStatusChecks = (): void => {
+    if (statusCheckTimer) return;
+    statusCheckTimer = setInterval(async () => {
+      try {
+        await startRoles();
+        await startLarkConsumer();
+        await opts.quotaMonitor.check();
+        await evaluateStatus();
+      } catch (err) {
+        process.stderr.write(`[orchestrator] status check error: ${err}\n`);
+      }
+    }, STATUS_CHECK_INTERVAL_MS);
   };
 
   const checkOAuthAndBoot = async (): Promise<void> => {
@@ -172,8 +306,10 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         clearInterval(oauthPollTimer);
         oauthPollTimer = null;
       }
-      await maybeStartLarkServer();
+      await startLarkConsumer();
       await startRoles();
+      scheduleStatusChecks();
+      await evaluateStatus();
       return;
     }
 
@@ -228,10 +364,6 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       if (server) {
         await new Promise<void>((resolve) => server?.close(() => resolve()));
         server = null;
-      }
-      if (larkServer) {
-        await new Promise<void>((resolve) => larkServer?.close(() => resolve()));
-        larkServer = null;
       }
       await opts.lock.release();
     },

@@ -60,6 +60,8 @@ export function createServer(deps: ServerDependencies): http.Server {
           state_dir: deps.cfg.stateDir,
           session_count: state?.sessions.length ?? 0,
           quota_paused: state?.quotaPaused ?? false,
+          lark_configured: state?.larkConfigured ?? false,
+          lark_ready: state?.larkConsumerReady ?? false,
           checked_at: new Date().toISOString(),
         }),
       );

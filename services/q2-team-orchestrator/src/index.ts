@@ -27,10 +27,19 @@ async function main(): Promise<void> {
   await stateManager.ensureDirectories();
   const lock = await createLocker().acquire(cfg.stateDir);
 
-  const quotaMonitor = createQuotaMonitor(async () => {
-    const st = await stateManager.load();
-    return !st.quotaPaused;
-  });
+  const quotaMonitor = createQuotaMonitor(
+    async () => {
+      const st = await stateManager.load();
+      return !st.quotaPaused;
+    },
+    {
+      onResume: async () => {
+        const st = await stateManager.load();
+        st.quotaPaused = false;
+        await stateManager.save(st);
+      },
+    },
+  );
 
   const kimiOAuth = createKimiOAuthManager(cfg.kimiCodeHome);
 

@@ -34,8 +34,10 @@ export interface OrchestratorConfig {
   kimiDisableTelemetry: boolean;
   /** Max concurrent Kimi agents when swarm is enabled. */
   agentSwarmMaxConcurrency: number;
-  /** Lark app id (non-secret). */
+  /** Lark app id (runtime-only, optional). */
   larkAppId: string | null;
+  /** Allowlisted Lark chat IDs for routing; empty set means no chats routed. */
+  larkAllowlistChatIds: Set<string>;
   /** Required sealed credential names (not values). */
   requiredSecretNames: {
     githubAppId: string;
@@ -73,6 +75,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorCo
       12,
     ),
     larkAppId: env.LARK_APP_ID ?? null,
+    larkAllowlistChatIds: new Set(
+      (env.LARK_ALLOWLIST_CHAT_IDS ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
     requiredSecretNames: {
       githubAppId:
         env.Q2_SECRET_NAME_GITHUB_APP_ID ??

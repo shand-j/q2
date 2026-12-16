@@ -20,6 +20,7 @@ const baseCfg: OrchestratorConfig = {
   kimiDisableTelemetry: true,
   agentSwarmMaxConcurrency: 12,
   larkAppId: null,
+  larkAllowlistChatIds: new Set(),
   requiredSecretNames: {
     githubAppId: "GITHUB_APP_ID",
     githubAppInstallationId: "GITHUB_APP_INSTALLATION_ID",

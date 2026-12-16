@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createStateManager } from "../src/state.js";
@@ -41,5 +41,14 @@ describe("state", () => {
     const reloaded = await manager.load();
     assert.equal(reloaded.sessions.length, 1);
     assert.equal(reloaded.sessions[0]?.sessionId, "s1");
+  });
+
+  it("uses atomic temp+rename and leaves no temp files behind", async () => {
+    const manager = createStateManager(tmpDir);
+    const state = await manager.load();
+    await manager.save(state);
+    const files = await readdir(path.join(tmpDir, "orchestrator"));
+    assert.ok(files.includes("state.json"));
+    assert.ok(!files.some((f) => f.startsWith("state.json.tmp")));
   });
 });
