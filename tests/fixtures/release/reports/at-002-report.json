@@ -1,0 +1,52 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-001-01",
+      "cases": [
+        {
+          "nodeid": "tests/synthetic/test_alpha.py::test_alpha_contract",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/synthetic/test_beta.py::test_beta_contract",
+          "outcome": "failed"
+        }
+      ],
+      "failed": 1,
+      "passed": 1,
+      "skipped": 0,
+      "status": "failed",
+      "tests": [
+        "tests/synthetic/test_alpha.py::test_alpha_contract",
+        "tests/synthetic/test_beta.py::test_beta_contract"
+      ]
+    },
+    {
+      "at_id": "AT-002-01",
+      "cases": [
+        {
+          "nodeid": "tests/synthetic/test_delta.py::test_delta_plan",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/synthetic/test_delta.py::test_delta_plan"
+      ]
+    }
+  ],
+  "exit_status": 1,
+  "schema_version": "1.1.0",
+  "status": "failed",
+  "suite": "synthetic-partial-b",
+  "summary": {
+    "failed": 1,
+    "invalid_ids": [],
+    "passed": 1,
+    "skipped": 0,
+    "total": 2
+  }
+}

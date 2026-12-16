@@ -1,0 +1,68 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-001-01",
+      "cases": [
+        {
+          "nodeid": "tests/synthetic/test_alpha.py::test_alpha_contract",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/synthetic/test_beta.py::test_beta_contract",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/synthetic/test_alpha.py::test_alpha_contract",
+        "tests/synthetic/test_beta.py::test_beta_contract"
+      ]
+    },
+    {
+      "at_id": "AT-001-02",
+      "cases": [
+        {
+          "nodeid": "tests/synthetic/test_alpha.py::test_alpha_guardrail",
+          "outcome": "failed"
+        }
+      ],
+      "failed": 1,
+      "passed": 0,
+      "skipped": 0,
+      "status": "failed",
+      "tests": [
+        "tests/synthetic/test_alpha.py::test_alpha_guardrail"
+      ]
+    },
+    {
+      "at_id": "AT-003-01",
+      "cases": [
+        {
+          "nodeid": "tests/synthetic/test_gamma.py::test_gamma_flow",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/synthetic/test_gamma.py::test_gamma_flow"
+      ]
+    }
+  ],
+  "exit_status": 1,
+  "schema_version": "1.1.0",
+  "status": "failed",
+  "suite": "synthetic-partial",
+  "summary": {
+    "failed": 1,
+    "invalid_ids": [],
+    "passed": 2,
+    "skipped": 0,
+    "total": 3
+  }
+}

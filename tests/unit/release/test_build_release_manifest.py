@@ -1,0 +1,274 @@
+"""Unit tests for scripts/release/build_release_manifest.py (synthetic inputs)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT = Path("scripts/release/build_release_manifest.py")
+
+
+def run_manifest(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the manifest builder script."""
+    return subprocess.run(
+        [sys.executable, str(repo_root / SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def sha256(path: Path) -> str:
+    """Digest a file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
+    """Load a manifest JSON document."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_canonical(path: Path, manifest: dict[str, Any]) -> None:
+    """Write a manifest back in the builder's canonical form."""
+    path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def build(tmp_path: Path, repo_root: Path, *extra: str) -> Path:
+    """Build a manifest into tmp_path with a deterministic gate set."""
+    out = tmp_path / "m1-release-manifest.json"
+    proc = run_manifest(
+        repo_root,
+        "--gate",
+        "ruff-check=0",
+        "--gate",
+        "pytest-cov=0",
+        "--attest",
+        "agents_models_disabled=confirmed",
+        "--output",
+        str(out),
+        *extra,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return out
+
+
+def test_build_records_digest_chain_and_null_signature(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+
+    assert manifest["schema_version"] == "1.0.0"
+    assert manifest["release"] == "M1"
+    assert manifest["status"] == "unsigned"
+
+    identity = manifest["source_identity"]
+    head = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    tree = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD^{tree}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert identity["git"]["commit"] == head
+    assert identity["git"]["tree"] == tree
+
+    assert identity["prd_bundle"]["yaml_sha256"] == sha256(
+        repo_root / "prd/Agentic-QE-PRDs.yaml"
+    )
+    assert identity["prd_bundle"]["json_sha256"] == sha256(
+        repo_root / "prd/Agentic-QE-PRDs.json"
+    )
+    assert identity["prd_bundle"]["version"] == "1.1.0"
+    schemas = identity["contracts"]["schemas_sha256"]
+    assert schemas, "expected contracts/v1 schema digests"
+    for rel, digest in schemas.items():
+        assert digest == sha256(repo_root / rel)
+    assert identity["contracts"]["runspec_vector_sha256"] == sha256(
+        repo_root / "contracts/v1/test-vectors/runspec-v1-vector.json"
+    )
+    assert identity["ofs"]["provenance_sha256"] == sha256(
+        repo_root / identity["ofs"]["provenance_path"]
+    )
+
+    assert manifest["quality_gates"] == {
+        "pytest-cov": {"exit_code": 0, "status": "passed"},
+        "ruff-check": {"exit_code": 0, "status": "passed"},
+    }
+    assert manifest["safety_attestations"]["agents_models_disabled"] == "confirmed"
+    assert (
+        manifest["safety_attestations"]["release_signature"]
+        == "blocked: no release key provisioned"
+    )
+    assert manifest["signature"] == {
+        "algorithm": None,
+        "detached_signature": None,
+        "public_key_ref": None,
+        "transparency_log_entry": None,
+    }
+    # Canonical form: re-dump equals file bytes.
+    assert out.read_text(encoding="utf-8") == write_canonical_text(manifest)
+
+
+def write_canonical_text(manifest: dict[str, Any]) -> str:
+    """Render canonical JSON exactly like the builder."""
+    return json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def test_acceptance_and_live_qualification_blocked_by_default(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    assert manifest["acceptance_evidence"]["status"] == "blocked"
+    assert manifest["acceptance_evidence"]["aggregated_report"] is None
+    assert manifest["live_qualification"]["status"] == "blocked"
+    assert manifest["live_qualification"]["reports"] == {}
+    assert manifest["review_provenance"]["status"] == "blocked"
+    assert manifest["review_provenance"]["pull_requests"] is None
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 0, proc.stderr
+    assert "Signature: unsigned (blocked: no release key provisioned)" in proc.stdout
+
+
+def test_attach_at_report_live_evidence_and_provenance_then_check(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    at_report = tmp_path / "at-all-report.json"
+    at_report.write_text('{"schema_version": "1.0.0"}\n', encoding="utf-8")
+    live = tmp_path / "spike-live.json"
+    live.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
+    provenance = tmp_path / "provenance.json"
+    provenance.write_text('{"pull_requests": []}\n', encoding="utf-8")
+
+    out = build(
+        tmp_path,
+        repo_root,
+        "--at-all-report",
+        str(at_report),
+        "--live-evidence",
+        f"spike-live={live}",
+        "--review-provenance",
+        str(provenance),
+    )
+    manifest = load_manifest(out)
+    assert manifest["acceptance_evidence"]["status"] == "attached"
+    assert manifest["acceptance_evidence"]["aggregated_report"]["sha256"] == sha256(
+        at_report
+    )
+    assert manifest["live_qualification"]["status"] == "attached"
+    assert manifest["live_qualification"]["reports"]["spike-live"]["sha256"] == (
+        sha256(live)
+    )
+    assert manifest["review_provenance"]["status"] == "attached"
+    assert manifest["review_provenance"]["pull_requests"] == {"pull_requests": []}
+
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_check_fails_on_tampered_schema_digest(repo_root: Path, tmp_path: Path) -> None:
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    some_schema = sorted(manifest["source_identity"]["contracts"]["schemas_sha256"])[0]
+    manifest["source_identity"]["contracts"]["schemas_sha256"][some_schema] = "0" * 64
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "schema digests differ" in proc.stderr
+
+
+def test_check_fails_on_noncanonical_form(repo_root: Path, tmp_path: Path) -> None:
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    out.write_text(json.dumps(manifest, indent=4) + "\n", encoding="utf-8")
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "canonical form" in proc.stderr
+
+
+def test_check_fails_when_git_identity_mismatches(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["source_identity"]["git"]["commit"] = "f" * 40
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "source_identity.git.commit" in proc.stderr
+
+
+def test_check_fails_on_failed_gate(repo_root: Path, tmp_path: Path) -> None:
+    out = tmp_path / "m1-release-manifest.json"
+    proc = run_manifest(
+        repo_root,
+        "--gate",
+        "mypy=1",
+        "--output",
+        str(out),
+    )
+    assert proc.returncode == 0, proc.stderr
+    manifest = load_manifest(out)
+    assert manifest["quality_gates"]["mypy"]["status"] == "failed"
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "quality gate 'mypy' recorded exit_code != 0" in proc.stderr
+
+
+def test_check_fails_without_blocked_signature_attestation(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    del manifest["safety_attestations"]["release_signature"]
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "attestation is missing" in proc.stderr
+
+
+def test_flag_validation_errors_exit_nonzero(repo_root: Path, tmp_path: Path) -> None:
+    out = tmp_path / "m.json"
+    bad_gate = run_manifest(
+        repo_root, "--gate", "not-an-exit-code", "--output", str(out)
+    )
+    assert bad_gate.returncode == 2
+    bad_gate_int = run_manifest(repo_root, "--gate", "mypy=zero", "--output", str(out))
+    assert bad_gate_int.returncode == 2
+    dup_gate = run_manifest(
+        repo_root, "--gate", "mypy=0", "--gate", "mypy=0", "--output", str(out)
+    )
+    assert dup_gate.returncode == 2
+    bad_attest = run_manifest(repo_root, "--attest", "novalue", "--output", str(out))
+    assert bad_attest.returncode == 2
+    missing_report = run_manifest(
+        repo_root,
+        "--at-all-report",
+        str(tmp_path / "absent.json"),
+        "--output",
+        str(out),
+    )
+    assert missing_report.returncode == 2
+    (tmp_path / "not-json.json").write_text("{nope", encoding="utf-8")
+    bad_provenance = run_manifest(
+        repo_root,
+        "--review-provenance",
+        str(tmp_path / "not-json.json"),
+        "--output",
+        str(out),
+    )
+    assert bad_provenance.returncode == 2
