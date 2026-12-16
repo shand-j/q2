@@ -2,8 +2,10 @@
  * Process supervisor for the q2 team orchestrator.
  *
  * Manages the health server, single-writer state lock, child role processes,
- * Lark webhook listener, and graceful shutdown. If credentials are missing the
- * supervisor stays alive without spawning agents.
+ * Lark webhook listener, Kimi OAuth readiness polling, and graceful shutdown.
+ * If non-Kimi credentials are missing the supervisor stays alive without
+ * spawning agents. If the Kimi OAuth session is missing it waits for an admin
+ * to complete a fresh cloud device login inside the service.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -14,6 +16,8 @@ import type { OrchestratorConfig, OrchestratorStatus } from "./config.js";
 import type { StateManager, OrchestratorState } from "./state.js";
 import type { LockHandle } from "./lock.js";
 import type { QuotaMonitor } from "./quota.js";
+import type { KimiOAuthManager } from "./kimi-oauth.js";
+import { kimiOAuthInstructions } from "./kimi-oauth.js";
 import { createServer } from "./server.js";
 import { createLarkServer } from "./lark-server.js";
 
@@ -24,6 +28,7 @@ export interface SupervisorOptions {
   stateManager: StateManager;
   lock: LockHandle;
   quotaMonitor: QuotaMonitor;
+  kimiOAuth: KimiOAuthManager;
   credentialsPresent: boolean;
   missingCredentials: string[];
 }
@@ -43,6 +48,8 @@ const ROLES = [
   "quota-recovery",
 ] as const;
 
+const KIMI_OAUTH_POLL_INTERVAL_MS = 30000;
+
 export function createSupervisor(opts: SupervisorOptions): Supervisor {
   let status: OrchestratorStatus = opts.credentialsPresent
     ? "initializing"
@@ -52,6 +59,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
   const children = new Map<string, ChildProcess>();
   let state: OrchestratorState | null = null;
   let shutdownInProgress = false;
+  let oauthPollTimer: ReturnType<typeof setInterval> | null = null;
 
   const updateStatus = (next: OrchestratorStatus): void => {
     status = next;
@@ -66,10 +74,8 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         Q2_STATE_DIR: opts.cfg.stateDir,
         KIMI_CODE_HOME: opts.cfg.kimiCodeHome,
         XDG_CONFIG_HOME: opts.cfg.xdgConfigHome,
-        KIMI_MODEL_API_KEY: process.env.KIMI_MODEL_API_KEY ?? "",
-        KIMI_MODEL_API_BASE: process.env.KIMI_MODEL_API_BASE ?? "",
-        KIMI_MODEL_NAME: process.env.KIMI_MODEL_NAME ?? "",
         KIMI_DISABLE_TELEMETRY: opts.cfg.kimiDisableTelemetry ? "1" : "0",
+        KIMI_DISABLE_EXTRA_USAGE: opts.cfg.kimiDisableExtraUsage ? "1" : "0",
       },
       stdio: ["ignore", "pipe", "pipe"],
       detached: false,
@@ -99,7 +105,6 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
   };
 
   const startRoles = async (): Promise<void> => {
-    if (!opts.credentialsPresent) return;
     state = await opts.stateManager.load();
     state.bootedAt = new Date().toISOString();
     await opts.stateManager.save(state);
@@ -112,6 +117,10 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
 
   const stopChildren = async (): Promise<void> => {
     shutdownInProgress = true;
+    if (oauthPollTimer) {
+      clearInterval(oauthPollTimer);
+      oauthPollTimer = null;
+    }
     const procs = Array.from(children.entries());
     children.clear();
     for (const [role, child] of procs) {
@@ -131,6 +140,57 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         }),
     );
     await Promise.all(timeouts);
+  };
+
+  const maybeStartLarkServer = async (): Promise<void> => {
+    if (opts.cfg.larkAppId && process.env.LARK_APP_SECRET) {
+      larkServer = createLarkServer({
+        port: opts.cfg.larkWebhookPort,
+        host: "0.0.0.0",
+        cfg: {
+          appId: opts.cfg.larkAppId,
+          appSecret: process.env.LARK_APP_SECRET,
+        },
+      });
+      await new Promise<void>((resolve, reject) => {
+        larkServer?.listen(opts.cfg.larkWebhookPort, "0.0.0.0", () => {
+          resolve();
+        });
+        larkServer?.once("error", reject);
+      });
+    }
+  };
+
+  const checkOAuthAndBoot = async (): Promise<void> => {
+    await opts.kimiOAuth.ensureDirectory();
+    const ready = await opts.kimiOAuth.hasValidSession();
+    state = await opts.stateManager.load();
+    state.kimiOAuthReady = ready;
+    state.lastKimiOAuthCheckAt = new Date().toISOString();
+    await opts.stateManager.save(state);
+
+    if (ready) {
+      if (oauthPollTimer) {
+        clearInterval(oauthPollTimer);
+        oauthPollTimer = null;
+      }
+      await maybeStartLarkServer();
+      await startRoles();
+      return;
+    }
+
+    updateStatus("waiting-for-kimi-oauth");
+    process.stdout.write(`[orchestrator] ${kimiOAuthInstructions(opts.cfg.kimiCodeHome)}\n`);
+
+    if (!oauthPollTimer) {
+      oauthPollTimer = setInterval(async () => {
+        try {
+          await checkOAuthAndBoot();
+        } catch (err) {
+          process.stderr.write(`[orchestrator] OAuth poll error: ${err}\n`);
+        }
+      }, KIMI_OAUTH_POLL_INTERVAL_MS);
+    }
   };
 
   return {
@@ -156,27 +216,12 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         server?.once("error", reject);
       });
 
-      if (opts.credentialsPresent) {
-        if (opts.cfg.larkAppId && process.env.LARK_APP_SECRET) {
-          larkServer = createLarkServer({
-            port: opts.cfg.larkWebhookPort,
-            host: "0.0.0.0",
-            cfg: {
-              appId: opts.cfg.larkAppId,
-              appSecret: process.env.LARK_APP_SECRET,
-            },
-          });
-          await new Promise<void>((resolve, reject) => {
-            larkServer?.listen(opts.cfg.larkWebhookPort, "0.0.0.0", () => {
-              resolve();
-            });
-            larkServer?.once("error", reject);
-          });
-        }
-        await startRoles();
-      } else {
+      if (!opts.credentialsPresent) {
         updateStatus("waiting-for-credentials");
+        return;
       }
+
+      await checkOAuthAndBoot();
     },
 
     async shutdown(signal: string): Promise<void> {

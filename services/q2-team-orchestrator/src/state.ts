@@ -25,6 +25,8 @@ export interface OrchestratorState {
   sessions: SessionState[];
   lastQuotaCheckAt: string | null;
   quotaPaused: boolean;
+  kimiOAuthReady: boolean;
+  lastKimiOAuthCheckAt: string | null;
 }
 
 export interface StateManager {
@@ -80,6 +82,8 @@ export function createStateManager(stateDir: string): StateManager {
             sessions: [],
             lastQuotaCheckAt: null,
             quotaPaused: false,
+            kimiOAuthReady: false,
+            lastKimiOAuthCheckAt: null,
           };
         }
         throw err;

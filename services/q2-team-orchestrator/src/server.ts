@@ -36,6 +36,7 @@ export function createServer(deps: ServerDependencies): http.Server {
       const healthy =
         status === "ready" ||
         status === "waiting-for-credentials" ||
+        status === "waiting-for-kimi-oauth" ||
         status === "degraded";
       res.writeHead(healthy ? 200 : 503, { "Content-Type": "application/json" });
       res.end(

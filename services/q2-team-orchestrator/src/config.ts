@@ -1,15 +1,18 @@
 /**
  * Runtime configuration for the q2 team orchestrator.
  *
- * Non-secret defaults are supplied by Railway sealed variables. Required sealed
- * values are KIMI_MODEL_API_KEY, GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID,
- * GITHUB_APP_PRIVATE_KEY, and LARK_APP_SECRET. When any are absent the service
- * stays healthy in a waiting-for-credentials state and does not launch agents.
+ * Required sealed values are GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID,
+ * GITHUB_APP_PRIVATE_KEY, and LARK_APP_SECRET. Kimi authentication uses
+ * managed subscription OAuth persisted at KIMI_CODE_HOME; no API key or
+ * direct Moonshot metered configuration is used. Missing non-Kimi credentials
+ * keep the service healthy in waiting-for-credentials. A missing Kimi OAuth
+ * session keeps the service in waiting-for-kimi-oauth.
  */
 
 export type OrchestratorStatus =
   | "initializing"
   | "waiting-for-credentials"
+  | "waiting-for-kimi-oauth"
   | "ready"
   | "degraded"
   | "shutting-down";
@@ -23,31 +26,30 @@ export interface OrchestratorConfig {
   stateDir: string;
   /** GitHub repository this orchestrator drives. */
   repository: string;
-  /** Kimi home directory (sessions, config, logs). */
+  /** Kimi home directory (sessions, OAuth credentials, config, logs). */
   kimiCodeHome: string;
   /** XDG config home for tooling. */
   xdgConfigHome: string;
   /** Disable Kimi telemetry. */
   kimiDisableTelemetry: boolean;
+  /** Keep Kimi Extra Usage (paid overage) disabled. */
+  kimiDisableExtraUsage: boolean;
   /** Max concurrent Kimi agents when swarm is enabled. */
   agentSwarmMaxConcurrency: number;
   /** Lark app id (non-secret). */
   larkAppId: string | null;
   /** Required sealed credential names (not values). */
   requiredSecretNames: {
-    kimiModelApiKey: string;
     githubAppId: string;
     githubAppInstallationId: string;
     githubAppPrivateKey: string;
     larkAppSecret: string;
   };
-  /** Optional Kimi model endpoint overrides. */
-  kimiModelApiBase: string | null;
-  kimiModelName: string | null;
+  /** File mode for the Kimi home directory (e.g., "700"). */
+  kimiHomeMode: number;
 }
 
 const DEFAULT_REQUIRED_SECRET_NAMES = {
-  kimiModelApiKey: "KIMI_MODEL_API_KEY",
   githubAppId: "GITHUB_APP_ID",
   githubAppInstallationId: "GITHUB_APP_INSTALLATION_ID",
   githubAppPrivateKey: "GITHUB_APP_PRIVATE_KEY",
@@ -61,6 +63,13 @@ function parseIntEnv(value: string | undefined, fallback: number): number {
   return parsed;
 }
 
+function parseOctalMode(value: string | undefined, fallback: number): number {
+  if (value === undefined || value === "") return fallback;
+  const parsed = Number.parseInt(value, 8);
+  if (Number.isNaN(parsed)) return fallback;
+  return parsed;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorConfig {
   return {
     port: parseIntEnv(env.PORT, 8080),
@@ -69,16 +78,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorCo
     repository: env.Q2_REPOSITORY ?? "shand-j/q2",
     kimiCodeHome: env.KIMI_CODE_HOME ?? "/var/lib/q2/kimi",
     xdgConfigHome: env.XDG_CONFIG_HOME ?? "/var/lib/q2/config",
-    kimiDisableTelemetry: env.KIMI_DISABLE_TELEMETRY === "1",
+    kimiDisableTelemetry: env.KIMI_DISABLE_TELEMETRY !== "0",
+    kimiDisableExtraUsage: env.KIMI_DISABLE_EXTRA_USAGE !== "0",
     agentSwarmMaxConcurrency: parseIntEnv(
       env.KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY,
       12,
     ),
     larkAppId: env.LARK_APP_ID ?? null,
     requiredSecretNames: {
-      kimiModelApiKey:
-        env.Q2_SECRET_NAME_KIMI_MODEL_API_KEY ??
-        DEFAULT_REQUIRED_SECRET_NAMES.kimiModelApiKey,
       githubAppId:
         env.Q2_SECRET_NAME_GITHUB_APP_ID ??
         DEFAULT_REQUIRED_SECRET_NAMES.githubAppId,
@@ -92,14 +99,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorCo
         env.Q2_SECRET_NAME_LARK_APP_SECRET ??
         DEFAULT_REQUIRED_SECRET_NAMES.larkAppSecret,
     },
-    kimiModelApiBase: env.KIMI_MODEL_API_BASE ?? null,
-    kimiModelName: env.KIMI_MODEL_NAME ?? null,
+    kimiHomeMode: parseOctalMode(env.KIMI_HOME_MODE, 0o700),
   };
 }
 
 /**
  * Returns the names of required credential variables that are missing from the
- * environment. Values are never inspected or returned.
+ * environment. Values are never inspected or returned. Kimi OAuth is managed
+ * separately through the persisted KIMI_CODE_HOME directory.
  */
 export function missingCredentialNames(
   cfg: OrchestratorConfig,

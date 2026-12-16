@@ -10,6 +10,7 @@ import { loadConfig, missingCredentialNames, redactSecrets } from "./config.js";
 import { createStateManager } from "./state.js";
 import { createLocker } from "./lock.js";
 import { createQuotaMonitor } from "./quota.js";
+import { createKimiOAuthManager } from "./kimi-oauth.js";
 import { createSupervisor } from "./supervisor.js";
 
 async function main(): Promise<void> {
@@ -31,11 +32,17 @@ async function main(): Promise<void> {
     return !st.quotaPaused;
   });
 
+  const kimiOAuth = createKimiOAuthManager({
+    kimiCodeHome: cfg.kimiCodeHome,
+    mode: cfg.kimiHomeMode,
+  });
+
   const supervisor = createSupervisor({
     cfg,
     stateManager,
     lock,
     quotaMonitor,
+    kimiOAuth,
     credentialsPresent,
     missingCredentials: missing,
   });
