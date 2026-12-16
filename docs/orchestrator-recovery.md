@@ -86,6 +86,6 @@ not copy OAuth files from outside the service.
 ### Quota pause
 
 When Kimi quota is exhausted the orchestrator records `quotaPaused: true` in
-state and enters `degraded`. Extra Usage remains disabled; recovery is
+state and enters `degraded`. No automatic paid overage is enabled; recovery is
 advisory-only in M0/M1. An operator must confirm quota reset before clearing the
 flag or redeploying. The service checkpoints state before pausing.
