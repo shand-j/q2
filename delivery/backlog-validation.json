@@ -1,5 +1,5 @@
 {
-  "validated_at": "2026-12-15T22:08:10+00:00",
+  "validated_at": "2026-12-16T02:34:07+00:00",
   "validator": "scripts/delivery/validate_backlog.py",
   "python_version": "3.14.11",
   "repository": "shand-j/q2",
@@ -10,8 +10,8 @@
   },
   "inputs": {
     "map": "delivery/prd-issue-map.json",
-    "bundle": "Agentic-QE-PRDs.json.txt",
-    "bundle_version": "1.0.0"
+    "bundle": "prd/Agentic-QE-PRDs.json",
+    "bundle_version": "1.1.0"
   },
   "summary": {
     "total_checks": 14,
@@ -26,8 +26,8 @@
       "status": "pass",
       "errors": [],
       "details": {
-        "yaml": "/root/q2-worktrees/delivery-prd-backlog/Agentic-QE-PRDs.yaml.txt",
-        "json": "/root/q2-worktrees/delivery-prd-backlog/Agentic-QE-PRDs.json.txt",
+        "yaml": "prd/Agentic-QE-PRDs.yaml",
+        "json": "prd/Agentic-QE-PRDs.json",
         "equivalent": true
       }
     },
@@ -195,11 +195,12 @@
       "status": "pass",
       "errors": [],
       "details": {
-        "project_items_total": 15,
+        "project_items_total": 18,
         "expected_items": 15,
         "status_counts": {
-          "In progress": 1,
-          "Todo": 13,
+          "Done": 1,
+          "In progress": 4,
+          "Todo": 9,
           "Ready": 1
         }
       }

@@ -1,28 +1,33 @@
 # Railway-First M0/M1 Checkpoint Log (`shand-j/q2`)
 
 Repository: `https://github.com/shand-j/q2`  
-Base: `origin/main` (`59bb0e6`)  
-Issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2)  
-Branch: `feat/prd-001-foundation`
+Current `origin/main`: `fa8c233` (PR [#20](https://github.com/shand-j/q2/pull/20), PRD-001 merged)  
+Integration branch: `delivery/m1-integration`  
+Coordination issue: [#25 — Scale cloud delivery to parallel specialist agents](https://github.com/shand-j/q2/issues/25)  
+Completed M0 issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2) (`Done`)
 
 > All work in `shand-j/q2` starts from clean `origin/main` worktrees. No git history is imported from `/root/q-agent`; reviewed candidate paths at `52581ff` are salvaged selectively and remediated per `docs/release/recovery-audit.md`. Authors never approve or merge their own PRs.
 
+## M0 / PRD-001 Checkpoint (Merged 2026-12-15T22:46:09Z)
+
+All PRD-001 slices landed via PR [#20](https://github.com/shand-j/q2/pull/20) (merge commit `fa8c233f4fb33356fceca64c905184d653e01792`, head `17fbaf0`) after independent QA approval and green required CI.
+
 | Slice | Branch / PR | Owning role | Paths | Validation | Acceptance IDs | Unresolved / follow-up |
 |---|---|---|---|---|---|---|
-| Wave 0 guardrails | `feat/prd-001-foundation` (PR pending) | Platform Architect | `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json`, `AGENTS.md`, `README.md`, `.gitignore`, `.editorconfig`, `LICENSE`, `src/qaas/testing/at_report.py`, `tests/conftest.py`, `.github/workflows/ci.yml` | `uv lock` (84 packages); `npm ci`; deterministic `--at-report` plugin | AT-001-04 (report determinism) | None |
-| PRD bundle v1.1.0 reconciliation | `feat/prd-001-foundation` (PR pending) | Platform Architect | `prd/*` | Draft 2020-12 schema valid; zero Railway `const` lock-in; YAML↔JSON byte-identical regeneration; all 14 PRDs / 144 FRs / 28 NFRs / 74 ATs / 15 INVs preserved | AT-001-01, AT-001-04 | None |
-| Canonical contracts & RunSpec v1 | `feat/prd-001-foundation` (PR pending) | Platform Architect | `contracts/*`, `src/qaas/contracts/*`, `scripts/contracts/*`, `tests/unit/contracts/*`, `tests/fixtures/contracts/*` | Ruff, strict MyPy, pytest + branch coverage; `check_contract_compat.py` compatible; Node 22 Ajv + `tsc` + HMAC vector verified | AT-001-01..AT-001-05 | PRD-004 must adopt canonical `RunSpec` and digest-pin broker `Dockerfile` base image |
-| OFS v0.2.0 templates & validator | `feat/prd-001-foundation` (PR pending) | Platform Architect | `templates/ofs/v0.2.0/*`, `src/qaas/ofs/*`, `scripts/ofs/validate_ofs.py`, `tests/unit/ofs/*`, `tests/fixtures/ofs/*` | Upstream `PROVENANCE.json` SHA-256 verified against `/root/upstream-ref/ofs-v0.2.0`; consultancy + client `x-qaas` bindings validated against canonical `InstanceConfig` | AT-001-01, AT-001-02, AT-001-04 | None |
-| Governance & ADRs | `feat/prd-001-foundation` (PR pending) | Platform Architect | `governance/*`, `docs/ADR/*`, `docs/architecture/runspec-v1.md`, `docs/release/recovery-audit.md` | 15/15 invariants traced in bundle and governance; `railway-ts-sdk` repo URL verified | AT-001-05 | Live Railway feasibility gates remain for PRD-002/PRD-004 |
+| Wave 0 guardrails | `feat/prd-001-foundation` (PR #20 merged) | Platform Architect | `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json`, `AGENTS.md`, `README.md`, `.gitignore`, `.editorconfig`, `LICENSE`, `src/qaas/testing/at_report.py`, `tests/conftest.py`, `.github/workflows/ci.yml` | `uv lock` (84 packages); `npm ci`; deterministic `--at-report` plugin; CI artifacts isolated in ignored `.artifacts/` | AT-001-04 (report determinism) | None |
+| PRD bundle v1.1.0 reconciliation | `feat/prd-001-foundation` (PR #20 merged) | Platform Architect | `prd/*` | Draft 2020-12 schema valid; zero Railway `const` lock-in; YAML↔JSON byte-identical regeneration; all 14 PRDs / 144 FRs / 28 NFRs / 74 ATs / 15 INVs preserved | AT-001-01, AT-001-04 | None — v1.1.0 is now canonical and `approved` |
+| Canonical contracts & RunSpec v1 | `feat/prd-001-foundation` (PR #20 merged) | Platform Architect | `contracts/*`, `src/qaas/contracts/*`, `scripts/contracts/*`, `tests/unit/contracts/*`, `tests/fixtures/contracts/*` | Ruff, strict MyPy, pytest + branch coverage; `check_contract_compat.py` compatible; Node 22 Ajv + `tsc` + HMAC vector verified | AT-001-01..AT-001-05 | PRD-004 must adopt canonical `RunSpec` and digest-pin broker `Dockerfile` base image |
+| OFS v0.2.0 templates & validator | `feat/prd-001-foundation` (PR #20 merged) | Platform Architect | `templates/ofs/v0.2.0/*`, `src/qaas/ofs/*`, `scripts/ofs/validate_ofs.py`, `tests/unit/ofs/*`, `tests/fixtures/ofs/*` | Upstream `PROVENANCE.json` SHA-256 verified against `/root/upstream-ref/ofs-v0.2.0`; consultancy + client `x-qaas` bindings validated against canonical `InstanceConfig` | AT-001-01, AT-001-02, AT-001-04 | None |
+| Governance & ADRs | `feat/prd-001-foundation` (PR #20 merged) | Platform Architect | `governance/*`, `docs/ADR/*`, `docs/architecture/runspec-v1.md`, `docs/release/recovery-audit.md` | 15/15 invariants traced in bundle and governance; `railway-ts-sdk` repo URL verified | AT-001-05 | Live Railway feasibility gates remain for PRD-002/PRD-004 |
 
-## PRD-001 Final Gate Summary
+### PRD-001 Final Gate Summary
 
 Validated on Python 3.11.18 (`uv 0.13.13`, 84 locked packages) and Node 22+ (`npm 11.21.3`):
 
 | Gate | Command | Result |
 |---|---|---|
 | Ruff lint | `uv run ruff check .` | All checks passed (0 errors) |
-| Ruff format | `uv run ruff format --check .` | 174 files already formatted |
+| Ruff format | `uv run ruff format --check .` | 174 files already formatted (pre-delivery validator) |
 | MyPy strict | `uv run mypy` | Success: no issues found in 20 source files |
 | Pytest + coverage (post-QA review B1–B5) | `uv run pytest --cov=qaas --cov-fail-under=80 --at-report=docs/release/at-001-report.json` | **286 passed**, **91.69%** branch coverage (gate >=80%; `canonical.py` 100%) |
 | AT evidence | `docs/release/at-001-report.json` | 5/5 AT IDs passed (`AT-001-01`: 33, `AT-001-02`: 54, `AT-001-03`: 6, `AT-001-04`: 28, `AT-001-05`: 6); byte-identical across clean double runs |
@@ -32,7 +37,7 @@ Validated on Python 3.11.18 (`uv 0.13.13`, 84 locked packages) and Node 22+ (`np
 | RunSpec vector | `uv run python scripts/contracts/generate_runspec_vector.py --check` + `npm test` | ECMAScript float formatting, 16 number vectors, 5 fractional RunSpec vectors, `run_spec_sha256`, HMAC-SHA256, and shard keys verified in Python and Node (Ajv + strict `tsc`) |
 | Fixtures & governance | `uv run python scripts/contracts/validate_fixtures.py` | 27 valid + 56 invalid fixtures pass; 15/15 invariants traced; `railway-ts-sdk` URL verified |
 | OFS v0.2.0 | `uv run python scripts/ofs/validate_ofs.py --upstream-ref /root/upstream-ref/ofs-v0.2.0` | Upstream SHA-256 provenance intact; consultancy/client templates and `x-qaas` bindings valid |
-| GitHub Actions CI (PR #20, pre-review head `2748817`) | [Run 49658722889](https://github.com/shand-j/q2/actions/runs/49658722889) | Both jobs green; post-review CI run recorded on PR #20 |
+| GitHub Actions CI (PR #20) | [Actions](https://github.com/shand-j/q2/actions) | Both required jobs green on merge head `17fbaf0` |
 
 ### Commits on `feat/prd-001-foundation`
 
@@ -43,3 +48,46 @@ Validated on Python 3.11.18 (`uv 0.13.13`, 84 locked packages) and Node 22+ (`np
 - `0c724fa` `docs(release): add ADR-005/006, recovery audit, and PRD-001 AT evidence`
 - `68ef3b7` `fix(ci): install Node 22 deps in Python job and surface subprocess diagnostics`
 - `d4f80b3` `test(ofs): handle PermissionError when probing optional upstream reference`
+- `db79403` `fix(contracts): harden secret redaction and JSON Schema/Pydantic parity`
+- `a226f27` `ci: tighten workflow cleanliness, pin action SHAs, and refresh QA evidence`
+- `dd3ffd0` `ci: exclude concurrently merged delivery scripts from PRD-001 Ruff gate`
+- `17fbaf0` `ci: isolate CI AT and coverage outputs in ignored .artifacts directory`
+
+---
+
+## M1 Parallel Execution Checkpoint (2026-12-16 UTC)
+
+Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-integration`, worktree `/root/worktrees/m1-release-integration`). Full M1 gate tracking lives in `docs/release/m1-readiness.md`.
+
+### Backlog, Project 5 & Tooling Integration
+
+- **Live Project 5 (`shand-j` #5):**
+  - `#2` (PRD-001) → `Done` / `P0` (issue closed by PR #20 merge `fa8c233`).
+  - `#3` (PRD-002), `#4` (PRD-003), `#5` (PRD-004), `#6` (PRD-005) → `In progress` / `P0` (contract-backed preparation authorized by Technical Lead; completion gated on prerequisites + live Railway qualification).
+  - `#16` (RAILWAY-SPIKE) → remains `Ready` / `P0` (live probes blocked on scoped `RAILWAY_TOKEN`; PR #19 remediating QA findings).
+  - `#7`–`#15` (M2–M4) → remain `Todo` (`P1`/`P2`), gated on `depends_on`.
+- **`scripts/delivery` Ruff debt cleared (PR #20 QA follow-up):** Fixed all 83 Ruff findings (71 `E501`, 6 `D103`, 2 `D102`, 1 `D101`, 1 `C420`, 1 `B007`, 1 `SIM102`) plus format drift in `scripts/delivery/validate_backlog.py`; removed `"scripts/delivery"` from `[tool.ruff] extend-exclude` in `pyproject.toml`. `uv run ruff check .` and `uv run ruff format --check .` pass repo-wide (177 files) with zero exclusions for `scripts/delivery`.
+- **Validator aligned to landed v1.1.0 bundle:** `validate_backlog.py` now defaults to canonical `prd/Agentic-QE-PRDs.{json,yaml}` (v1.1.0, `approved`) instead of the superseded v1.0.0 root `.txt` snapshots, keeps stdlib-only runtime with guarded optional `yaml`, writes repo-relative evidence paths, and checks issue state dynamically against `project_status` (`Done` ↔ `CLOSED`, otherwise `OPEN`) alongside dynamic Project 5 and PR state comparison.
+- **`delivery/prd-issue-map.json` & `DELIVERY-ORDER.md` synced:** Canonical v1.1.0 metadata, `INV-010` provider-control-API rule (adding `PRD-009` / `AT-009-04`), M1 `development` branches, PR #20 `MERGED`, PR #19 QA findings, and coordination PRs #18/#23/#24 recorded. `delivery/backlog-validation.json` regenerated: **14 passed, 0 failed, 0 skipped (exit 0)**.
+
+### Active M1 Roster (9 concurrent specialists + Lead; disjoint ownership)
+
+| # | Role | Owned paths | Branch / Worktree | PR & head | Status |
+|---|---|---|---|---|---|
+| 1 | QA/security reviewer — quota | Read-only review of PR #24 | detached `/root/q2-worktrees/qa-pr-24` | #24 `ff9dd56` | QA requested changes (B1 SIGHUP exit 129 at t+6s; missed real pauses; false-positive Lead resume; uncapped 60s retry) |
+| 2 | QA/security reviewer — Lark router | Read-only review of PR #23 | detached `/root/q2-worktrees/qa-pr-23` | #23 `26fccfb` | QA requested changes (missing live group scope; `--reply-to` flag defect; premature dedup mark) |
+| 3 | QA reviewer — Lark docs | Read-only review of PR #18 | detached `/root/q2-worktrees/qa-pr-18` | #18 `409d6f7` | QA approved; Lead review recorded (merge held for CI + Copilot gate) |
+| 4 | Spike #16 remediation owner | `spikes/railway-feasibility/**`, `docs/release/railway-feasibility-spike.md` | `/root/q2-worktrees/railway-feasibility-spike` (`spike/railway-feasibility`) | #19 `dce65cf` | Fixing R1 (`setsid` orphan escape), R2 (`SPIKE-10` bytes), R3 (x32 seccomp) |
+| 5 | PRD-002 Railway IaC owner | `.railway/**`, `src/qaas/deployment/**`, `tests/unit/deployment/**`, `docs/architecture/deployment*.md`, `docs/ADR/007-*` | `/root/worktrees/m1-prd-002-iac` (`feat/prd-002-railway-iac`) | Pending | Contract-backed preparation |
+| 6 | PRD-003 Temporal + persistence owner | `src/qaas/orchestration/**`, `src/qaas/persistence/**`, `src/qaas/api/**`, `migrations/**`, `tests/unit/orchestration/**`, `tests/unit/persistence/**`, `docs/architecture/orchestration*.md` | `/root/worktrees/m1-prd-003-temporal` (`feat/prd-003-temporal`) | Pending | Contract-backed preparation |
+| 7 | PRD-004 Sandbox broker owner | `services/sandbox-broker/**`, `tests/unit/execution/**`, `docs/architecture/sandbox-broker*.md` | `/root/worktrees/m1-prd-004-broker` (`feat/prd-004-sandbox-broker`) | Pending | Remediating recovered trust/signing/state defects |
+| 8 | PRD-005 Evidence prep owner | `src/qaas/evidence/**`, `tests/unit/evidence/**`, `docs/architecture/evidence*.md` | `/root/worktrees/m1-prd-005-evidence` (`feat/prd-005-evidence`) | Pending | Preparation (persistence gated on PRD-003 DB patterns) |
+| 9 | Integration, backlog & release owner | `delivery/**`, `scripts/delivery/**`, `docs/release/checkpoint-log.md`, `docs/release/m1-*`, `pyproject.toml` (Ruff exclude only) | `/root/worktrees/m1-release-integration` (`delivery/m1-integration`) | Pending | Ruff debt cleared; Project 5 + map synced; release logs updated |
+
+### Current Release Blockers
+
+1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); Issue #16 stays open and PRD-004 unreviewed execution / M1 live qualification remain blocked. Protected `coglabs` website is untouched.
+2. **PR #19 R1 fix in flight:** `setsid`/daemonized grandchildren survive `run-bounded.sh` SIGTERM/timeout at `dce65cf`; R2/R3 fixes also pending before QA re-review.
+3. **Copilot `ACTOR_INELIGIBLE`:** `POST /pulls/{N}/requested_reviewers` for `copilot-pull-request-reviewer[bot]` returns success (HTTP 201) on #18/#19/#23/#24, but GitHub leaves `reviewRequests: []` and submits no Copilot review. Treated as an unresolved merge-gate blocker on every PR until resolved by the CTO/seat admin.
+4. **Coordination PRs #23 and #24 have blocking QA findings:** PR #23 (`26fccfb`) lacks live group-event scope and has outbound `--reply-to` / premature-dedup defects; PR #24 (`ff9dd56`) SIGHUP-kills real resumes at t+6s (exit 129), misses real quota pauses, false-positives on the live Lead session, and retries every 60s uncapped. PR #18 (`409d6f7`) is QA-approved and Lead-reviewed but held for CI + Copilot gate.
+5. **PRD-002..005 incomplete:** No M1 implementation PRs opened yet; prerequisite chain, Wave 5 fresh-context QA rehearsals, export/restore, and signed M1 manifest remain pending.

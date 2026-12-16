@@ -3,15 +3,25 @@
   "repository": "shand-j/q2",
   "pull_request": "https://github.com/shand-j/q2/pull/17",
   "source_bundle": {
-    "canonical_yaml": "Agentic-QE-PRDs.yaml.txt",
-    "canonical_json": "Agentic-QE-PRDs.json.txt",
-    "canonical_version": "1.0.0",
-    "canonical_status": "ready_for_estimation",
-    "candidate_revision": {
+    "canonical_yaml": "prd/Agentic-QE-PRDs.yaml",
+    "canonical_json": "prd/Agentic-QE-PRDs.json",
+    "canonical_version": "1.1.0",
+    "canonical_status": "approved",
+    "previous_baseline": {
+      "version": "1.0.0",
+      "status": "ready_for_estimation",
+      "snapshot_yaml": "Agentic-QE-PRDs.yaml.txt",
+      "snapshot_json": "Agentic-QE-PRDs.json.txt",
+      "superseded_by_pr": "https://github.com/shand-j/q2/pull/20",
+      "id_parity_with_v1_1_0": true
+    },
+    "revision_1_1_0": {
       "version": "1.1.0",
-      "status": "proposed",
+      "status": "approved",
+      "landed_in_pr": "https://github.com/shand-j/q2/pull/20",
+      "merge_commit": "fa8c233f4fb33356fceca64c905184d653e01792",
       "id_parity_with_v1_0_0": true,
-      "note": "Candidate Railway-first v1.1.0 revision is treated as proposed input only until the Technical Lead's audit reconciles it and PRD-001 lands. It preserves all 14 PRD, 144 FR, 28 NFR, 74 AT, and 15 INV IDs plus all depends_on edges and milestone memberships."
+      "note": "PRD-001 (#2) landed the approved Railway-first v1.1.0 revision via PR #20 (merge commit fa8c233). It preserves all 14 PRD, 144 FR, 28 NFR, 74 AT, and 15 INV IDs plus all depends_on edges and milestone memberships, and generalizes INV-010 to deny cloud metadata and provider control APIs (including Railway control APIs)."
     },
     "counts": {
       "prds": 14,
@@ -37,7 +47,7 @@
           "Done",
           "Ready"
         ],
-        "assignment_rule": "Lifecycle: Todo -> Ready -> In progress -> Done. Ready = unblocked and authorized for assignment; In progress = actively implemented (Wave 1 authorized by Technical Lead: PRD-001 #2 In progress under PR #20; RAILWAY-SPIKE #16 Ready under PR #19); Todo = gated on depends_on.",
+        "assignment_rule": "Lifecycle: Todo -> Ready -> In progress -> Done. Ready = unblocked and authorized for assignment; In progress = actively implemented (PRD-001 #2 Done under merged PR #20; M1 contract-backed preparation authorized by Technical Lead: PRD-002 #3, PRD-003 #4, PRD-004 #5, PRD-005 #6 In progress, completion gated on prerequisites + live Railway qualification; RAILWAY-SPIKE #16 Ready under PR #19 pending RAILWAY_TOKEN and R1 remediation); Todo = gated on depends_on.",
         "sync_rule": "project_status mirrors the live Project 5 Status at validation time. validate_backlog.py verifies map == live and that live Status, Priority, and Size are valid Project 5 field options (never hardcoded to Ready)."
       },
       "Priority": {
@@ -251,7 +261,7 @@
         "needs-independent-qa",
         "railway"
       ],
-      "project_status": "In progress",
+      "project_status": "Done",
       "project_priority": "P0",
       "project_size": "L",
       "depends_on": [],
@@ -311,13 +321,15 @@
           {
             "number": 20,
             "url": "https://github.com/shand-j/q2/pull/20",
-            "state": "OPEN",
+            "state": "MERGED",
             "head_ref": "feat/prd-001-foundation",
+            "merge_commit": "fa8c233f4fb33356fceca64c905184d653e01792",
+            "merged_at": "2026-12-15T22:46:09Z",
             "relationship": "Closes #2",
             "title": "feat(prd-001): Foundation, Contracts, Adapter Boundaries, and Wave 0 Guardrails"
           }
         ],
-        "note": "Wave 1 start authorized in parallel with backlog PR #17; assigned to Platform Architect role (owner_role). Candidate v1.1.0 remains proposed until PR #20 merges."
+        "note": "Wave 1 completed and merged via PR #20 (fa8c233) on 2026-12-15T22:46:09Z; issue #2 closed. Bundle v1.1.0 is approved and canonical; AT-001-01..05 green with 91.69% branch coverage."
       }
     },
     {
@@ -340,7 +352,7 @@
         "needs-independent-qa",
         "railway"
       ],
-      "project_status": "Todo",
+      "project_status": "In progress",
       "project_priority": "P0",
       "project_size": "L",
       "depends_on": [
@@ -395,7 +407,14 @@
       "independent_qa_required": true,
       "done_when": [
         "Two clean profiles deploy independently, negative destination checks fail closed, and lifecycle inventory reconciles exactly."
-      ]
+      ],
+      "development": {
+        "branch": "feat/prd-002-railway-iac",
+        "worktree": "/root/worktrees/m1-prd-002-iac",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [],
+        "note": "Wave 2 contract-backed preparation authorized by Technical Lead (roster on #25). Completion is gated on PRD-001 (merged), AT-002-01..04, live Railway qualification, independent QA, Lead review, and Copilot disposition."
+      }
     },
     {
       "prd_id": "PRD-003",
@@ -417,7 +436,7 @@
         "needs-independent-qa",
         "railway"
       ],
-      "project_status": "Todo",
+      "project_status": "In progress",
       "project_priority": "P0",
       "project_size": "L",
       "depends_on": [
@@ -471,7 +490,14 @@
       "independent_qa_required": true,
       "done_when": [
         "Restart, duplicate, unknown-outcome, budget, approval, cancellation, and reconciliation suites pass against the selected orchestration backend."
-      ]
+      ],
+      "development": {
+        "branch": "feat/prd-003-temporal",
+        "worktree": "/root/worktrees/m1-prd-003-temporal",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [],
+        "note": "Wave 3 contract-backed preparation authorized by Technical Lead in parallel with PRD-002 (roster on #25). Completion remains gated on PRD-002, AT-003-01..05, live Railway Temporal/PostgreSQL qualification, independent QA, Lead review, and Copilot disposition."
+      }
     },
     {
       "prd_id": "PRD-004",
@@ -493,7 +519,7 @@
         "needs-independent-qa",
         "railway"
       ],
-      "project_status": "Todo",
+      "project_status": "In progress",
       "project_priority": "P0",
       "project_size": "XL",
       "depends_on": [
@@ -551,7 +577,14 @@
       "independent_qa_required": true,
       "done_when": [
         "The synthetic workload matrix runs reproducibly through the selected backend and the adversarial sandbox suite passes with agents disabled."
-      ]
+      ],
+      "development": {
+        "branch": "feat/prd-004-sandbox-broker",
+        "worktree": "/root/worktrees/m1-prd-004-broker",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [],
+        "note": "Wave 3 broker remediation and contract-backed preparation authorized by Technical Lead (roster on #25). Unreviewed execution and completion remain hard-gated on PRD-003 plus live Railway spike #16 qualification (SPIKE-01..12) and AT-004-01..05."
+      }
     },
     {
       "prd_id": "PRD-005",
@@ -573,7 +606,7 @@
         "needs-independent-qa",
         "railway"
       ],
-      "project_status": "Todo",
+      "project_status": "In progress",
       "project_priority": "P0",
       "project_size": "L",
       "depends_on": [
@@ -627,7 +660,14 @@
       "independent_qa_required": true,
       "done_when": [
         "Evidence lineage, integrity, completeness, hostile-content, retention, export, and restore checks pass for all initial runner profiles."
-      ]
+      ],
+      "development": {
+        "branch": "feat/prd-005-evidence",
+        "worktree": "/root/worktrees/m1-prd-005-evidence",
+        "authorized_by": "Technical Lead",
+        "pull_requests": [],
+        "note": "Wave 4 evidence/storage preparation authorized by Technical Lead (roster on #25), gated on PRD-003 DB patterns for persistence integration. Completion requires PRD-001..004, AT-005-01..05, export/restore rehearsal, independent QA, Lead review, and Copilot disposition."
+      }
     },
     {
       "prd_id": "PRD-006",
@@ -1020,6 +1060,7 @@
       "invariants": [
         "INV-003",
         "INV-008",
+        "INV-010",
         "INV-014"
       ],
       "fr_ids": [
@@ -1323,14 +1364,56 @@
             "url": "https://github.com/shand-j/q2/pull/19",
             "state": "OPEN",
             "head_ref": "spike/railway-feasibility",
+            "head_sha": "dce65cf750723b576165ea86b9f16bd9fff04a42",
             "relationship": "Refs #16",
             "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
           }
         ],
-        "note": "PR #19 passed local Docker default-deny egress proofs (LOCAL-01..07); live Railway SPIKE-01..12 exited 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS pending a scoped RAILWAY_TOKEN in a synthetic coglabs validation environment. PRD-004 unreviewed execution remains blocked."
+        "note": "PR #19 passed local Docker default-deny egress proofs (LOCAL-01..09) and remediated F1/F2/F4, but independent QA re-review of dce65cf requested changes: R1 (setsid/daemonized grandchildren survive run-bounded.sh SIGTERM/timeout), R2 (SPIKE-10 emittedBytes off-by-one), R3 (x32 syscall bit hardening in seccomp-exec.c). Remediation is in flight. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched). PRD-004 unreviewed execution remains blocked."
       }
     }
   ],
+  "coordination": {
+    "scale_up_issue": {
+      "number": 25,
+      "url": "https://github.com/shand-j/q2/issues/25",
+      "title": "coord: scale cloud delivery to parallel specialist agents",
+      "state": "OPEN",
+      "project_status": "In progress"
+    },
+    "open_pull_requests": [
+      {
+        "number": 18,
+        "url": "https://github.com/shand-j/q2/pull/18",
+        "state": "OPEN",
+        "head_ref": "ops/lark-collaboration",
+        "head_sha": "409d6f752afcdef546227d1ae184f028d144c9a1",
+        "related_issue": null,
+        "scope": "Coglabs Lark collaboration contract and routing configuration",
+        "gate_status": "QA APPROVE at 409d6f7; Lead review recorded (merge held for CI + Copilot ACTOR_INELIGIBLE)"
+      },
+      {
+        "number": 23,
+        "url": "https://github.com/shand-j/q2/pull/23",
+        "state": "OPEN",
+        "head_ref": "ops/lark-event-router",
+        "head_sha": "26fccfbda98b0c07e74c3874e7de122f35515e55",
+        "related_issue": 21,
+        "scope": "Lark incoming-message router",
+        "gate_status": "QA REQUEST CHANGES at 26fccfb (missing live group-event scope; HIGH-1 --reply-to flag defect; HIGH-2 premature dedup mark); Copilot ACTOR_INELIGIBLE"
+      },
+      {
+        "number": 24,
+        "url": "https://github.com/shand-j/q2/pull/24",
+        "state": "OPEN",
+        "head_ref": "delivery/quota-recovery",
+        "head_sha": "ff9dd56363d8971931b2fbdb542cae901f231091",
+        "related_issue": 22,
+        "scope": "Cloud quota monitoring and reset-aware resume scheduler",
+        "gate_status": "QA REQUEST CHANGES at ff9dd56 (B1 SIGHUP exit 129 at t+6s; missed real quota pauses; false-positive resume on live Lead; uncapped 60s retry); Copilot ACTOR_INELIGIBLE"
+      }
+    ]
+  },
   "invariants": [
     {
       "id": "INV-001",
@@ -1454,13 +1537,15 @@
     },
     {
       "id": "INV-010",
-      "rule": "Network egress is default-deny with explicit destination policies; cloud metadata and Kubernetes API access are denied unless separately approved.",
+      "rule": "Network egress is default-deny with explicit destination policies; cloud metadata and provider control APIs (including Railway control APIs and Kubernetes APIs where present) are denied unless separately approved.",
       "implementing_prds": [
         "PRD-004",
+        "PRD-009",
         "PRD-013"
       ],
       "acceptance_tests": [
         "AT-004-03",
+        "AT-009-04",
         "AT-013-02"
       ]
     },
