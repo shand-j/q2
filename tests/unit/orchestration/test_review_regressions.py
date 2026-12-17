@@ -28,7 +28,12 @@ from qaas.contracts.adapter_spi import (
     StatusRequest,
 )
 from qaas.contracts.canonical import canonical_sha256
-from qaas.contracts.common import CONTRACT_VERSION, ErrorClass, RunState
+from qaas.contracts.common import (
+    CONTRACT_VERSION,
+    ErrorClass,
+    RunState,
+    ShardStatus,
+)
 from qaas.contracts.models import InstanceConfig
 from qaas.deployment.secrets import SigningContext
 from qaas.orchestration.api import (
@@ -60,6 +65,7 @@ from qaas.orchestration.models import (
     RunExecutionOptions,
     ShardPhase,
     SideEffectKind,
+    SideEffectState,
 )
 from qaas.orchestration.ports import failed_outcome, unknown_timeout_outcome
 from qaas.orchestration.retry import FailureSignatureGuard, deterministic_backoff
@@ -1174,3 +1180,327 @@ def test_configure_from_env_https_enables_tls() -> None:
         configure_from_env({"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example:4317"})
         assert span_exp.call_args.kwargs.get("insecure") is False
         assert metric_exp.call_args.kwargs.get("insecure") is False
+
+
+# ---------------------------------------------------------------------------
+# Round-3 delta review regressions (R2-B1, R2-B2, NB-R2-1/2/3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.at("AT-003-02")
+@pytest.mark.at("AT-003-05")
+async def test_r2b1_multi_shard_reconcile_waits_for_siblings_and_finalize(
+    harness: TemporalHarness,
+) -> None:
+    run_id = str(uuid.uuid4())
+    spec = harness.rig.spec(run_id=run_id, shard_limit=2)
+    provider = harness.rig.provider
+    provider.timeout_once.add(SideEffectKind.TEST_EXECUTE)
+
+    shard2_entered = asyncio.Event()
+    release_shard2 = asyncio.Event()
+
+    async def gate(shard_id: str) -> None:
+        if shard_id.startswith("shard-002"):
+            shard2_entered.set()
+            await release_shard2.wait()
+
+    provider.before_execute_hook = gate
+    await harness.start_worker()
+    handle = await harness.start_run(spec)
+    await asyncio.wait_for(shard2_entered.wait(), timeout=8.0)
+
+    # Shard 1 timed out post-apply (provider applied 'passed'); shard 2 is RUNNING.
+    async def _unknown_test_effects() -> list[Any]:
+        return [
+            e
+            for e in await harness.rig.service.ledger.list_effects(
+                spec["instance_id"], run_id, states=(SideEffectState.UNKNOWN,)
+            )
+            if e.kind == SideEffectKind.TEST_EXECUTE
+        ]
+
+    for _ in range(200):
+        unknown_effects = await _unknown_test_effects()
+        if len(unknown_effects) == 1:
+            break
+        await asyncio.sleep(0.02)
+    assert len(unknown_effects) == 1
+    resolved = await harness.rig.service.reconciler.reconcile_effect(
+        instance_id=spec["instance_id"], effect_id=unknown_effects[0].effect_id
+    )
+    assert resolved.state == SideEffectState.RECONCILED
+
+    run_mid = await harness.rig.store.get_run(spec["instance_id"], run_id)
+    assert run_mid is not None
+    assert run_mid.state == RunState.EXECUTING, (
+        "single-shard reconcile must not promote multi-shard run before siblings finish"
+    )
+    shards_mid = {
+        s.ordinal: s
+        for s in await harness.rig.store.list_shards(spec["instance_id"], run_id)
+    }
+    assert shards_mid[0].classification == ShardStatus.PASSED
+    assert shards_mid[1].phase == ShardPhase.RUNNING
+    assert provider.artifact_finalize_calls == 0
+
+    # Background sweep must not promote or reap shard 2's live VM mid-run.
+    await harness.rig.service.reconciler.sweep(instance_id=spec["instance_id"])
+    run_sweep = await harness.rig.store.get_run(spec["instance_id"], run_id)
+    assert run_sweep is not None and run_sweep.state == RunState.EXECUTING
+    active = await provider.list_active_resources(instance_id=spec["instance_id"])
+    assert shards_mid[1].sandbox_vm_id in active.sandbox_vm_ids
+    assert provider.artifact_finalize_calls == 0
+
+    # Once sibling shard 2 finishes, the workflow join finalizes artifacts and proposes.
+    release_shard2.set()
+    result = await handle.result()
+    assert result["state"] == RunState.PROPOSED.value
+    assert provider.artifact_finalize_calls == 1
+    effects = await harness.rig.service.ledger.list_effects(spec["instance_id"], run_id)
+    assert any(e.kind == SideEffectKind.ARTIFACT_FINALIZE for e in effects)
+
+
+@pytest.mark.at("AT-003-02")
+@pytest.mark.at("AT-003-03")
+async def test_r2b1_reconcile_with_failed_sibling_never_promotes_to_proposed(
+    harness: TemporalHarness,
+) -> None:
+    run_id = str(uuid.uuid4())
+    spec = harness.rig.spec(run_id=run_id, shard_limit=2)
+    provider = harness.rig.provider
+    provider.timeout_once.add(SideEffectKind.TEST_EXECUTE)
+    shard2_entered = asyncio.Event()
+    release_shard2 = asyncio.Event()
+
+    async def gate(shard_id: str) -> None:
+        if shard_id.startswith("shard-002"):
+            shard2_entered.set()
+            await release_shard2.wait()
+
+    provider.before_execute_hook = gate
+    await harness.start_worker()
+    handle = await harness.start_run(spec)
+    await asyncio.wait_for(shard2_entered.wait(), timeout=8.0)
+
+    unknown_effect = None
+    for _ in range(200):
+        matches = [
+            e
+            for e in await harness.rig.service.ledger.list_effects(
+                spec["instance_id"], run_id, states=(SideEffectState.UNKNOWN,)
+            )
+            if e.kind == SideEffectKind.TEST_EXECUTE
+        ]
+        if matches:
+            unknown_effect = matches[0]
+            break
+        await asyncio.sleep(0.02)
+    assert unknown_effect is not None
+    await harness.rig.service.reconciler.reconcile_effect(
+        instance_id=spec["instance_id"], effect_id=unknown_effect.effect_id
+    )
+    run_mid = await harness.rig.store.get_run(spec["instance_id"], run_id)
+    assert run_mid is not None and run_mid.state == RunState.EXECUTING
+
+    provider.product_failure_all = True
+    release_shard2.set()
+    result = await handle.result()
+    assert result["state"] == RunState.REJECTED.value
+    assert provider.artifact_finalize_calls == 1
+
+
+@pytest.mark.at("AT-003-05")
+@pytest.mark.parametrize("caller_grace", [2, 12])
+async def test_r2b2_active_shard_cancel_honors_caller_grace_not_stale_default(
+    harness: TemporalHarness, caller_grace: int
+) -> None:
+    run_id = str(uuid.uuid4())
+    spec = harness.rig.spec(run_id=run_id, shard_limit=1)
+    provider = harness.rig.provider
+    provider.ignore_term = True
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gate(_s: str) -> None:
+        entered.set()
+        await release.wait()
+
+    provider.before_execute_hook = gate
+    await harness.start_worker()
+    handle = await harness.start_run(spec)
+    await asyncio.wait_for(entered.wait(), timeout=8.0)
+
+    await harness.rig.service.cancel(
+        CancelRequest(
+            contract_version=CONTRACT_VERSION,
+            identity=IdempotencyIdentity(
+                instance_id=spec["instance_id"],
+                run_id=run_id,
+                attempt=1,
+                idempotency_key=spec["idempotency_key"],
+            ),
+            reason=f"caller_grace_{caller_grace}",
+            term_grace_seconds=caller_grace,
+        )
+    )
+    release.set()
+    result = await handle.result()
+    assert result["state"] == RunState.CANCELLED.value
+
+    signals = [
+        entry for entry in provider.command_signal_log if entry[1] in ("TERM", "KILL")
+    ]
+    assert [s[1] for s in signals] == ["TERM", "KILL"]
+    gap = signals[1][2] - signals[0][2]
+    assert gap >= caller_grace - 0.1, (
+        f"caller grace={caller_grace}s must not KILL early (gap={gap:.3f}s)"
+    )
+    if caller_grace < 10:
+        assert gap < 5.0, (
+            f"caller grace={caller_grace}s must not wait 10s default (gap={gap:.3f}s)"
+        )
+    assert result["cancellation"]["propagation_ms"] < 2_000
+
+
+@pytest.mark.at("AT-003-03")
+@pytest.mark.at("AT-003-05")
+@pytest.mark.parametrize("source", ["command_start", "test_execute"])
+async def test_r2b2_security_signal_preserves_quarantined_shard_classification(
+    harness: TemporalHarness, source: str
+) -> None:
+    run_id = str(uuid.uuid4())
+    spec = harness.rig.spec(run_id=run_id, shard_limit=1)
+    provider = harness.rig.provider
+    if source == "command_start":
+        provider.start_command_outcomes.append(
+            failed_outcome(
+                ErrorClass.SECURITY_SIGNAL, "denied", "command security signal"
+            )
+        )
+    else:
+        provider.security_signal_all = True
+
+    await harness.start_worker()
+    handle = await harness.start_run(spec)
+    result = await handle.result()
+    assert result["state"] == RunState.QUARANTINED.value
+    shards = await harness.rig.store.list_shards(spec["instance_id"], run_id)
+    assert len(shards) == 1
+    assert shards[0].classification == ShardStatus.QUARANTINED, (
+        f"{source} security signal must keep QUARANTINED shard classification"
+    )
+    assert shards[0].phase == ShardPhase.COMPLETED
+    assert provider.artifact_finalize_calls == 0
+    assert provider.sandbox_destroy_calls == 1
+    assert provider.credential_revoke_calls == 1
+
+
+@pytest.mark.at("AT-003-05")
+async def test_nb_r3_single_cancel_audit_row_and_duplicate_roles_chain(
+    harness: TemporalHarness,
+    api_client: Any,
+) -> None:
+    run_id = str(uuid.uuid4())
+    spec = harness.rig.spec(run_id=run_id, shard_limit=1)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gate(_s: str) -> None:
+        entered.set()
+        await release.wait()
+
+    harness.rig.provider.before_execute_hook = gate
+    await harness.start_worker()
+    handle = await harness.start_run(spec)
+    await asyncio.wait_for(entered.wait(), timeout=8.0)
+
+    resp = await api_client.post(
+        "/orchestration/cancel",
+        json={
+            "contract_version": CONTRACT_VERSION,
+            "identity": {
+                "instance_id": spec["instance_id"],
+                "run_id": run_id,
+                "attempt": 1,
+                "idempotency_key": spec["idempotency_key"],
+            },
+            "reason": "single_audit",
+            "term_grace_seconds": 0,
+        },
+        headers={"Authorization": "Bearer consultant-token"},
+    )
+    assert resp.status_code == 200
+    release.set()
+    await handle.result()
+
+    audits = await harness.rig.store.list_audits(spec["instance_id"], run_id)
+    cancel_rows = [a for a in audits if a.action == "run.cancel"]
+    assert len(cancel_rows) == 1, (
+        f"expected one run.cancel audit row, got {cancel_rows}"
+    )
+    assert verify_audit_chain(audits) is True
+
+    dup = await harness.rig.store.append_audit(
+        instance_id=spec["instance_id"],
+        actor="consultant.synthetic@example.invalid",
+        roles=["human_reviewer", "human_reviewer", "consultant_launcher"],
+        action="run.review",
+        target_id=run_id,
+        outcome="allowed",
+        reason="duplicate roles input",
+        request_digest=canonical_sha256({"review": 1}),
+        occurred_at=harness.rig.clock.now_iso(),
+    )
+    assert dup.roles == ["consultant_launcher", "human_reviewer"]
+    assert (
+        verify_audit_chain(await harness.rig.store.list_audits(spec["instance_id"]))
+        is True
+    )
+
+
+@pytest.mark.at("AT-003-04")
+async def test_nb_r3_evaluating_approval_wait_resumes_to_proposed(rig: Any) -> None:
+    run_id = str(uuid.uuid4())
+    spec = rig.spec(run_id=run_id, shard_limit=1)
+    from qaas.contracts.models import RunSpec
+
+    await rig.service.state.submit_intent(
+        instance_id=spec["instance_id"],
+        intent_id=spec["intent_id"],
+        run_spec=RunSpec.model_validate(spec),
+        submitted_by="tester",
+        causation_id="eval-wait",
+        policy_version="1.1.0",
+    )
+    await rig.service.activities.policy_check(run_id)
+    assert await rig.service.activities.check_capacity(run_id, 1) == "granted"
+    provisioned = await rig.service.activities.provision_shard(run_id, 1, 0, 1)
+    await rig.service.activities.mark_executing(run_id, 1)
+    await rig.service.activities.execute_shard(run_id, 1, provisioned["shard_id"])
+    await rig.service.state.transition(
+        instance_id=spec["instance_id"],
+        run_id=run_id,
+        to_state=RunState.EVALUATING,
+        actor="temporal",
+        causation_id="shards-done",
+        policy_version="1.1.0",
+    )
+
+    wait_id = await rig.service.activities.open_wait(
+        run_id, "approval", 60, "reject", "PROPOSED"
+    )
+    assert wait_id
+    history = await rig.service.state.history(spec["instance_id"], run_id)
+    assert history[-1].from_state == RunState.EVALUATING
+    assert history[-1].to_state == RunState.WAITING_APPROVAL
+    assert history[-1].actor == "acceptance_service"
+
+    resolved = await rig.service.activities.resolve_wait(
+        run_id, "approval", "approved", "consultant.synthetic@example.invalid", False
+    )
+    assert resolved == RunState.PROPOSED.value
+    history = await rig.service.state.history(spec["instance_id"], run_id)
+    assert history[-1].from_state == RunState.WAITING_APPROVAL
+    assert history[-1].to_state == RunState.PROPOSED
+    assert history[-1].actor == "proposal_publisher"
