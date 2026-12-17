@@ -1477,3 +1477,92 @@ def test_b4_unreadable_gitdir_does_not_abort_tick_for_healthy_sessions(
     good_jobs = [j for j in loaded.jobs.values() if j.session_id == "s_good"]
     assert any(j.status == ResumeStatus.SUCCEEDED for j in good_jobs)
     assert all(j.session_id != "s_evil" for j in loaded.jobs.values())
+
+
+def test_r3_reg1_tick_schedules_generic_reason_quota_pause(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """R3-REG-1 end-to-end: generic pause reason after quota turn.ended still
+    produces a scheduled resume job on tick()."""
+    session_factory(
+        "s_generic",
+        records=[
+            {"type": "goal.create", "goalId": "g1", "time": 1797369344904},
+            {
+                "type": "turn.ended",
+                "reason": "error",
+                "error": {
+                    "name": "APIProviderQuotaExhaustedError",
+                    "message": "You've reached your 5-hour usage limit.",
+                },
+                "time": 1797500000000,
+            },
+            {
+                "type": "goal.update",
+                "status": "paused",
+                "reason": "Paused after provider API error",
+                "time": 1797500001000,
+            },
+        ],
+    )
+    _write_roles(tmp_path / ".kimi-code", {"s_generic": "lead"})
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, notifier=notifier)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 1.0, "2026-12-17T18:00:00Z", "limit5h"
+            )
+        ],
+    )
+    now = datetime(2026, 12, 17, 15, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: now)
+
+    scheduler.tick()
+
+    registry = load_registry(scheduler.registry_path)
+    assert len(registry.jobs) == 1
+    job = next(iter(registry.jobs.values()))
+    assert job.session_id == "s_generic"
+    assert job.status == ResumeStatus.SCHEDULED
+    assert len(notifier.scheduled) == 1
+
+
+def test_o2_newer_session_with_skewed_created_at_falls_back_to_updated_at(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """Peer O2: when the newer replacement has a 2030 created_at but a valid
+    2026 updated_at, it still outranks an older 2026-created peer."""
+    shared = tmp_path / "workspaces" / "shared-q2"
+    _, old = session_factory(
+        "s_old",
+        workspace_root=shared,
+        fixture="wire_quota_paused.jsonl",
+        git_remote=None,
+    )
+    _, new = session_factory(
+        "s_new",
+        workspace_root=shared,
+        fixture="wire_quota_paused.jsonl",
+        git_remote=None,
+    )
+    _write_roles(tmp_path / ".kimi-code", {"s_old": "lead", "s_new": "lead"})
+    scheduler = _make_scheduler(tmp_path)
+    old.role = "lead"
+    old.goal_state = "paused"
+    old.created_at = "2026-12-15T09:00:00+00:00"
+    old.updated_at = "2026-12-15T09:05:00+00:00"
+    new.role = "lead"
+    new.goal_state = "paused"
+    new.created_at = "2030-01-01T00:00:00+00:00"
+    new.updated_at = "2026-12-17T10:30:00+00:00"
+    registry = Registry(sessions={"s_old": old, "s_new": new})
+
+    superseder = scheduler._find_superseding_session(registry, old)
+    assert superseder is not None
+    assert superseder.session_id == "s_new"
+    assert scheduler._find_superseding_session(registry, new) is None

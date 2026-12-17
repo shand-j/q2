@@ -165,13 +165,20 @@ def _apply_wire_record(snapshot: GoalSnapshot, record: dict[str, Any]) -> None:
             snapshot.status = status
             reason = record.get("reason")
             snapshot.reason = reason if isinstance(reason, str) else None
-        elif snapshot.status == "none":
-            snapshot.status = "active"
-        # Active/resumed transitions and status-less progress updates
-        # (tokensUsed/turnsUsed) supersede any earlier turn's quota error.
-        snapshot.last_quota_error_at = None
-        snapshot.last_quota_error_message = None
-        snapshot.last_quota_type = QuotaType.UNKNOWN
+            if status == "active":
+                # Active/resumed transitions supersede any earlier quota error.
+                snapshot.last_quota_error_at = None
+                snapshot.last_quota_error_message = None
+                snapshot.last_quota_type = QuotaType.UNKNOWN
+        else:
+            if snapshot.status == "none":
+                snapshot.status = "active"
+            # Status-less progress updates (tokensUsed/turnsUsed) also advance
+            # the goal; paused/blocked transitions must retain last_quota_error_*
+            # so generic or omitted pause reasons stay classified as quota pauses.
+            snapshot.last_quota_error_at = None
+            snapshot.last_quota_error_message = None
+            snapshot.last_quota_type = QuotaType.UNKNOWN
         return
 
     if rec_type in ("turn.started", "turn.prompt"):

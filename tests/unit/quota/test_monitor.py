@@ -338,3 +338,63 @@ def test_h3_detect_quota_pause_bounds_provider_reset_horizon(
         detect_quota_pause(active, tmp_path / "sessions", usage=future_window, now=now)
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("provider_message", "expected_type"),
+    [
+        ("You've reached your 5-hour usage limit.", QuotaType.FIVE_HOUR),
+        ("Your monthly quota has been exceeded.", QuotaType.MONTHLY),
+        ("weekly quota exhausted", QuotaType.WEEKLY),
+    ],
+)
+@pytest.mark.parametrize("pause_status", ["paused", "blocked"])
+@pytest.mark.parametrize(
+    "pause_reason",
+    [None, "Paused after provider API error", "Paused: quota exhausted"],
+    ids=["no_reason", "generic_reason", "generic_quota_word"],
+)
+def test_r3_reg1_quota_turn_end_survives_pause_or_block_transition(
+    tmp_path: Path,
+    session_factory: Any,
+    provider_message: str,
+    expected_type: QuotaType,
+    pause_status: str,
+    pause_reason: str | None,
+) -> None:
+    """R3-REG-1 A/B regression: goal.update(paused/blocked) must NOT wipe the
+    preceding turn.ended quota error when reason is omitted or generic."""
+    pause_record: dict[str, Any] = {
+        "type": "goal.update",
+        "status": pause_status,
+        "time": 1797369401000,
+    }
+    if pause_reason is not None:
+        pause_record["reason"] = pause_reason
+    records = [
+        {"type": "goal.create", "goalId": "g1", "time": 1797369344904},
+        {
+            "type": "turn.ended",
+            "reason": "error",
+            "error": {
+                "name": "APIProviderQuotaExhaustedError",
+                "message": provider_message,
+            },
+            "time": 1797369400000,
+        },
+        pause_record,
+    ]
+    session_dir, session = session_factory(records=records)
+    snapshot = inspect_wire_jsonl(session_dir / "agents" / "main" / "wire.jsonl")
+    assert snapshot.status == pause_status
+    assert snapshot.is_quota_paused is True
+
+    state = detect_quota_pause(session, tmp_path / "sessions")
+    assert state is not None
+    assert state.quota_type == expected_type
+    assert state.provider_message
+    reset_dt = datetime.fromisoformat(state.reset_at)
+    assert reset_dt.year in (2026, 2027)
+    if pause_reason == "Paused: quota exhausted":
+        assert state.provider_message == "Paused: quota exhausted"
+        assert state.quota_type == expected_type
