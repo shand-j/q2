@@ -38,6 +38,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ReconcileReport": ("qaas.orchestration.models", "ReconcileReport"),
     "RetryClassifier": ("qaas.orchestration.retry", "RetryClassifier"),
     "RetryDecision": ("qaas.orchestration.models", "RetryDecision"),
+    "RunExecutionOptions": ("qaas.orchestration.models", "RunExecutionOptions"),
     "RunRecord": ("qaas.orchestration.models", "RunRecord"),
     "RunStateService": ("qaas.orchestration.state", "RunStateService"),
     "RunSubmissionRecord": ("qaas.orchestration.models", "RunSubmissionRecord"),
@@ -61,6 +62,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "build_async_engine": ("qaas.orchestration.db", "build_async_engine"),
     "build_session_factory": ("qaas.orchestration.db", "build_session_factory"),
+    "validate_start_request": (
+        "qaas.orchestration.service",
+        "validate_start_request",
+    ),
+    "verify_audit_chain": ("qaas.orchestration.db", "verify_audit_chain"),
 }
 
 __all__ = sorted(_LAZY_EXPORTS)

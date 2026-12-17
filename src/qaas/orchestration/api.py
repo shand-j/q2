@@ -21,13 +21,14 @@ from pydantic import Field, ValidationError
 
 from qaas.contracts.adapter_spi import (
     CancelRequest,
+    MajorVersionRejectedError,
     ReconcileRequest,
     StartRequest,
     StatusRequest,
     check_adapter_version,
 )
 from qaas.contracts.canonical import canonical_sha256
-from qaas.contracts.common import ContractModel, Identifier
+from qaas.contracts.common import CONTRACT_VERSION, ContractModel, Identifier
 from qaas.deployment.secrets import SigningContext
 from qaas.orchestration.errors import (
     BudgetExceededError,
@@ -35,6 +36,7 @@ from qaas.orchestration.errors import (
     EffectNotFoundError,
     FailClosedError,
     IdempotencyConflictError,
+    InvalidPayloadError,
     InvalidTransitionError,
     OrchestrationError,
     RunNotFoundError,
@@ -141,11 +143,15 @@ class HmacBearerAuthenticator:
         if claims.instance_id != self._expected_instance_id:
             msg = "token is scoped to a different engagement instance"
             raise CrossInstanceAccessError(msg)
-        return CallerContext(
-            subject=claims.sub,
-            instance_id=claims.instance_id,
-            roles=list(claims.roles),
-        )
+        try:
+            return CallerContext(
+                subject=claims.sub,
+                instance_id=claims.instance_id,
+                roles=list(claims.roles),
+            )
+        except ValidationError as exc:
+            msg = "token claims missing subject or roles"
+            raise UnauthenticatedError(msg) from exc
 
 
 class StaticTokenAuthenticator:
@@ -188,7 +194,8 @@ def _check_reviewer_scope(
 ) -> None:
     reviewers = service.instance_config.reviewers
     if not reviewers:
-        return
+        msg = "no reviewers configured for this instance; approval fails closed"
+        raise UnauthorizedRoleError(msg)
     for reviewer in reviewers:
         if caller.subject in (reviewer.identity, reviewer.reviewer_id):
             if {"proposal:review", "run:approve"} & set(reviewer.scopes):
@@ -198,16 +205,16 @@ def _check_reviewer_scope(
     raise UnauthorizedRoleError(msg)
 
 
-def _error_response(exc: Exception) -> JSONResponse:
+def _status_for_error(exc: Exception) -> int:
     if isinstance(exc, UnauthenticatedError):
-        status = 401
-    elif isinstance(
+        return 401
+    if isinstance(
         exc, (CrossInstanceAccessError, UnauthorizedRoleError, FailClosedError)
     ):
-        status = 403
-    elif isinstance(exc, (RunNotFoundError, EffectNotFoundError)):
-        status = 404
-    elif isinstance(
+        return 403
+    if isinstance(exc, (RunNotFoundError, EffectNotFoundError)):
+        return 404
+    if isinstance(
         exc,
         (
             IdempotencyConflictError,
@@ -216,13 +223,18 @@ def _error_response(exc: Exception) -> JSONResponse:
             UnknownOutcomeError,
         ),
     ):
-        status = 409
-    elif isinstance(exc, ValidationError):
-        status = 422
-    elif isinstance(exc, OrchestrationError):
-        status = 400
-    else:
-        status = 500
+        return 409
+    if isinstance(
+        exc, (ValidationError, MajorVersionRejectedError, InvalidPayloadError)
+    ):
+        return 422
+    if isinstance(exc, OrchestrationError):
+        return 400
+    return 500
+
+
+def _error_response(exc: Exception) -> JSONResponse:
+    status = _status_for_error(exc)
     code = (
         "contract_validation_failed"
         if isinstance(exc, ValidationError)
@@ -241,18 +253,42 @@ def build_orchestration_router(
     """Build the authenticated ``/orchestration`` router for one instance."""
     router = APIRouter()
 
+    async def _audit_error(
+        caller: CallerContext,
+        action: str,
+        target_id: str,
+        exc: Exception,
+        raw: Any,
+    ) -> None:
+        status = _status_for_error(exc)
+        await service.store.append_audit(
+            instance_id=service.instance_id,
+            actor=caller.subject,
+            roles=caller.roles,
+            action=action,
+            target_id=target_id,
+            outcome="denied" if status < 500 else "failed",
+            reason=str(getattr(exc, "code", type(exc).__name__)),
+            request_digest=canonical_sha256(
+                {"action": action, "target_id": target_id, "request": raw}
+            ),
+            occurred_at=service.clock.now_iso(),
+        )
+
     async def _caller(
         request: Request, action: str, target_id: str, allowed: frozenset[str]
     ) -> tuple[CallerContext | None, JSONResponse | None]:
+        authenticated: CallerContext | None = None
         try:
             caller = await authenticator.authenticate(
                 request.headers.get("authorization")
             )
+            authenticated = caller
             if caller.instance_id != service.instance_id:
                 msg = "caller instance does not match this control plane"
                 raise CrossInstanceAccessError(msg)
             _authorize(caller, allowed, action=action)
-            if action in ("approve", "reject"):
+            if action in ("run.approve", "run.reject"):
                 _check_reviewer_scope(service, caller)
             return caller, None
         except Exception as exc:
@@ -261,12 +297,12 @@ def build_orchestration_router(
             )
             await service.store.append_audit(
                 instance_id=service.instance_id,
-                actor=request.headers.get("x-caller-hint", "unauthenticated"),
-                roles=[],
+                actor=authenticated.subject if authenticated else "unauthenticated",
+                roles=authenticated.roles if authenticated else [],
                 action=action,
                 target_id=target_id,
                 outcome="denied",
-                reason=getattr(exc, "code", type(exc).__name__),
+                reason=str(getattr(exc, "code", type(exc).__name__)),
                 request_digest=request_digest,
                 occurred_at=service.clock.now_iso(),
             )
@@ -286,10 +322,7 @@ def build_orchestration_router(
             check_adapter_version(body.contract_version)
             if body.identity.instance_id != caller.instance_id:
                 raise CrossInstanceAccessError("identity crosses instance boundary")
-            if body.payload.get("agent_authoring") or body.payload.get("inference"):
-                raise FailClosedError("agents and inference are disabled in M0/M1")
-            body.payload.setdefault("submitted_by", caller.subject)
-            result = await service.start(body)
+            result = await service.start(body, submitted_by=caller.subject)
             await service.store.append_audit(
                 instance_id=service.instance_id,
                 actor=caller.subject,
@@ -303,6 +336,7 @@ def build_orchestration_router(
             )
             return JSONResponse(content=result.model_dump(mode="json"))
         except Exception as exc:
+            await _audit_error(caller, "run.start", target, exc, raw)
             return _error_response(exc)
 
     @router.post("/orchestration/status")
@@ -322,6 +356,7 @@ def build_orchestration_router(
             result = await service.status(body)
             return JSONResponse(content=result.model_dump(mode="json"))
         except Exception as exc:
+            await _audit_error(caller, "run.status", target, exc, raw)
             return _error_response(exc)
 
     @router.post("/orchestration/cancel")
@@ -338,7 +373,9 @@ def build_orchestration_router(
             check_adapter_version(body.contract_version)
             if body.identity.instance_id != caller.instance_id:
                 raise CrossInstanceAccessError("identity crosses instance boundary")
-            result = await service.cancel(body, requested_by=caller.subject)
+            result = await service.cancel(
+                body, requested_by=caller.subject, roles=caller.roles
+            )
             await service.store.append_audit(
                 instance_id=service.instance_id,
                 actor=caller.subject,
@@ -352,6 +389,7 @@ def build_orchestration_router(
             )
             return JSONResponse(content=result.model_dump(mode="json"))
         except Exception as exc:
+            await _audit_error(caller, "run.cancel", target, exc, raw)
             return _error_response(exc)
 
     @router.post("/orchestration/reconcile")
@@ -382,6 +420,7 @@ def build_orchestration_router(
             )
             return JSONResponse(content=result.model_dump(mode="json"))
         except Exception as exc:
+            await _audit_error(caller, "run.reconcile", target, exc, raw)
             return _error_response(exc)
 
     @router.post("/orchestration/approve")
@@ -390,7 +429,7 @@ def build_orchestration_router(
         raw = await request.json()
         target = str(raw.get("run_id", "unknown"))
         decision = str(raw.get("decision", "approved"))
-        action = "approve" if decision == "approved" else "reject"
+        action = "run.approve" if decision == "approved" else "run.reject"
         caller, denied = await _caller(request, action, target, _APPROVE_ROLES)
         if denied is not None:
             return denied
@@ -401,16 +440,18 @@ def build_orchestration_router(
                 approver=caller.subject,
                 approved=decision == "approved",
                 reason=str(raw.get("reason", decision)),
+                roles=caller.roles,
             )
             return JSONResponse(
                 content={"run_id": run.run_id, "state": run.state.value}
             )
         except Exception as exc:
+            await _audit_error(caller, action, target, exc, raw)
             return _error_response(exc)
 
     @router.post("/orchestration/replay")
     async def replay(request: Request) -> JSONResponse:
-        """Replay a dormant or failed run from durable state."""
+        """Replay a dormant run in a new attempt (terminal runs rejected)."""
         raw = await request.json()
         target = str(raw.get("run_id", "unknown"))
         caller, denied = await _caller(request, "run.replay", target, _REPLAY_ROLES)
@@ -422,6 +463,7 @@ def build_orchestration_router(
                 run_id=target,
                 caller=caller.subject,
                 causation_id=str(raw.get("causation_id", "api-replay")),
+                roles=caller.roles,
             )
             return JSONResponse(
                 content={
@@ -431,6 +473,7 @@ def build_orchestration_router(
                 }
             )
         except Exception as exc:
+            await _audit_error(caller, "run.replay", target, exc, raw)
             return _error_response(exc)
 
     @router.get("/orchestration/runs/{run_id}")
@@ -446,6 +489,7 @@ def build_orchestration_router(
                 raise RunNotFoundError(f"run {run_id} not found")
             return JSONResponse(content=run.model_dump(mode="json"))
         except Exception as exc:
+            await _audit_error(caller, "run.status", run_id, exc, {"run_id": run_id})
             return _error_response(exc)
 
     @router.get("/orchestration/runs/{run_id}/submissions")
@@ -488,9 +532,23 @@ def build_orchestration_router(
             return _error_response(exc)
 
     @router.get("/health")
-    async def health() -> JSONResponse:
-        """Return SPI health and M0/M1 fail-closed posture."""
-        result = await service.health()
+    async def health(contract_version: str = "") -> JSONResponse:
+        """Return SPI health enforcing the required ``contract_version``."""
+        if not contract_version:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "error": {
+                        "code": "missing_contract_version",
+                        "message": "query parameter contract_version is required",
+                    }
+                },
+            )
+        try:
+            check_adapter_version(contract_version)
+        except MajorVersionRejectedError as exc:
+            return _error_response(exc)
+        result = await service.health(contract_version)
         return JSONResponse(
             status_code=200 if result.healthy else 503,
             content=result.model_dump(mode="json"),
@@ -498,8 +556,12 @@ def build_orchestration_router(
 
     @router.get("/healthz")
     async def healthz() -> JSONResponse:
-        """Kubernetes/Railway-compatible liveness alias."""
-        return await health()
+        """Parameterless Railway liveness probe alias."""
+        result = await service.health(CONTRACT_VERSION)
+        return JSONResponse(
+            status_code=200 if result.healthy else 503,
+            content=result.model_dump(mode="json"),
+        )
 
     return router
 

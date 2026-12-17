@@ -52,6 +52,12 @@ class InvalidTransitionError(OrchestrationError):
     code = "invalid_state_transition"
 
 
+class InvalidPayloadError(OrchestrationError):
+    """Raised when an SPI request payload violates the canonical JSON schema."""
+
+    code = "invalid_start_payload"
+
+
 class RunNotFoundError(OrchestrationError):
     """Raised when the requested run does not exist in the caller's instance."""
 
@@ -122,6 +128,7 @@ __all__ = [
     "EffectNotFoundError",
     "FailClosedError",
     "IdempotencyConflictError",
+    "InvalidPayloadError",
     "InvalidTransitionError",
     "OrchestrationError",
     "ProviderTimeoutError",

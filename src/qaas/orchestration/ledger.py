@@ -197,12 +197,21 @@ class SideEffectLedger:
             msg = "corrupt side-effect history"
             raise InvalidTransitionError(msg)
         if stored.state in _TERMINAL_REPLAY_STATES:
-            return stored, False
+            confirmed_not_applied = (
+                stored.state == SideEffectState.RECONCILED
+                and (stored.result or {}).get("reconcile_applied") is False
+            )
+            if not confirmed_not_applied:
+                return stored, False
         if stored.state == SideEffectState.UNKNOWN:
             raise UnknownOutcomeError(
                 "effect outcome unknown; reconcile original identity first",
                 identity=identity,
             )
+        if stored.state == SideEffectState.IN_FLIGHT:
+            # Never blindly re-dispatch an in-flight effect, even after lease
+            # expiry: the caller must reconcile by original identity first.
+            return stored, False
         if stored.state == SideEffectState.FAILED:
             prior_error = stored.error
             transient_not_applied = (
@@ -218,12 +227,6 @@ class SideEffectLedger:
                     "only if the retry taxonomy permits"
                 )
                 raise InvalidTransitionError(msg, code="effect_attempt_failed")
-        if (
-            stored.state == SideEffectState.IN_FLIGHT
-            and stored.lease_expires_at
-            and parse_iso(timestamp) < parse_iso(stored.lease_expires_at)
-        ):
-            return stored, False
 
         in_flight = stored.model_copy(
             update={

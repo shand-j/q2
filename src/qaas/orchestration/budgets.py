@@ -72,8 +72,10 @@ class BudgetEnforcer:
             max_repair_iterations=resources.resolved_max_repair_iterations,
             max_tokens=max_tokens,
             max_model_spend_usd=max_model_spend,
-            max_concurrent_shards=min(resources.resolved_shard_limit, sandbox_cap),
-            max_instance_sandboxes=sandbox_cap,
+            max_concurrent_shards=max(
+                1, min(resources.resolved_shard_limit, sandbox_cap)
+            ),
+            max_instance_sandboxes=max(1, sandbox_cap),
             campaign=campaign,
         )
 

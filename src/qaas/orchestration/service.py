@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Any, Protocol
+
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
+from temporalio.service import RPCError, RPCStatusCode
 
 from qaas.contracts.adapter_spi import (
     AdapterError,
@@ -17,23 +25,26 @@ from qaas.contracts.adapter_spi import (
 from qaas.contracts.canonical import run_spec_sha256
 from qaas.contracts.common import CONTRACT_VERSION, ErrorClass, RunState
 from qaas.contracts.models import InstanceConfig, RunSpec
+from qaas.contracts.validation import REPO_ROOT
 from qaas.orchestration.budgets import BudgetEnforcer
 from qaas.orchestration.db import OrchestrationStore, assert_instance_owned
 from qaas.orchestration.errors import (
     CrossInstanceAccessError,
     IdempotencyConflictError,
+    InvalidPayloadError,
     InvalidTransitionError,
 )
 from qaas.orchestration.ledger import SideEffectLedger
 from qaas.orchestration.models import (
     CampaignBudget,
     Clock,
+    RunExecutionOptions,
     RunRecord,
     SystemClock,
     deterministic_id,
 )
 from qaas.orchestration.ports import EffectProvider
-from qaas.orchestration.reconcile import OrchestrationReconciler
+from qaas.orchestration.reconcile import TERMINAL_STATES, OrchestrationReconciler
 from qaas.orchestration.retry import FailureSignatureGuard, RetryClassifier
 from qaas.orchestration.state import RunStateService
 from qaas.orchestration.telemetry import OrchestrationTelemetry
@@ -111,7 +122,7 @@ class TemporalClientWorkflowStarter:
     async def signal(self, workflow_id: str, name: str, *args: Any) -> None:
         """Send a signal to the workflow by ID."""
         handle = self._client.get_workflow_handle(workflow_id)
-        await handle.signal(name, *args)
+        await handle.signal(name, args=list(args))
 
     async def query(self, workflow_id: str, name: str) -> Any:
         """Query the workflow by ID."""
@@ -144,34 +155,83 @@ class LocalWorkflowStarter:
         return self.started.get(workflow_id)
 
 
+@lru_cache(maxsize=1)
+def _start_payload_validator() -> Draft202012Validator:
+    resources: list[tuple[str, Resource[dict[str, Any]]]] = []
+    for path in sorted((REPO_ROOT / "contracts").rglob("*.json")):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and "$id" in doc and "$schema" in doc:
+            resources.append(
+                (
+                    str(doc["$id"]),
+                    Resource.from_contents(doc, default_specification=DRAFT202012),
+                )
+            )
+    wrapper = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://factory.internal/schemas/qaas/adapter-spi/v1/orchestration-start-request.json",
+        "$ref": "orchestration-adapter.json#/properties/start",
+    }
+    resources.append(
+        (
+            wrapper["$id"],
+            Resource.from_contents(wrapper, default_specification=DRAFT202012),
+        )
+    )
+    return Draft202012Validator(wrapper, registry=Registry().with_resources(resources))
+
+
+def validate_start_request(request: StartRequest) -> None:
+    """Enforce ``orchestration-adapter.json`` ``start`` schema strictly.
+
+    ``start.payload`` permits only ``intent_id`` and ``run_spec``
+    (``additionalProperties: false``); any additional property is rejected
+    before persistence or side effects.
+    """
+    wire = request.model_dump(mode="json", exclude_unset=True)
+    payload = wire["payload"]
+    extra = sorted(set(payload) - {"intent_id", "run_spec"})
+    if extra or "intent_id" not in payload or "run_spec" not in payload:
+        msg = f"start payload violates orchestration-adapter.json (extra={extra})"
+        raise InvalidPayloadError(msg)
+    errors = sorted(
+        _start_payload_validator().iter_errors(wire),
+        key=lambda e: list(e.absolute_path),
+    )
+    if errors:
+        path = ".".join(str(p) for p in errors[0].absolute_path)
+        msg = f"start schema violation at {path}: {errors[0].message[:256]}"
+        raise InvalidPayloadError(msg)
+
+
 def build_workflow_input(
     run: RunRecord,
     spec: RunSpec,
+    options: RunExecutionOptions | None = None,
     *,
-    require_approval: bool = False,
-    approval_timeout_seconds: int = 300,
-    capacity_timeout_seconds: int = 300,
-    approval_on_timeout: str = "reject",
-    capacity_on_timeout: str = "reject",
-    shard_count: int | None = None,
-    max_concurrent_shards: int | None = None,
+    instance_sandbox_cap: int = 64,
+    term_grace_seconds: float = 10.0,
 ) -> RunWorkflowInput:
-    """Construct deterministic workflow input from a durable run."""
-    ceiling = spec.resources.resolved_shard_limit
+    """Construct deterministic workflow input from a durable run and options."""
+    opts = options or RunExecutionOptions()
+    ceiling = min(spec.resources.resolved_shard_limit, instance_sandbox_cap)
+    shard_count = opts.shard_count or ceiling
+    max_concurrent = min(opts.max_concurrent_shards or ceiling, ceiling)
     return RunWorkflowInput(
         instance_id=run.instance_id,
         run_id=run.run_id,
         causation_id=run.causation_id,
         policy_version=run.policy_version,
         input_digest=run.input_digest,
-        attempt=1,
-        shard_count=max(1, shard_count or ceiling),
-        max_concurrent_shards=min(max(1, max_concurrent_shards or ceiling), ceiling),
-        require_approval=require_approval,
-        approval_timeout_seconds=approval_timeout_seconds,
-        capacity_timeout_seconds=capacity_timeout_seconds,
-        approval_on_timeout=approval_on_timeout,
-        capacity_on_timeout=capacity_on_timeout,
+        attempt=run.attempt,
+        shard_count=max(1, shard_count),
+        max_concurrent_shards=max(1, max_concurrent),
+        require_approval=opts.require_approval,
+        approval_timeout_seconds=opts.approval_timeout_seconds,
+        capacity_timeout_seconds=opts.capacity_timeout_seconds,
+        approval_on_timeout=opts.approval_on_timeout.value,
+        capacity_on_timeout=opts.capacity_on_timeout.value,
+        term_grace_seconds=term_grace_seconds,
     )
 
 
@@ -188,6 +248,7 @@ class TemporalOrchestrationService:
         clock: Clock | None = None,
         workflow_starter: WorkflowStarter | None = None,
         campaign: CampaignBudget | None = None,
+        profile_options: Mapping[str, RunExecutionOptions] | None = None,
     ) -> None:
         """Wire the durable orchestration stack for one engagement instance."""
         self.instance_config = instance_config
@@ -198,6 +259,9 @@ class TemporalOrchestrationService:
         self.clock = clock or SystemClock()
         self.workflow_starter = workflow_starter or LocalWorkflowStarter()
         self.campaign = campaign
+        self.profile_options: dict[str, RunExecutionOptions] = dict(
+            profile_options or {}
+        )
 
         self.state = RunStateService(store, telemetry=self.telemetry, clock=self.clock)
         self.ledger = SideEffectLedger(
@@ -216,6 +280,7 @@ class TemporalOrchestrationService:
             state=self.state,
             telemetry=self.telemetry,
             clock=self.clock,
+            instance_config=instance_config,
         )
         self.activities = OrchestrationActivities(
             ActivityDeps(
@@ -253,9 +318,47 @@ class TemporalOrchestrationService:
             error=error,
         )
 
-    async def start(self, request: StartRequest) -> OperationResult:
+    def _resolve_execution_options(self, spec: RunSpec) -> RunExecutionOptions:
+        base = (
+            self.profile_options.get(spec.execution_profile.profile_id)
+            or self.profile_options.get(spec.playbook)
+            or RunExecutionOptions()
+        )
+        shard_count = base.shard_count or (
+            1
+            if spec.resources.resolved_shard_limit == 1
+            else spec.resources.resolved_shard_limit
+        )
+        ceiling = min(
+            spec.resources.resolved_shard_limit,
+            self.instance_config.execution_policy.quotas.max_concurrent_sandboxes,
+        )
+        max_concurrent = min(base.max_concurrent_shards or ceiling, ceiling)
+        require_approval = base.require_approval or spec.write_scope.type in (
+            "pull_request_only",
+            "branch",
+            "test_paths",
+        )
+        return base.model_copy(
+            update={
+                "shard_count": max(1, shard_count),
+                "max_concurrent_shards": max(1, max_concurrent),
+                "require_approval": require_approval,
+            }
+        )
+
+    async def start(
+        self,
+        request: StartRequest,
+        *,
+        submitted_by: str = "consultant_launcher",
+        causation_id: str | None = None,
+    ) -> OperationResult:
         """Idempotently start a deterministic run from a validated RunSpec.
 
+        The payload strictly conforms to ``orchestration-adapter.json`` (only
+        ``intent_id`` and ``run_spec``). Execution options are resolved from
+        canonical ``RunSpec`` fields and instance-scoped ``profile_options``.
         Duplicate ``(instance_id, intent_id, run_spec.idempotency_key)``
         submissions return the existing ``run_id`` linked to both submissions.
         """
@@ -264,9 +367,7 @@ class TemporalOrchestrationService:
         if identity.instance_id != self.instance_id:
             msg = "start request identity crosses instance boundary"
             raise CrossInstanceAccessError(msg)
-        if "intent_id" not in request.payload or "run_spec" not in request.payload:
-            msg = "start payload requires intent_id and run_spec"
-            raise InvalidTransitionError(msg, code="invalid_start_payload")
+        validate_start_request(request)
         intent_id = str(request.payload["intent_id"])
         spec = RunSpec.model_validate(request.payload["run_spec"])
         if spec.intent_id != intent_id:
@@ -282,54 +383,27 @@ class TemporalOrchestrationService:
             if spec.policy is not None
             else self.instance_config.profile_version
         )
-        causation_id = str(
-            request.payload.get("causation_id")
-            or f"spi-start:{spec.event_id or intent_id}"
-        )
-        submitted_by = str(request.payload.get("submitted_by") or "consultant_launcher")
+        resolved_causation = causation_id or f"spi-start:{spec.event_id or intent_id}"
         run, _submission = await self.state.submit_intent(
             instance_id=self.instance_id,
             intent_id=intent_id,
             run_spec=spec,
             submitted_by=submitted_by,
-            causation_id=causation_id,
+            causation_id=resolved_causation,
             policy_version=policy_version,
-            submission_id=(
-                str(request.payload["submission_id"])
-                if request.payload.get("submission_id")
-                else None
-            ),
+            attempt=identity.attempt,
         )
 
         if run.state == RunState.REQUESTED and not run.cancel_requested:
             inp = build_workflow_input(
                 run,
                 spec,
-                require_approval=bool(request.payload.get("require_approval", False)),
-                approval_timeout_seconds=int(
-                    request.payload.get("approval_timeout_seconds", 300)
-                ),
-                capacity_timeout_seconds=int(
-                    request.payload.get("capacity_timeout_seconds", 300)
-                ),
-                approval_on_timeout=str(
-                    request.payload.get("approval_on_timeout", "reject")
-                ),
-                capacity_on_timeout=str(
-                    request.payload.get("capacity_on_timeout", "reject")
-                ),
-                shard_count=(
-                    int(request.payload["shard_count"])
-                    if request.payload.get("shard_count") is not None
-                    else None
-                ),
-                max_concurrent_shards=(
-                    int(request.payload["max_concurrent_shards"])
-                    if request.payload.get("max_concurrent_shards") is not None
-                    else None
+                self._resolve_execution_options(spec),
+                instance_sandbox_cap=self.instance_config.execution_policy.quotas.max_concurrent_sandboxes,
+                term_grace_seconds=float(
+                    self.instance_config.execution_policy.cancellation.term_grace_seconds
                 ),
             )
-            inp.attempt = identity.attempt
             await self.workflow_starter.start(inp)
 
         return self._now_result(
@@ -343,6 +417,9 @@ class TemporalOrchestrationService:
     async def status(self, request: StatusRequest) -> OperationResult:
         """Return durable run status by original ``IdempotencyIdentity``."""
         check_adapter_version(request.contract_version)
+        if request.identity.instance_id != self.instance_id:
+            msg = "status request identity crosses instance boundary"
+            raise CrossInstanceAccessError(msg)
         run = await self.store.get_run(self.instance_id, request.identity.run_id)
         now = self.clock.now_iso()
         if run is None:
@@ -379,9 +456,13 @@ class TemporalOrchestrationService:
         )
 
     async def cancel(
-        self, request: CancelRequest, *, requested_by: str = "authenticated_caller"
+        self,
+        request: CancelRequest,
+        *,
+        requested_by: str = "authenticated_caller",
+        roles: Sequence[str] = ("consultant_launcher",),
     ) -> OperationResult:
-        """Persist cancellation first, then signal active work to terminate."""
+        """Persist cancellation first, then terminate active work idempotently."""
         check_adapter_version(request.contract_version)
         if request.identity.instance_id != self.instance_id:
             msg = "cancel request identity crosses instance boundary"
@@ -389,33 +470,66 @@ class TemporalOrchestrationService:
         run = await assert_instance_owned(
             self.store, self.instance_id, request.identity.run_id
         )
-        policy_version = run.policy_version
+        if run.state == RunState.CANCELLED and run.cancel_requested:
+            await self.activities.cancel_run_work(
+                run.run_id, request.reason, float(request.term_grace_seconds)
+            )
+            return self._now_result(
+                request.identity,
+                "cancelled",
+                provider_handle=workflow_id_for(self.instance_id, run.run_id),
+                accepted_at=run.created_at,
+                updated_at=self.clock.now_iso(),
+            )
+
+        was_dormant = run.dormant
         updated = await self.state.request_cancel(
             instance_id=self.instance_id,
             run_id=run.run_id,
             requested_by=requested_by,
             reason=request.reason,
             causation_id=f"cancel:{request.identity.idempotency_key}",
-            policy_version=policy_version,
+            policy_version=run.policy_version,
+            term_grace_seconds=float(request.term_grace_seconds),
         )
-        if self.store is not None and isinstance(
-            self.workflow_starter, LocalWorkflowStarter
-        ):
+        if isinstance(self.workflow_starter, LocalWorkflowStarter) or was_dormant:
             await self.activities.cancel_run_work(
-                run.run_id, request.reason, request.term_grace_seconds
+                run.run_id, request.reason, float(request.term_grace_seconds)
             )
         else:
-            await self.workflow_starter.signal(
-                workflow_id_for(self.instance_id, run.run_id),
-                "cancel",
-                request.reason,
-            )
+            try:
+                await self.workflow_starter.signal(
+                    workflow_id_for(self.instance_id, run.run_id),
+                    "cancel",
+                    request.reason,
+                    float(request.term_grace_seconds),
+                )
+            except RPCError as exc:
+                if exc.status != RPCStatusCode.NOT_FOUND and (
+                    "completed workflow" not in str(exc).lower()
+                    and "notfound" not in str(exc).lower()
+                ):
+                    raise
+                await self.activities.cancel_run_work(
+                    run.run_id, request.reason, float(request.term_grace_seconds)
+                )
+        await self.store.append_audit(
+            instance_id=self.instance_id,
+            actor=requested_by,
+            roles=roles,
+            action="run.cancel",
+            target_id=run.run_id,
+            outcome="succeeded",
+            reason=request.reason,
+            request_digest=run.input_digest,
+            occurred_at=self.clock.now_iso(),
+        )
         return self._now_result(
             request.identity,
             "cancelled",
             provider_handle=workflow_id_for(self.instance_id, run.run_id),
             accepted_at=updated.created_at,
-            updated_at=updated.updated_at,
+            updated_at=self.clock.now_iso(),
         )
 
     async def approve(
@@ -425,10 +539,11 @@ class TemporalOrchestrationService:
         approver: str,
         approved: bool = True,
         reason: str = "approved",
+        roles: Sequence[str] = ("human_reviewer",),
     ) -> RunRecord:
         """Signal an approval/rejection decision to a run in WAITING_APPROVAL."""
         run = await assert_instance_owned(self.store, self.instance_id, run_id)
-        if run.state != RunState.WAITING_APPROVAL:
+        if run.state != RunState.WAITING_APPROVAL or run.dormant:
             msg = f"run {run_id} is not waiting for approval (state={run.state})"
             raise InvalidTransitionError(msg)
         if isinstance(self.workflow_starter, LocalWorkflowStarter):
@@ -454,7 +569,7 @@ class TemporalOrchestrationService:
         await self.store.append_audit(
             instance_id=self.instance_id,
             actor=approver,
-            roles=["human_reviewer"],
+            roles=roles,
             action="run.approve" if approved else "run.reject",
             target_id=run_id,
             outcome="succeeded",
@@ -464,42 +579,69 @@ class TemporalOrchestrationService:
         )
         return await assert_instance_owned(self.store, self.instance_id, run_id)
 
-    async def replay(self, *, run_id: str, caller: str, causation_id: str) -> RunRecord:
-        """Resume a dormant run or restart a failed run from durable state."""
+    async def replay(
+        self,
+        *,
+        run_id: str,
+        caller: str,
+        causation_id: str,
+        roles: Sequence[str] = ("consultant_launcher",),
+    ) -> RunRecord:
+        """Resume a dormant run in a new attempt; reject terminal-state runs.
+
+        ``run-state-machine.json`` defines ``terminal_outbound_transitions: []``,
+        so terminal runs (including ``FAILED``) are immutable and must be
+        superseded by a new linked ``run_id`` rather than replayed in place.
+        """
         run = await assert_instance_owned(self.store, self.instance_id, run_id)
-        if run.cancel_requested:
-            msg = "cancelled runs are immutable and cannot be replayed"
-            raise InvalidTransitionError(msg)
-        spec = RunSpec.model_validate(run.run_spec)
-        if run.dormant:
-            updated = run.model_copy(update={"dormant": False, "dormant_reason": None})
-            await self.store.save_run(updated, expected_version=run.version)
-            if run.state == RunState.WAITING_CAPACITY:
-                await self.activities.resolve_wait(
-                    run_id, "capacity", "granted", caller, False
-                )
-                inp = build_workflow_input(updated, spec, require_approval=False)
-                inp.causation_id = causation_id
-                await self.workflow_starter.start(inp)
-            elif run.state == RunState.WAITING_APPROVAL:
-                inp = build_workflow_input(updated, spec, require_approval=True)
-                inp.causation_id = causation_id
-                await self.workflow_starter.start(inp)
-        elif run.state == RunState.FAILED:
-            inp = build_workflow_input(run, spec)
-            inp.causation_id = causation_id
-            await self.workflow_starter.start(inp)
-        else:
+        if run.cancel_requested or run.state in TERMINAL_STATES:
+            msg = (
+                f"terminal run in state {run.state.value} cannot be replayed; "
+                "submit a new linked run_id"
+            )
+            raise InvalidTransitionError(msg, code="terminal_run_replay_forbidden")
+        if not run.dormant or run.state not in (
+            RunState.WAITING_CAPACITY,
+            RunState.WAITING_APPROVAL,
+        ):
             msg = f"run in state {run.state} is not eligible for replay"
-            raise InvalidTransitionError(msg)
+            raise InvalidTransitionError(msg, code="run_not_replayable")
+
+        spec = RunSpec.model_validate(run.run_spec)
+        options = self._resolve_execution_options(spec)
+        next_attempt = run.attempt + 1
+        updated = run.model_copy(
+            update={
+                "dormant": False,
+                "dormant_reason": None,
+                "attempt": next_attempt,
+            }
+        )
+        await self.store.save_run(updated, expected_version=run.version)
+        if run.state == RunState.WAITING_CAPACITY:
+            await self.activities.resolve_wait(
+                run_id, "capacity", "granted", caller, False
+            )
+            options = options.model_copy(update={"require_approval": False})
+        inp = build_workflow_input(
+            updated,
+            spec,
+            options,
+            instance_sandbox_cap=self.instance_config.execution_policy.quotas.max_concurrent_sandboxes,
+            term_grace_seconds=float(
+                self.instance_config.execution_policy.cancellation.term_grace_seconds
+            ),
+        )
+        inp.causation_id = causation_id
+        await self.workflow_starter.start(inp)
         await self.store.append_audit(
             instance_id=self.instance_id,
             actor=caller,
-            roles=["consultant_launcher"],
+            roles=roles,
             action="run.replay",
             target_id=run_id,
             outcome="succeeded",
-            reason=causation_id,
+            reason=f"{causation_id} (attempt={next_attempt})",
             request_digest=run.input_digest,
             occurred_at=self.clock.now_iso(),
         )
@@ -606,5 +748,6 @@ __all__ = [
     "TemporalOrchestrationService",
     "WorkflowStarter",
     "build_workflow_input",
+    "validate_start_request",
     "workflow_id_for",
 ]

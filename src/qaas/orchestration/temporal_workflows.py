@@ -17,11 +17,16 @@ from typing import Any, cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
+
+_TERMINAL_STATE_VALUES = frozenset(
+    {"PROPOSED", "REJECTED", "FAILED", "CANCELLED", "QUARANTINED"}
+)
 
 _NON_RETRYABLE = [
     "cancelled",
     "run_dormant",
+    "run_terminal",
     "budget_exceeded",
     "idempotency_conflict",
     "unknown_outcome_reconcile_required",
@@ -59,6 +64,7 @@ class RunWorkflowInput:
     approval_on_timeout: str = "reject"
     capacity_on_timeout: str = "reject"
     notify_on_complete: bool = True
+    term_grace_seconds: float = 10.0
 
 
 @dataclass
@@ -75,6 +81,8 @@ class DeterministicRunWorkflow:
         """Initialize replay-safe workflow signal and progress state."""
         self._cancel_requested = False
         self._cancel_reason = "cancel_requested"
+        self._term_grace_seconds: float | None = None
+        self._halt_shards = False
         self._approval_decision: tuple[str, str] | None = None
         self._capacity_granted = False
         self._stage = "initialized"
@@ -83,10 +91,12 @@ class DeterministicRunWorkflow:
         self._pool = _ShardPoolState()
 
     @workflow.signal(name="cancel")
-    def cancel(self, reason: str) -> None:
+    def cancel(self, reason: str, term_grace_seconds: float | None = None) -> None:
         """Stop scheduling new shards; active activities observe durable cancel."""
         self._cancel_requested = True
         self._cancel_reason = reason
+        if term_grace_seconds is not None:
+            self._term_grace_seconds = term_grace_seconds
 
     @workflow.signal(name="approve")
     def approve(self, approver: str) -> None:
@@ -136,12 +146,17 @@ class DeterministicRunWorkflow:
         self._stage = "cancelling"
         if self._pool.tasks:
             await asyncio.gather(*self._pool.tasks, return_exceptions=True)
+        grace = (
+            self._term_grace_seconds
+            if self._term_grace_seconds is not None
+            else inp.term_grace_seconds
+        )
         summary = await workflow.execute_activity(
             "orchestration.cancel_run_work",
             args=[
                 inp.run_id,
                 self._cancel_reason,
-                10,
+                grace,
                 inp.shard_count,
                 self._started_shards,
             ],
@@ -171,14 +186,22 @@ class DeterministicRunWorkflow:
         )
         self._completed_shards += 1
 
+    def _is_halting(self) -> bool:
+        return self._halt_shards
+
     async def _shard_worker(self, inp: RunWorkflowInput) -> None:
-        while not self._is_cancelled():
+        while not self._is_cancelled() and not self._is_halting():
             ordinal = self._pool.next_ordinal
             if ordinal >= inp.shard_count:
                 return
             self._pool.next_ordinal += 1
             self._started_shards += 1
-            await self._run_shard(inp, ordinal)
+            try:
+                await self._run_shard(inp, ordinal)
+            except ApplicationError as exc:
+                if exc.non_retryable and exc.type != "cancelled":
+                    self._halt_shards = True
+                raise
 
     async def _execute_shards(self, inp: RunWorkflowInput) -> dict[str, Any] | None:
         self._stage = "executing"
@@ -279,7 +302,7 @@ class DeterministicRunWorkflow:
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=self._transient_retry_policy(),
         )
-        if state == "REJECTED":
+        if state in _TERMINAL_STATE_VALUES:
             self._stage = state
             return {"state": state, "run_id": inp.run_id}
         if self._is_cancelled():
@@ -289,13 +312,16 @@ class DeterministicRunWorkflow:
             self._stage = "capacity_check"
             should_wait = state == "WAITING_CAPACITY"
             if state == "POLICY_CHECKED":
-                granted = await workflow.execute_activity(
+                cap_decision = await workflow.execute_activity(
                     "orchestration.check_capacity",
                     args=[inp.run_id, inp.attempt],
                     start_to_close_timeout=timedelta(seconds=30),
                     retry_policy=self._transient_retry_policy(),
                 )
-                if not granted:
+                if cap_decision == "failed":
+                    self._stage = "FAILED"
+                    return {"state": "FAILED", "run_id": inp.run_id}
+                if cap_decision == "wait":
                     await workflow.execute_activity(
                         "orchestration.open_wait",
                         args=[

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol
 
@@ -124,8 +126,18 @@ class EffectProvider(Protocol):
         """Query provider state by original identity without creating anything."""
         ...
 
+    async def wait_command_stopped(
+        self, *, command_handle: str, timeout_seconds: float
+    ) -> bool:
+        """Wait up to ``timeout_seconds`` for a command to exit after TERM."""
+        ...
+
     async def list_active_resources(self, *, instance_id: str) -> ActiveResources:
         """List live sandboxes, commands, and credentials for TTL reconciliation."""
+        ...
+
+    async def list_resource_owners(self, *, instance_id: str) -> dict[str, str]:
+        """Map live resource IDs (VMs, commands, credentials) to owning run IDs."""
         ...
 
 
@@ -207,6 +219,9 @@ class DeterministicFakeProvider:
         self.ignore_term = False
         self.ignore_term_shards: set[str] = set()
         self.before_execute_hook: Callable[[str], Awaitable[None]] | None = None
+        self.start_command_outcomes: list[EffectOutcome] = []
+        self.stop_during_grace_seconds: float | None = None
+        self.command_signal_log: list[tuple[str, str, float]] = []
         self.peak_active_sandboxes = 0
 
     @staticmethod
@@ -383,6 +398,11 @@ class DeterministicFakeProvider:
         transient = self._maybe_transient(SideEffectKind.COMMAND_START)
         if transient is not None:
             return transient
+        if self.start_command_outcomes:
+            programmed = self.start_command_outcomes.pop(0)
+            if programmed.state == "succeeded":
+                return self._finish(identity, SideEffectKind.COMMAND_START, programmed)
+            return programmed
         if (
             sandbox_vm_id not in self.sandboxes
             or self.sandboxes[sandbox_vm_id]["destroyed"]
@@ -556,6 +576,7 @@ class DeterministicFakeProvider:
                 "command handle not found",
             )
         cmd["signals"].append(signal)
+        self.command_signal_log.append((command_handle, signal, time.monotonic()))
         if signal == "TERM":
             self.term_signals += 1
             stubborn = self.ignore_term or (
@@ -563,6 +584,12 @@ class DeterministicFakeProvider:
             )
             if not stubborn:
                 cmd["terminated"] = True
+            elif self.stop_during_grace_seconds is not None:
+                asyncio.get_running_loop().call_later(
+                    self.stop_during_grace_seconds,
+                    self._mark_command_stopped,
+                    command_handle,
+                )
         else:
             self.kill_signals += 1
             cmd["terminated"] = True
@@ -571,6 +598,36 @@ class DeterministicFakeProvider:
             provider_handle=command_handle,
             result={"terminated": bool(cmd["terminated"]), "signal": signal},
         )
+
+    def _mark_command_stopped(self, command_handle: str) -> None:
+        cmd = self.commands.get(command_handle)
+        if cmd is not None:
+            cmd["terminated"] = True
+
+    async def wait_command_stopped(
+        self, *, command_handle: str, timeout_seconds: float
+    ) -> bool:
+        """Poll until the command exits or ``timeout_seconds`` elapses."""
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        while time.monotonic() < deadline:
+            cmd = self.commands.get(command_handle)
+            if cmd is None or cmd.get("terminated", False):
+                return True
+            await asyncio.sleep(min(0.02, max(0.001, deadline - time.monotonic())))
+        cmd = self.commands.get(command_handle)
+        return cmd is None or bool(cmd.get("terminated", False))
+
+    async def list_resource_owners(self, *, instance_id: str) -> dict[str, str]:
+        """Return owning run IDs for all live VMs, commands, and credentials."""
+        active = await self.list_active_resources(instance_id=instance_id)
+        owners: dict[str, str] = {}
+        for vm_id in active.sandbox_vm_ids:
+            owners[vm_id] = str(self.sandboxes[vm_id]["run_id"])
+        for handle in active.command_handles:
+            owners[handle] = str(self.commands[handle]["run_id"])
+        for cred_id in active.credential_ids:
+            owners[cred_id] = str(self.credentials[cred_id]["run_id"])
+        return owners
 
     async def destroy_sandbox(
         self, *, identity: IdempotencyIdentity, sandbox_vm_id: str, reason: str

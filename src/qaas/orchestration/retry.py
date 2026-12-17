@@ -49,7 +49,9 @@ _DOMAIN_NON_RETRYABLE = (
 _UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 )
+_SHARD_ID_RE = re.compile(r"\bshard-\d+-[0-9a-fA-F]{6,}\b")
 _HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
+_BARE_HEX_RE = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 _LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
 _NUM_RE = re.compile(r"\b\d+\b")
 
@@ -95,7 +97,7 @@ def deterministic_backoff(
     Uses SHA-256 over ``(seed, attempt)`` rather than ``random`` so workflow
     replay produces the exact same delay on every worker.
     """
-    exponent = max(0, attempt - 1)
+    exponent = min(max(0, attempt - 1), 30)
     base = min(cap_seconds, base_seconds * float(2**exponent))
     digest = hashlib.sha256(f"{seed}:{attempt}".encode()).digest()
     fraction = int.from_bytes(digest[:4], "big") / float(2**32)
@@ -145,7 +147,7 @@ class RetryClassifier:
         - ``security_signal`` quarantines immediately.
         """
         rule = self._rules[error_class]
-        ceiling = max_attempts or self._default_max_attempts
+        ceiling = self._default_max_attempts if max_attempts is None else max_attempts
         seed = identity.idempotency_key if identity else error_class.value
 
         if error_class == ErrorClass.SECURITY_SIGNAL:
@@ -178,7 +180,7 @@ class RetryClassifier:
                 ),
             )
         if error_class == ErrorClass.PROVIDER_THROTTLE:
-            allowed = rule.retryable_by_temporal and attempt < ceiling
+            allowed = rule.retryable_by_temporal and ceiling > 1 and attempt < ceiling
             return RetryDecision(
                 error_class=error_class,
                 action=RetryAction.RETRY if allowed else RetryAction.CLASSIFY_NO_RETRY,
@@ -197,7 +199,7 @@ class RetryClassifier:
                 ),
             )
         if error_class == ErrorClass.INFRASTRUCTURE_FAILURE:
-            allowed = rule.retryable_by_temporal and attempt < ceiling
+            allowed = rule.retryable_by_temporal and ceiling > 1 and attempt < ceiling
             return RetryDecision(
                 error_class=error_class,
                 action=RetryAction.RETRY if allowed else RetryAction.CLASSIFY_NO_RETRY,
@@ -317,7 +319,9 @@ class FailureSignatureGuard:
     ) -> str:
         """Hash a normalized failure signature independent of volatile IDs/lines."""
         normalized = _UUID_RE.sub("<uuid>", detail)
+        normalized = _SHARD_ID_RE.sub("shard-<n>", normalized)
         normalized = _HEX_RE.sub("<hex>", normalized)
+        normalized = _BARE_HEX_RE.sub("<hex>", normalized)
         normalized = _LINE_RE.sub("line <n>", normalized)
         normalized = _NUM_RE.sub("<n>", normalized)
         normalized = " ".join(normalized.split())[:512]

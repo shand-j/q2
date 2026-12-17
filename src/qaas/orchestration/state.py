@@ -50,6 +50,7 @@ class RunStateService:
         causation_id: str,
         policy_version: str,
         submission_id: str | None = None,
+        attempt: int = 1,
         now: str | None = None,
     ) -> tuple[RunRecord, RunSubmissionRecord]:
         """Idempotently register an intent keyed on instance, intent, and key.
@@ -70,42 +71,6 @@ class RunStateService:
 
         timestamp = now or self._clock.now_iso()
         digest = run_spec_sha256(run_spec)
-        existing = await self._store.get_run_by_intent(
-            instance_id, intent_id, run_spec.idempotency_key
-        )
-        if existing is not None:
-            if existing.input_digest != digest:
-                msg = "idempotency_key reused with a different RunSpec digest"
-                raise IdempotencyConflictError(msg)
-            prior = await self._store.list_submissions(instance_id, existing.run_id)
-            resolved_submission_id = submission_id or deterministic_id(
-                "submission",
-                instance_id,
-                intent_id,
-                run_spec.idempotency_key,
-                str(len(prior) + 1),
-            )
-            submission = RunSubmissionRecord(
-                submission_id=resolved_submission_id,
-                instance_id=instance_id,
-                intent_id=intent_id,
-                idempotency_key=run_spec.idempotency_key,
-                run_id=existing.run_id,
-                submitted_by=submitted_by,
-                request_sha256=digest,
-                submitted_at=timestamp,
-                is_duplicate=True,
-            )
-            await self._store.add_submission(submission)
-            self._telemetry.record_duplicate_submission(
-                instance_id=instance_id, run_id=existing.run_id
-            )
-            return existing, submission
-
-        if await self._store.get_run(instance_id, run_spec.run_id) is not None:
-            msg = "run_id already bound to a different intent or idempotency key"
-            raise IdempotencyConflictError(msg)
-
         run = RunRecord(
             instance_id=instance_id,
             run_id=run_spec.run_id,
@@ -120,6 +85,7 @@ class RunStateService:
             causation_id=causation_id,
             created_at=timestamp,
             updated_at=timestamp,
+            attempt=attempt,
         )
         submission = RunSubmissionRecord(
             submission_id=submission_id
@@ -139,8 +105,14 @@ class RunStateService:
             submitted_at=timestamp,
             is_duplicate=False,
         )
-        await self._store.insert_run(run, submission)
-        return run, submission
+        stored_run, stored_submission, created = await self._store.get_or_create_run(
+            run, submission
+        )
+        if not created:
+            self._telemetry.record_duplicate_submission(
+                instance_id=instance_id, run_id=stored_run.run_id
+            )
+        return stored_run, stored_submission
 
     async def transition(
         self,
@@ -245,6 +217,7 @@ class RunStateService:
         reason: str,
         causation_id: str,
         policy_version: str,
+        term_grace_seconds: float | None = None,
         occurred_at: str | None = None,
     ) -> RunRecord:
         """Persist cancellation atomically and transition the run to CANCELLED.
@@ -270,10 +243,28 @@ class RunStateService:
                 "cancelled_by": requested_by,
                 "cancel_persisted_at": timestamp,
                 "cancel_persisted_monotonic": self._clock.monotonic(),
+                "cancel_term_grace_seconds": term_grace_seconds,
                 "dormant": False,
             },
         )
         return await assert_instance_owned(self._store, instance_id, run_id)
+
+    async def mark_cancel_observed(self, instance_id: str, run_id: str) -> None:
+        """Record the first observation of durable cancellation by active work."""
+        run = await self._store.get_run(instance_id, run_id)
+        if run is None or run.cancel_observed_monotonic is not None:
+            return
+        observed = run.model_copy(
+            update={
+                "cancel_observed_monotonic": self._clock.monotonic(),
+                "updated_at": self._clock.now_iso(),
+            }
+        )
+        try:
+            await self._store.save_run(observed, expected_version=run.version)
+        except InvalidTransitionError as exc:
+            if exc.code != "concurrent_run_update":
+                raise
 
     async def mark_dormant(
         self,

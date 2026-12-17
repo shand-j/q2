@@ -317,12 +317,13 @@ def configure_from_env(
             "deployment.environment": source.get("QAAS_ENVIRONMENT", "validation"),
         }
     )
+    insecure = not endpoint.lower().startswith("https://")
     tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(
-        BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=True))
+        BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=insecure))
     )
     reader = PeriodicExportingMetricReader(
-        OTLPMetricExporter(endpoint=endpoint, insecure=True)
+        OTLPMetricExporter(endpoint=endpoint, insecure=insecure)
     )
     meter_provider = MeterProvider(resource=resource, metric_readers=[reader])
     return OrchestrationTelemetry(

@@ -203,6 +203,7 @@ class RunRecord(ContractModel):
     created_at: UtcTimestamp
     updated_at: UtcTimestamp
     version: JsonInt = Field(default=1, ge=1)
+    attempt: JsonInt = Field(default=1, ge=1)
     dormant: bool = False
     dormant_reason: str | None = None
     cancel_requested: bool = False
@@ -210,6 +211,10 @@ class RunRecord(ContractModel):
     cancelled_by: str | None = None
     cancel_persisted_at: UtcTimestamp | None = None
     cancel_persisted_monotonic: float | None = None
+    cancel_observed_monotonic: float | None = None
+    cancel_term_grace_seconds: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
 
 
 class EffectPolicy(ContractModel):
@@ -253,7 +258,7 @@ class CampaignBudget(ContractModel):
 
     campaign_id: str = Field(min_length=1)
     max_runs: JsonInt = Field(ge=1)
-    max_spend_usd: float = Field(ge=0, strict=True)
+    max_spend_usd: float = Field(ge=0, strict=True, allow_inf_nan=False)
 
 
 class BudgetLimits(ContractModel):
@@ -262,7 +267,7 @@ class BudgetLimits(ContractModel):
     deadline_at: UtcTimestamp
     max_repair_iterations: JsonInt = Field(ge=0)
     max_tokens: JsonInt = Field(ge=0)
-    max_model_spend_usd: float = Field(ge=0, strict=True)
+    max_model_spend_usd: float = Field(ge=0, strict=True, allow_inf_nan=False)
     max_concurrent_shards: JsonInt = Field(ge=1)
     max_instance_sandboxes: JsonInt = Field(ge=1)
     campaign: CampaignBudget | None = None
@@ -273,15 +278,37 @@ class BudgetUsage(ContractModel):
 
     repair_iterations: JsonInt = Field(default=0, ge=0)
     tokens_used: JsonInt = Field(default=0, ge=0)
-    model_spend_usd: float = Field(default=0.0, ge=0, strict=True)
+    model_spend_usd: float = Field(default=0.0, ge=0, strict=True, allow_inf_nan=False)
     active_shards: JsonInt = Field(default=0, ge=0)
     active_instance_sandboxes: JsonInt = Field(default=0, ge=0)
     campaign_runs: JsonInt = Field(default=0, ge=0)
-    campaign_spend_usd: float = Field(default=0.0, ge=0, strict=True)
+    campaign_spend_usd: float = Field(
+        default=0.0, ge=0, strict=True, allow_inf_nan=False
+    )
     requested_tokens: JsonInt = Field(default=0, ge=0)
-    requested_model_spend_usd: float = Field(default=0.0, ge=0, strict=True)
+    requested_model_spend_usd: float = Field(
+        default=0.0, ge=0, strict=True, allow_inf_nan=False
+    )
     requested_concurrency: JsonInt = Field(default=1, ge=1)
     requested_campaign_runs: JsonInt = Field(default=0, ge=0)
+
+
+class RunExecutionOptions(ContractModel):
+    """Server-side playbook/profile execution options resolved outside SPI payload.
+
+    The canonical SPI ``start.payload`` carries only ``intent_id`` and
+    ``run_spec``. Approval requirements, shard expansion, and wait policies are
+    resolved deterministically from ``RunSpec`` fields and instance-scoped
+    server-side profile configuration.
+    """
+
+    shard_count: JsonInt | None = Field(default=None, ge=1, le=64)
+    max_concurrent_shards: JsonInt | None = Field(default=None, ge=1, le=64)
+    require_approval: bool = False
+    approval_timeout_seconds: JsonInt = Field(default=300, ge=1)
+    capacity_timeout_seconds: JsonInt = Field(default=300, ge=1)
+    approval_on_timeout: WaitTimeoutAction = WaitTimeoutAction.REJECT
+    capacity_on_timeout: WaitTimeoutAction = WaitTimeoutAction.REJECT
 
 
 class BudgetDecision(ContractModel):
@@ -302,8 +329,8 @@ class RetryDecision(ContractModel):
     reconcile_first: bool
     consumes_repair_budget: bool
     attempt: JsonInt = Field(ge=1)
-    max_attempts: JsonInt = Field(ge=1)
-    delay_seconds: float = Field(ge=0)
+    max_attempts: JsonInt = Field(ge=0)
+    delay_seconds: float = Field(ge=0, allow_inf_nan=False)
     reason: str = Field(min_length=1)
 
 
@@ -326,6 +353,7 @@ class ShardState(ContractModel):
     failure_signature: str | None = None
     repair_iteration: JsonInt = Field(default=0, ge=0)
     cleanup_stats: dict[str, int] = Field(default_factory=dict)
+    provisioned_at: UtcTimestamp | None = None
     updated_at: UtcTimestamp
 
 
@@ -384,7 +412,7 @@ class CancellationSummary(ContractModel):
     instance_id: Identifier
     run_id: Identifier
     cancelled_at: UtcTimestamp
-    propagation_ms: float = Field(ge=0)
+    propagation_ms: float = Field(ge=0, allow_inf_nan=False)
     queued_shards_stopped: JsonInt = Field(ge=0)
     active_shards_terminated: JsonInt = Field(ge=0)
     term_signals: JsonInt = Field(ge=0)
@@ -408,7 +436,9 @@ class ReconcileReport(ContractModel):
     orphan_shards_closed: JsonInt = Field(ge=0)
     orphan_credentials_revoked: JsonInt = Field(ge=0)
     orphans_remaining: JsonInt = Field(ge=0)
-    max_reconciliation_lag_seconds: float = Field(default=0.0, ge=0)
+    max_reconciliation_lag_seconds: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False
+    )
     details: list[str] = Field(default_factory=list)
 
 
@@ -427,6 +457,7 @@ __all__ = [
     "ReconcileReport",
     "RetryAction",
     "RetryDecision",
+    "RunExecutionOptions",
     "RunRecord",
     "RunSubmissionRecord",
     "RunTransitionRecord",
