@@ -54,8 +54,10 @@ BLOCKED_LIVE_QUALIFICATION = (
 )
 BLOCKED_REVIEW_PROVENANCE = (
     "blocked: review/merge provenance is assembled by the release owner at "
-    "release time from merged PRs (head SHA, independent QA/security approval, "
-    "Lead review, green CI, Copilot disposition)"
+    "release time from merged PRs (exact-head SHA, independent developer peer "
+    "review, independent QA/security review, Technical Lead review, green "
+    "required checks, every finding fixed or explicitly rebutted and "
+    "dispositioned, fresh re-review after any material head change)"
 )
 
 EXIT_OK = 0

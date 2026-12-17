@@ -146,6 +146,28 @@ def test_acceptance_and_live_qualification_blocked_by_default(
     assert "Signature: unsigned (blocked: no release key provisioned)" in proc.stdout
 
 
+def test_blocked_review_provenance_matches_issue_40_policy(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Blocked review provenance tracks #40 gates and never requires Copilot."""
+    out = build(tmp_path, repo_root)
+    provenance = load_manifest(out)["review_provenance"]
+    assert provenance["status"] == "blocked"
+    assert provenance["pull_requests"] is None
+    reason = provenance["reason"]
+    assert "copilot" not in reason.lower()
+    for required in (
+        "exact-head SHA",
+        "independent developer peer review",
+        "independent QA/security review",
+        "Technical Lead review",
+        "green required checks",
+        "dispositioned",
+        "fresh re-review",
+    ):
+        assert required in reason
+
+
 def test_attach_at_report_live_evidence_and_provenance_then_check(
     repo_root: Path, tmp_path: Path
 ) -> None:

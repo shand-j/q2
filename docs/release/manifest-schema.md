@@ -124,9 +124,13 @@ Release owners also attest, per m1-readiness §6.5: `agents_models_disabled`,
 
 - `--review-provenance PATH` attaches parsed provenance JSON plus its digest.
 - Without the flag: `{"status": "blocked", "pull_requests": null, "reason": ...}`
-  — the release owner assembles per-PR provenance (head SHA, independent
-  QA/security approval, Lead review of head + `main` integration, green
-  required CI, complete Copilot review disposition) at release time.
+  — the release owner assembles per-PR provenance on each PR's exact head SHA
+  at release time, per issue #40: independent developer peer review,
+  independent QA review (including security review where applicable),
+  Technical Lead review of head + `main` integration, all required checks
+  green, every finding fixed or explicitly rebutted and dispositioned, and
+  fresh re-review after any material head change. Copilot is retired under #40
+  and is never requested or required for merge or release-manifest provenance.
 
 ### `signature`
 
