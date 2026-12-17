@@ -1,8 +1,8 @@
 # Railway-First M0/M1 Checkpoint Log (`shand-j/q2`)
 
 Repository: `https://github.com/shand-j/q2`  
-Current `origin/main`: `fa8c233` (PR [#20](https://github.com/shand-j/q2/pull/20), PRD-001 merged)  
-Integration branch: `delivery/m1-integration`  
+Current `origin/main`: `037bdff` (PR [#18](https://github.com/shand-j/q2/pull/18) Lark collaboration merged 2026-12-17T12:34:57Z, on top of PR [#32](https://github.com/shand-j/q2/pull/32) sandbox-broker CI tests and PR [#39](https://github.com/shand-j/q2/pull/39) deployment rollback flag-guard merged 2026-12-17, and PR #27 PRD-002 Railway IaC `7194721` merged 2026-12-16)  
+Integration branch: `delivery/m1-lead-integration`  
 Coordination issue: [#25 — Scale cloud delivery to parallel specialist agents](https://github.com/shand-j/q2/issues/25)  
 Completed M0 issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2) (`Done`)
 
@@ -91,3 +91,54 @@ Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-integr
 3. **Copilot `ACTOR_INELIGIBLE`:** `POST /pulls/{N}/requested_reviewers` for `copilot-pull-request-reviewer[bot]` returns success (HTTP 201) on #18/#19/#23/#24, but GitHub leaves `reviewRequests: []` and submits no Copilot review. Treated as an unresolved merge-gate blocker on every PR until resolved by the CTO/seat admin.
 4. **Coordination PRs #23 and #24 have blocking QA findings:** PR #23 (`26fccfb`) lacks live group-event scope and has outbound `--reply-to` / premature-dedup defects; PR #24 (`ff9dd56`) SIGHUP-kills real resumes at t+6s (exit 129), misses real quota pauses, false-positives on the live Lead session, and retries every 60s uncapped. PR #18 (`409d6f7`) is QA-approved and Lead-reviewed but held for CI + Copilot gate.
 5. **PRD-002..005 incomplete:** No M1 implementation PRs opened yet; prerequisite chain, Wave 5 fresh-context QA rehearsals, export/restore, and signed M1 manifest remain pending.
+
+---
+
+## M1 State Recovery Checkpoint (2026-12-16 UTC, second entry)
+
+Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-lead-integration`, worktree `/var/lib/q2/team/author-pr33/repo`). This entry supersedes stale PR-state records; full M1 gate tracking lives in `docs/release/m1-readiness.md`. *(Corrected per the independent QA reviews of PR #33 and the independent developer peer review at `bccafc7` on 2026-12-17: PR #23 approval/conflict state, the unverifiable PR #19/#27 QA-approval claims, the PR #28/#29 gate records, issue #40 gate set, the #19 retrospective outcome, the #32/#39/#18 merges, the #31/#38 live heads, the self-describing `--offline` committed validation report, and PRD-004/PRD-005 linked PRs in `development.pull_requests`.)*
+
+### State Recovered
+
+Delivery tracking docs (`m1-readiness.md`, `prd-issue-map.json`, `backlog-validation.json`) drifted from verified reality after the 2026-12-16 merge wave. Recovered state:
+
+- **Merged on `main`:** PR #17 (backlog bootstrap), #19 (spike/railway-feasibility at `fb9c163`, head `341f99e` — R1–R4 remediation commits present; **no QA approval of the merged head recorded as a PR review on GitHub**; retrospective QA of the spike head **landed on #19 at 2026-12-16T19:18:44Z with verdict PASS-WITH-GAPS** — tree unchanged on `main` @ `7194721` at review time, R1–R4 verified fixed with executed proofs, two non-blocking gaps: no committed unit regression test for the exit-21 protected-env path, and the single-active-`run-bounded.sh`-per-UID constraint the M1 broker must serialize or cgroup), #20 (PRD-001 at `fa8c233`), #26 (delivery/m1-integration at `4ac4aad`), #27 (PRD-002 Railway IaC at `7194721`, head `e6e2325` — merged with green CI, sole QA review REQUEST CHANGES at `e6e2325`; no QA approval of the merged head on record; issue #3 intentionally left open pending live AT-002; PR #39 merged 2026-12-17T12:16Z fixing part of HIGH-3), #32 (sandbox-broker CI tests), and #18 (Lark collaboration at `037bdff`, head `0954deb`, merged 2026-12-17T12:34:57Z with green CI and QA + Lead approvals at `0954deb`).
+- **Map data fixes:** RAILWAY-SPIKE PR #19 recorded `OPEN` → `MERGED`; PRD-002 `development.pull_requests` populated with PR #27 `MERGED`; PRD-004 `development.pull_requests` populated with PR #29 `OPEN` (`17fe2345`, `feat/prd-004-sandbox-broker`) and PRD-005 `development.pull_requests` populated with PR #28 `OPEN` (`460aeb71`, `feat/prd-005-evidence`) so `github_issues_live` live-verifies their state/head/URL; `coordination.open_pull_requests` records #23 (`716a5106`, `CONFLICTING`), #24 (`7da8b2cd`), #28 (`460aeb71`), #29 (`17fe2345`), #31 (`a18f18fe`), and #38 (`5e8c12b1`); `coordination.recently_merged_pull_requests` records #18 (`037bdff`), #39 (`fda5c47`), and #32 (`37c6852`).
+- **Validator & committed report:** `delivery/backlog-validation.json` is the committed **`--offline`** run (`"mode": "offline"`): **9 passed, 0 failed, 5 skipped (exit 0)** — all five GitHub checks (`github_milestones`, `github_labels`, `github_issues_live`, `github_project_fields`, `github_project_items`) skip with reason `--offline specified`. A **live** run (`"mode": "live"`) executes the GitHub checks and requires **`gh >= 2.33`** (for `gh project`) plus **`read:project`** scope to execute the two Project 5 checks:
+  - With `gh >= 2.33` and `read:project`: 14 checks execute (14 passed when Project 5 matches the map).
+  - With `gh >= 2.33` without `read:project`: `validate_backlog.py` skips only OAuth/GraphQL scope denials on `github_project_fields` / `github_project_items` (**12 passed, 0 failed, 2 skipped**, exit 0).
+  - In this container (`gh 2.23.0`, no ProjectV2 scope), live validation **fails closed**: `github_milestones`, `github_labels`, and `github_issues_live` pass (including #28 and #29), while `github_project_fields` and `github_project_items` fail on `unknown command "project" for "gh"` (**12 passed, 2 failed, 0 skipped**, exit 1). HTTP 404 and GitHub App `Resource not accessible by integration` likewise fail rather than skip (locked in by `tests/unit/delivery/test_validate_backlog.py`). No Project 5 update or live run is claimed in this container.
+
+### Baseline Gates on `main` `7194721` (independently re-run in this recovery)
+
+| Gate | Result |
+|---|---|
+| `uv run pytest --cov=qaas --cov-branch --cov-fail-under=80` | **331 passed**, **89.71%** branch coverage (gate >=80%) |
+| `uv run ruff check` / `uv run mypy` | green (per Lead verification) |
+| `npm test` | green — local env required `npm ci` for Node deps first |
+| `uv run python scripts/delivery/validate_backlog.py --offline` (committed report on this branch) | Overall: PASS (**9 passed, 0 failed, 5 skipped**), `"mode": "offline"` |
+| `uv run python scripts/delivery/validate_backlog.py --no-write` (live in this container) | Overall: FAIL (**12 passed, 2 failed, 0 skipped**, exit 1) — `gh 2.23.0` lacks `gh project`; fails closed as designed |
+
+### Active Roster (12 roles under Technical Lead orchestration)
+
+| # | Role | Branch / PR | Status |
+|---|---|---|---|
+| 1 | Technical Lead (orchestration) | — | Coordinating recovery + acceptance harness branches |
+| 2 | Integration, Backlog & Release owner | `delivery/m1-lead-integration` (PR #33) | Open, remediating independent peer review at `bccafc7` (not approved) |
+| 3 | PRD-002 Railway IaC owner | #27 merged `7194721` | Code merged; AT-002 live gates blocked on `RAILWAY_TOKEN` |
+| 4 | PRD-003 Temporal + persistence owner | `feat/prd-003-temporal` | New implementation in flight; no PR yet |
+| 5 | PRD-004 Sandbox broker owner | #29 `17fe234` | Open, CI green, QA + Lead approved at `17fe234`; merge held on PRD-003 implementation, live spike #16 gates, and issue #40 peer review; security hardening #35/#36 open |
+| 6 | PRD-005 Evidence owner | #28 `460aeb7` | Open, CI green, QA + Lead approved (fix for pytest basename collision landed); merge held on PRD-003/live spike #16 gates and issue #40 peer review; security hardening #37 open |
+| 7 | Spike #16 remediation owner | #19 merged `fb9c163` | R1–R4 merged; QA PR-review approval of head `341f99e` unrecorded (3× REQUEST CHANGES), but retrospective QA landed on #19 at 2026-12-16T19:18:44Z: **PASS-WITH-GAPS** (two non-blocking gaps); live `SPIKE-01..12` blocked |
+| 8 | Quota-recovery owner | #24 `7da8b2c` | CI green at `7da8b2c`; fresh independent QA review at `7da8b2c` (2026-12-17T12:36Z) returned **REQUEST CHANGES** (B6a/registered-role/reset-churn verified fixed; F1 PTY SIGTERM, F2 transient usage outage, F3 stale quota error still reproducible; B6b same-role/workspace supersession guard missing; F4/F5 non-blocking); remediation required |
+| 9 | Lark collaboration owner | #18 merged `037bdff` | Merged 2026-12-17T12:34:57Z at head `0954deb` (CI green; QA APPROVE 12:13Z + Lead APPROVE 12:23Z at `0954deb`; prior `409d6f7` approvals superseded) |
+| 10 | Lark event-router owner | #23 `716a510` | QA-approved at `7779fe4e` and re-approved at `716a510` (2026-12-16T19:14Z, no blocking findings); `CONFLICTING` against `main`; merge blocked on conflict resolution, live group scope + app publish; awaiting Lead exact-head review + issue #40 peer review |
+| 11 | Independent QA/security reviewer | read-only reviews | Retrospective QA of spike head landed on #19 at 2026-12-16T19:18:44Z (PASS-WITH-GAPS); PR #33 reviews returned REQUEST CHANGES (corrections landing in this branch) |
+| 12 | Acceptance harness + release manifest tooling owner | #38 `5e8c12b1` | Open, CI green at `5e8c12b1`; author remediating QA REQUEST CHANGES at `0edb878` (2026-12-17T12:13Z); no exact-head approvals yet |
+| 13 | Durable team orchestrator owner | #31 `a18f18fe` | Open, CI green at `a18f18fe` (prior QA REQUEST CHANGES at `8981434`); fresh exact-head peer + QA reviews in progress |
+
+### Current Release Blockers
+
+1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); AT-002/003/004/005 live gates, rehearsals, and M1 sign-off blocked. No live Railway evidence exists or is claimed. Protected `coglabs` website untouched.
+2. **Review gate set per issue #40:** every merge requires independent developer peer review + independent QA/security review + Technical Lead review of the exact head + green required checks + explicit disposition of every finding, with fresh re-review after any material head change.
+3. **Open PRs held on fixes, reviews, or live gates:** #24 (`7da8b2cd`, CI green; QA REQUEST CHANGES at 2026-12-17T12:36Z — F1/F2/F3 + B6b remediation in progress), #23 (`716a5106`, QA-approved at `716a510`; `CONFLICTING` against `main`; held on conflict resolution + live Lark group scope/secret gates + app publish, then Lead + peer review per #40), #29 (`17fe2345`, CI green, QA + Lead approved; held on PRD-003 #4 with no merged PR, live spike #16 / missing scoped `RAILWAY_TOKEN`, #40 exact-head peer review; hardening #35/#36 open), #28 (`460aeb71`, CI green, QA + Lead approved; held on PRD-003 #4, PRD-002 buckets, live spike #16 / `RAILWAY_TOKEN`, #40 exact-head peer review; hardening #37 open), #31 (`a18f18fe`, CI green; fresh peer + QA reviews in progress), #38 (`5e8c12b1`, CI green; author remediation of QA REQUEST CHANGES in progress; no exact-head approvals yet), and #33 (this integration PR; under remediation, not approved). Merged 2026-12-17: #32 (`37c6852`), #39 (`fda5c47`), #18 (`037bdff`). Merged code is not marked `Done` without live qualification.

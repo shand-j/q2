@@ -1,7 +1,8 @@
 {
-  "validated_at": "2026-12-16T02:34:07+00:00",
+  "validated_at": "2026-12-17T12:59:27+00:00",
   "validator": "scripts/delivery/validate_backlog.py",
-  "python_version": "3.14.11",
+  "mode": "offline",
+  "python_version": "3.11.2",
   "repository": "shand-j/q2",
   "project": {
     "owner": "shand-j",
@@ -15,9 +16,9 @@
   },
   "summary": {
     "total_checks": 14,
-    "passed": 14,
+    "passed": 9,
     "failed": 0,
-    "skipped": 0,
+    "skipped": 5,
     "status": "PASS"
   },
   "checks": [
@@ -124,85 +125,42 @@
     },
     {
       "name": "github_milestones",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "live_titles": [
-          "M0 \u2014 Blueprint and contracts",
-          "M1 \u2014 Deterministic instance MVP",
-          "M2 \u2014 Event activation and knowledge",
-          "M3 \u2014 Proposal-only agent factories",
-          "M4 \u2014 Engagement qualification and lifecycle"
-        ]
+        "reason": "--offline specified"
       }
     },
     {
       "name": "github_labels",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "required_labels": [
-          "m0",
-          "m1",
-          "m2",
-          "m3",
-          "m4",
-          "needs-independent-qa",
-          "prd",
-          "priority:p0",
-          "priority:p1",
-          "priority:p2",
-          "railway-spike",
-          "security"
-        ]
+        "reason": "--offline specified"
       }
     },
     {
       "name": "github_issues_live",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "verified_issues": 15
+        "reason": "--offline specified"
       }
     },
     {
       "name": "github_project_fields",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "Status": [
-          "Done",
-          "In progress",
-          "Ready",
-          "Todo"
-        ],
-        "Priority": [
-          "P0",
-          "P1",
-          "P2"
-        ],
-        "Size": [
-          "L",
-          "M",
-          "S",
-          "XL",
-          "XS"
-        ]
+        "reason": "--offline specified"
       }
     },
     {
       "name": "github_project_items",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "project_items_total": 18,
-        "expected_items": 15,
-        "status_counts": {
-          "Done": 1,
-          "In progress": 4,
-          "Todo": 9,
-          "Ready": 1
-        }
+        "reason": "--offline specified"
       }
     }
   ]
