@@ -1,10 +1,35 @@
 /**
  * Quota recovery integration.
  *
- * Watches orchestrator state for a quota-pause flag. When paused, schedules a
- * reset-aware resume check. In M0/M1 this is advisory: the orchestrator records
- * the pause but does not automatically resume paid usage.
+ * Watches orchestrator state for a quota-pause flag. When paused, availability
+ * stays false until the persisted reset time passes (reset-aware), at which
+ * point the monitor invokes onResume exactly once and the supervisor resumes
+ * the persisted role sessions. No paid overage is ever enabled: a resumed role
+ * that hits quota again simply re-pauses with a fresh reset window.
  */
+
+/**
+ * Fallback reset window for Kimi subscription pauses that carry no structured
+ * reset hint. Matches the shortest documented Kimi quota window (5 hours) used
+ * by the quota recovery work; a premature resume simply re-pauses.
+ */
+export const DEFAULT_QUOTA_RESET_WINDOW_MS = 5 * 60 * 60 * 1000;
+
+/** Compute the ISO reset time for a pause, preferring the CLI-provided hint. */
+export function computeQuotaResetAt(now: Date, hint?: string | null): string {
+  if (hint) {
+    const parsed = Date.parse(hint);
+    if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  }
+  return new Date(now.getTime() + DEFAULT_QUOTA_RESET_WINDOW_MS).toISOString();
+}
+
+/** True when a paused quota state may be resumed at `now`. */
+export function isQuotaResetDue(resetAt: string | null, now: Date): boolean {
+  if (resetAt === null) return false;
+  const parsed = Date.parse(resetAt);
+  return !Number.isNaN(parsed) && parsed <= now.getTime();
+}
 
 export interface QuotaRecoveryOptions {
   /** Minimum seconds between quota checks. */

@@ -15,7 +15,9 @@ export interface SessionState {
   startedAt: string;
   lastHeartbeatAt: string;
   role: string;
-  status: "running" | "paused" | "completed" | "failed";
+  status: "running" | "paused" | "completed" | "failed" | "blocked";
+  /** Reset hint captured from the structured quota signal, if any. */
+  quotaResetAt?: string | null;
 }
 
 export interface OrchestratorState {
@@ -25,10 +27,14 @@ export interface OrchestratorState {
   sessions: SessionState[];
   lastQuotaCheckAt: string | null;
   quotaPaused: boolean;
+  /** Earliest time a paused quota state may be resumed; null = operator hold. */
+  quotaResetAt: string | null;
   kimiOAuthReady: boolean;
   lastKimiOAuthCheckAt: string | null;
   larkConsumerReady: boolean;
   larkConfigured: boolean;
+  /** Last redacted Lark consumer error, for truthful /status reporting. */
+  larkError: string | null;
   /** Bounded set of recently seen Lark message IDs for deduplication. */
   larkSeenMessageIds: string[];
 }
@@ -40,6 +46,7 @@ export interface StateManager {
   ensureDirectories(): Promise<void>;
   sessionPath(sessionId: string): string;
   scanSessions(): Promise<SessionState[]>;
+  saveSession(session: SessionState): Promise<void>;
 }
 
 const STATE_FILE = "orchestrator/state.json";
@@ -114,10 +121,12 @@ export function createStateManager(stateDir: string): StateManager {
             sessions: [],
             lastQuotaCheckAt: null,
             quotaPaused: false,
+            quotaResetAt: null,
             kimiOAuthReady: false,
             lastKimiOAuthCheckAt: null,
             larkConsumerReady: false,
             larkConfigured: false,
+            larkError: null,
             larkSeenMessageIds: [],
           };
         }
@@ -131,6 +140,14 @@ export function createStateManager(stateDir: string): StateManager {
       await writeFile(tempFile, JSON.stringify(state, null, 2));
       // Atomic same-filesystem rename so readers never see a partial state file.
       await rename(tempFile, stateFile);
+    },
+
+    async saveSession(session: SessionState): Promise<void> {
+      await this.ensureDirectories();
+      const filePath = this.sessionPath(session.sessionId);
+      const tempFile = `${filePath}.tmp.${process.pid}`;
+      await writeFile(tempFile, JSON.stringify(session, null, 2));
+      await rename(tempFile, filePath);
     },
   };
 }

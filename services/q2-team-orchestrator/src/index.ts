@@ -9,7 +9,7 @@
 import { loadConfig, missingCredentialNames, redactSecrets } from "./config.js";
 import { createStateManager } from "./state.js";
 import { createLocker } from "./lock.js";
-import { createQuotaMonitor } from "./quota.js";
+import { createQuotaMonitor, isQuotaResetDue } from "./quota.js";
 import { createKimiOAuthManager } from "./kimi-oauth.js";
 import { createSupervisor } from "./supervisor.js";
 
@@ -27,16 +27,33 @@ async function main(): Promise<void> {
   await stateManager.ensureDirectories();
   const lock = await createLocker().acquire(cfg.stateDir);
 
+  // Quota availability is reset-aware: a paused state stays unavailable until
+  // its persisted reset time passes, so the monitor never circularly re-pauses
+  // and onResume fires exactly once per reset.
   const quotaMonitor = createQuotaMonitor(
     async () => {
       const st = await stateManager.load();
-      return !st.quotaPaused;
+      if (!st.quotaPaused) return true;
+      return isQuotaResetDue(st.quotaResetAt, new Date());
     },
     {
       onResume: async () => {
         const st = await stateManager.load();
         st.quotaPaused = false;
+        st.quotaResetAt = null;
+        st.lastQuotaCheckAt = new Date().toISOString();
         await stateManager.save(st);
+        // Clear paused session statuses so evaluateStatus does not immediately
+        // re-pause; the supervisor then restarts each role, which resumes its
+        // own persisted session with -S instead of creating a duplicate.
+        const sessions = await stateManager.scanSessions();
+        for (const session of sessions) {
+          if (session.status === "paused") {
+            session.status = "running";
+            session.lastHeartbeatAt = new Date().toISOString();
+            await stateManager.saveSession(session);
+          }
+        }
       },
     },
   );
