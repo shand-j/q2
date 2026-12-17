@@ -108,3 +108,27 @@ jobs:
 
       - name: Type-check generated contracts and verify RunSpec vector
         run: npm test
+
+  broker:
+    name: Node 22 sandbox broker build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install locked npm dependencies
+        run: npm ci
+
+      - name: Build and test sandbox broker workspace
+        run: |
+          if [ -f services/sandbox-broker/package.json ]; then
+            npm --workspace @qaas/sandbox-broker run test
+          else
+            echo "sandbox-broker workspace not present on this ref; skipping"
+          fi
