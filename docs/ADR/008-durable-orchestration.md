@@ -136,9 +136,12 @@ contains no wall-clock reads, UUIDv4 generation, randomness, or I/O:
 - Approval and capacity waits use Temporal durable timers
   (`workflow.wait_condition(..., timeout=...)`), holding **zero** worker
   threads, model sessions, or sandbox VMs while suspended (`FR-003-05`).
-- `open_wait` transitions `PROVISIONING -> WAITING_APPROVAL` when approval is
-  required and releases any pre-wait sandbox allocation. `resolve_wait` honors
-  the persisted `resume_state`.
+- `open_wait` transitions `PROVISIONING`/`AUTHORING -> WAITING_APPROVAL` as
+  `temporal` and `EVALUATING -> WAITING_APPROVAL` as `acceptance_service`, and
+  releases any pre-wait sandbox allocation. `resolve_wait` honors the persisted
+  `resume_state`: `PROVISIONING`/`AUTHORING`/`EXECUTING` as
+  `authenticated_approver`, and `PROPOSED` (`approved_publish`) as
+  `proposal_publisher`.
 - `check_capacity` returns a tri-state (`granted` | `wait` | `failed`); an
   expired deadline fails immediately and never opens a capacity wait on a
   terminal run. Workflow entry and `_check_cancelled` reject terminal run
@@ -156,9 +159,18 @@ contains no wall-clock reads, UUIDv4 generation, randomness, or I/O:
   credentials are provisioned for the new attempt.
 - `COMMAND_START` and `TEST_EXECUTE` failures share one classification path:
   `security_signal` transitions `EXECUTING -> QUARANTINED`, halts remaining
-  shard scheduling (`_halt_shards` + terminal-state activity guards), cleans up
-  VMs/credentials, and **never** finalizes artifacts. Post-apply `unknown`
-  timeouts mark shards incomplete and release VMs/credentials immediately.
+  shard scheduling (`_halt_shards` + terminal-state activity guards), persists
+  and preserves `QUARANTINED` on the offending shard (`preserve_phase=True`)
+  while cleaning up VMs/credentials, and **never** finalizes artifacts.
+  Post-apply `unknown` timeouts and terminal provisioning failures mark shards
+  incomplete and release VMs/credentials immediately.
+- **Single gate evaluator:** `finalize_run` (invoked by the workflow join after
+  all shard workers settle) is the **only** path that evaluates run gates. It
+  waits until every shard of the current `attempt` is in a terminal phase,
+  persists `ARTIFACT_FINALIZE` through the ledger, and requires every shard to
+  be `COMPLETED` + `PASSED` before `EVALUATING -> PROPOSED`. Its terminal gate
+  verdict (including `PROPOSED` after a post-timeout shard reconciliation) is
+  authoritative over earlier transient shard exceptions.
 
 ### 6. Cancellation, TERM/KILL cleanup, and partial evidence
 
@@ -172,11 +184,13 @@ transitions the run to `CANCELLED` **before** signaling the workflow
   of durable cancellation by active work so `propagation_ms` measures
   persistence-to-stop latency separately from the intentional TERM grace wait.
 - In-flight `execute_shard` activities observe the durable cancellation flag
-  (and Temporal `CancelledError` on shutdown) and execute cleanup using the
-  caller's persisted `term_grace_seconds`: send `TERM`, wait up to
-  `term_grace_seconds` via `provider.wait_command_stopped`, escalate to `KILL`
-  only if the command is still running after the grace period, revoke ephemeral
-  credentials (`INV-009`), and destroy sandbox VMs.
+  (and Temporal `CancelledError` on shutdown) and **reload the durable run**
+  inside `_cleanup_one_shard` before computing `grace`, so cleanup honors the
+  caller's persisted `term_grace_seconds` (both shorter and longer than the
+  10s default) rather than the stale pre-cancel snapshot: send `TERM`, wait up
+  to `term_grace_seconds` via `provider.wait_command_stopped`, escalate to
+  `KILL` only if the command is still running after the grace period, revoke
+  ephemeral credentials (`INV-009`), and destroy sandbox VMs.
 - `cancel` is idempotent after workflow close and on `DORMANT` runs: duplicate
   cancels or signals to an already-completed Temporal execution fall back to
   idempotent `cancel_run_work` cleanup rather than raising `RPCError`.
@@ -192,16 +206,21 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
 
 - Query providers by original `IdempotencyIdentity` (never mutating) to resolve
   `unknown` outcomes and adopt already-created VMs, commands, credentials, and
-  completed test results.
+  completed test results onto their shard rows. **Reconciliation never promotes
+  run state or skips `ARTIFACT_FINALIZE`:** adopting one shard's `TEST_EXECUTE`
+  result leaves `run.state` untouched (and sibling shards running) until the
+  owning workflow's `finalize_run` join finalizes artifacts and evaluates all
+  shards of the attempt.
 - Recover runs stuck in expired approval/capacity waits.
 - Reclaim orphaned sandboxes, active commands, shards, and credentials
   belonging to missing, terminal, or dormant runs, expired credentials, or
-  exceeded per-shard execution deadlines (`provisioned_at` + execution timeout
-  / run deadline — never `run.updated_at`, so healthy long-running runs are
-  never killed mid-test). Provider-side backstops use the `EffectProvider`
-  protocol (`list_resource_owners`) and route mutations through the ledger.
-  `orphans_remaining` counts only true orphaned resources, excluding healthy
-  active runs.
+  exceeded per-shard execution deadlines (`provisioned_at` +
+  `max(execution_policy.timeout_seconds, ttl_override)` / run deadline — never
+  `run.updated_at`, and `ttl_seconds` only raises the floor, so healthy
+  long-running runs are never killed mid-test). Provider-side backstops use the
+  `EffectProvider` protocol (`list_resource_owners`) and route mutations through
+  the ledger. `orphans_remaining` counts only true orphaned resources,
+  excluding healthy active runs.
 
 ### 8. Authenticated FastAPI router, SPI service, and telemetry
 
@@ -225,9 +244,11 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
   `contract_version` query parameter (`/healthz` is a parameterless liveness
   alias).
 - Every allowed, denied (401/403/404/409/422), and failed request appends an
-  immutable hash-chained audit record (`orchestration_audit`). Unauthenticated
-  denials record `actor="unauthenticated"` (client headers cannot spoof
-  identity). The hash chain binds `audit_id`, `actor`, sorted `roles`, action,
+  immutable hash-chained audit record (`orchestration_audit`), with
+  `service.cancel` as the single owner of the `run.cancel` success record (no
+  duplicate router row). Unauthenticated denials record
+  `actor="unauthenticated"` (client headers cannot spoof identity). The hash
+  chain binds `audit_id`, `actor`, deduplicated + sorted `roles`, action,
   target, outcome, reason, request digest, and `previous_digest`, verifiable via
   `verify_audit_chain`; SQL sequence allocation uses a PostgreSQL advisory
   transaction lock plus bounded `IntegrityError` retry.
@@ -263,9 +284,13 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
 - Offline unit/AT execution uses `InMemoryOrchestrationStore` plus real async
   SQLite (`sqlite+aiosqlite`) coverage for `SqlAlchemyOrchestrationStore` (CRUD,
   concurrent start/audit races, and mid-transition rollback). Because
-  `pyproject.toml`/`uv.lock` are outside PRD-003's owned paths, the SQLite tests
-  use `pytest.importorskip("aiosqlite")` (run with `aiosqlite` on `PYTHONPATH`).
-  Live PostgreSQL + Temporal smoke/restart qualification on Railway remains
+  `pyproject.toml`/`uv.lock` are outside PRD-003's owned paths, the 2 SQLite
+  tests use `pytest.importorskip("aiosqlite")`: in the default venv
+  (`uv sync --extra dev`) they skip cleanly, and with `aiosqlite` on
+  `PYTHONPATH` (`uv pip install --target /tmp/prd003-deps aiosqlite`) they run
+  (61 vs 63 AT cases). Adding `aiosqlite` to the dev extra or a PostgreSQL CI
+  lane is a shared-file follow-up for the dependency/CI owner. Live PostgreSQL
+  + Temporal smoke/restart qualification on Railway remains
   **`BLOCKED_MISSING_RAILWAY_CREDENTIALS`**.
 - Regenerating `docs/release/at-003-report.json` with `exit_status: 0` uses
   `uv run pytest tests/unit/orchestration --at-report=docs/release/at-003-report.json --no-cov`
