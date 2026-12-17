@@ -49,14 +49,18 @@ authoring graph is confined to a single activity with outer retries disabled.
 `contracts/adapter-spi/v1/run-state-machine.json`:
 
 - Runs are keyed idempotently on `(instance_id, intent_id, idempotency_key)`
-  (`FR-003-02`). Every original and duplicate submission is recorded in
-  `orchestration_submissions` and linked to the single `run_id`. Reusing an
-  idempotency key with a different canonical `RunSpec` SHA-256 digest raises
-  `IdempotencyConflictError` (`security_signal`) before any side effect.
+  (`FR-003-02`). `OrchestrationStore.get_or_create_run` performs the lookup,
+  uniqueness check, and submission insert atomically (under a lock in memory;
+  via unique-constraint `flush()` + `IntegrityError` translation on SQL), so
+  concurrent identical starts all succeed and link their submissions to the
+  single `run_id`, while concurrent conflicting digests persist exactly one run
+  and raise `IdempotencyConflictError` (`security_signal`) without leaking raw
+  `IntegrityError`.
 - Every guarded transition is appended to `orchestration_transitions` with a
   monotonic `sequence`, `from_state`, `to_state`, `guard`, `actor`,
   `causation_id`, `policy_version`, `input_digest`, and `occurred_at`
-  (`FR-003-01`). Terminal states have no outbound transitions.
+  (`FR-003-01`). Terminal states (`PROPOSED`, `REJECTED`, `FAILED`, `CANCELLED`,
+  `QUARANTINED`) have no outbound transitions (`terminal_outbound_transitions: []`).
 - Run updates use optimistic version checks (`expected_version`). Replaying a
   transition with the same `(to_state, actor, causation_id)` after a worker
   crash returns the already-persisted record instead of duplicating history.
@@ -87,10 +91,16 @@ state (`pending`, `in_flight`, `succeeded`, `failed`, `unknown`, `reconciled`,
 `succeed()`, `fail()`, or `mark_unknown()` records the outcome.
 
 If a worker crashes after the provider applied an operation but before
-`succeed()` committed, re-entry of the Temporal activity sees `in_flight` and
-**forces reconciliation by the original `IdempotencyIdentity`** instead of
-issuing a second create. Background sweeps respect unexpired leases so they
-never race a live worker.
+`succeed()` committed, the ledger entry stays `in_flight`. `begin()` **never**
+returns `should_dispatch=True` for an `in_flight` entry, even after its lease
+expires: the owning activity must first force read-only reconciliation by the
+original `IdempotencyIdentity`. Only when the provider positively confirms the
+original request was **not** applied (`reconcile_applied=False`) may `begin()`
+re-dispatch; otherwise the confirmed handle is adopted with zero duplicate
+create. Background sweeps respect unexpired leases so they never race a live
+worker. Revoke/destroy idempotency digests bind only the target resource and
+operation (never the human-readable `reason`), making cleanup idempotent across
+activity, cancellation, and TTL paths.
 
 ### 4. Retry taxonomy, repeated-signature stop, and pre-effect budgets
 
@@ -107,12 +117,14 @@ never race a live worker.
 - `missing_context` requests a new approved `ContextBundle`; `security_signal`
   quarantines immediately; `malformed_response` fails closed in M0/M1 and
   permits at most one structured-output retry only when agents are enabled.
-- `FailureSignatureGuard` normalizes volatile IDs/line numbers out of failure
-  signatures and stops repair loops when an identical signature repeats.
+- `FailureSignatureGuard` normalizes UUIDs, bare/sharded hex IDs, addresses,
+  and line numbers out of failure signatures and stops repair loops when an
+  identical signature repeats.
 
 `BudgetEnforcer` (`src/qaas/orchestration/budgets.py`) checks deadline,
 repair iteration, token, model-spend, shard/instance sandbox concurrency, and
 campaign run/spend ceilings **before** each new external effect (`FR-003-07`).
+Non-finite (`inf`/`NaN`) budget limits and usages are rejected at validation.
 Completed shards destroy their VMs and revoke credentials immediately after
 capturing evidence references so concurrency caps reflect live resources.
 
@@ -125,11 +137,28 @@ contains no wall-clock reads, UUIDv4 generation, randomness, or I/O:
   (`workflow.wait_condition(..., timeout=...)`), holding **zero** worker
   threads, model sessions, or sandbox VMs while suspended (`FR-003-05`).
 - `open_wait` transitions `PROVISIONING -> WAITING_APPROVAL` when approval is
-  required and releases any pre-wait sandbox allocation.
+  required and releases any pre-wait sandbox allocation. `resolve_wait` honors
+  the persisted `resume_state`.
+- `check_capacity` returns a tri-state (`granted` | `wait` | `failed`); an
+  expired deadline fails immediately and never opens a capacity wait on a
+  terminal run. Workflow entry and `_check_cancelled` reject terminal run
+  states before any side effect.
 - Wait expiry follows the configured `reject` path (`REJECTED` for approval,
   `FAILED` / `capacity_deadline_exceeded` for capacity) or `dormant` path
   (parks the run with zero held resources; `replay` starts a fresh workflow
-  execution that resumes from the durable PostgreSQL state).
+  execution that resumes from the durable PostgreSQL state in a **new
+  `attempt` lineage**).
+- **Replay semantics:** because terminal states have no outbound transitions,
+  `replay` on a terminal run (including `FAILED`) is rejected
+  (`terminal_run_replay_forbidden`, audited `denied`); callers supersede a
+  terminal run by submitting a new linked `run_id`. Only non-terminal dormant
+  waits are replayable, incrementing `RunRecord.attempt` so fresh VMs and
+  credentials are provisioned for the new attempt.
+- `COMMAND_START` and `TEST_EXECUTE` failures share one classification path:
+  `security_signal` transitions `EXECUTING -> QUARANTINED`, halts remaining
+  shard scheduling (`_halt_shards` + terminal-state activity guards), cleans up
+  VMs/credentials, and **never** finalizes artifacts. Post-apply `unknown`
+  timeouts mark shards incomplete and release VMs/credentials immediately.
 
 ### 6. Cancellation, TERM/KILL cleanup, and partial evidence
 
@@ -139,11 +168,18 @@ transitions the run to `CANCELLED` **before** signaling the workflow
 
 - The `cancel` signal immediately stops shard workers from scheduling new
   ordinals, preventing new shard scheduling well within the 10-second
-  `NFR-003-02` bound.
+  `NFR-003-02` bound. `cancel_observed_monotonic` records the first observation
+  of durable cancellation by active work so `propagation_ms` measures
+  persistence-to-stop latency separately from the intentional TERM grace wait.
 - In-flight `execute_shard` activities observe the durable cancellation flag
-  (and Temporal `CancelledError` on shutdown) and execute cleanup: send `TERM`
-  to active commands, escalate to `KILL` if the grace period leaves the command
-  running, revoke ephemeral credentials (`INV-009`), and destroy sandbox VMs.
+  (and Temporal `CancelledError` on shutdown) and execute cleanup using the
+  caller's persisted `term_grace_seconds`: send `TERM`, wait up to
+  `term_grace_seconds` via `provider.wait_command_stopped`, escalate to `KILL`
+  only if the command is still running after the grace period, revoke ephemeral
+  credentials (`INV-009`), and destroy sandbox VMs.
+- `cancel` is idempotent after workflow close and on `DORMANT` runs: duplicate
+  cancels or signals to an already-completed Temporal execution fall back to
+  idempotent `cancel_run_work` cleanup rather than raising `RPCError`.
 - Partial evidence references (including partial stdout captured at command
   start) are preserved on `ShardState.evidence_refs`, and every uncompleted or
   unscheduled shard is recorded as `INCOMPLETE`/`CANCELLED`, never `PASSED`
@@ -155,27 +191,50 @@ transitions the run to `CANCELLED` **before** signaling the workflow
 long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
 
 - Query providers by original `IdempotencyIdentity` (never mutating) to resolve
-  `unknown` outcomes and adopt already-created VMs, commands, or credentials.
+  `unknown` outcomes and adopt already-created VMs, commands, credentials, and
+  completed test results.
 - Recover runs stuck in expired approval/capacity waits.
 - Reclaim orphaned sandboxes, active commands, shards, and credentials
-  belonging to terminal runs or exceeding TTL backstops, emitting audit records
-  and OpenTelemetry orphan/lag metrics until `orphans_remaining == 0`.
+  belonging to missing, terminal, or dormant runs, expired credentials, or
+  exceeded per-shard execution deadlines (`provisioned_at` + execution timeout
+  / run deadline — never `run.updated_at`, so healthy long-running runs are
+  never killed mid-test). Provider-side backstops use the `EffectProvider`
+  protocol (`list_resource_owners`) and route mutations through the ledger.
+  `orphans_remaining` counts only true orphaned resources, excluding healthy
+  active runs.
 
 ### 8. Authenticated FastAPI router, SPI service, and telemetry
 
 - `TemporalOrchestrationService` (`src/qaas/orchestration/service.py`)
   implements the PRD-001 `OrchestrationAdapter` SPI (`start`, `status`,
   `cancel`, `reconcile`, `health`) plus `approve` and `replay`, rejecting
-  unsupported contract major versions before side effects.
+  unsupported contract major versions and cross-instance identities before
+  side effects.
+- `start` validates the full `StartRequest` against
+  `contracts/adapter-spi/v1/orchestration-adapter.json` (`start.payload` allows
+  **only** `intent_id` and `run_spec`, `additionalProperties: false`). Approval,
+  shard expansion, and wait policies are resolved deterministically from
+  canonical `RunSpec` fields (`execution_profile`, `resources`, `policy`,
+  `policy_ref`, `write_scope`, `playbook`) plus instance-scoped server-side
+  `profile_options` (`RunExecutionOptions`) — never from extra payload keys.
 - `api.py` exposes `/orchestration/{start,status,cancel,reconcile,approve,replay}`
   matching `contracts/adapter-spi/v1/openapi.json`. Callers authenticate with
-  instance-scoped HMAC-SHA256 bearer tokens (`qaas1.<payload>.<hmac>`) and are
-  authorized by role and reviewer scope; cross-instance access is rejected.
-  Every allowed and denied mutating request appends an immutable hash-chained
-  audit record (`orchestration_audit`).
+  instance-scoped HMAC-SHA256 bearer tokens (`qaas1.<payload>.<hmac>`; empty
+  `sub` or `roles` rejected as `401`) and are authorized by role and reviewer
+  scope (empty `reviewers` fails closed). `/health` enforces the required
+  `contract_version` query parameter (`/healthz` is a parameterless liveness
+  alias).
+- Every allowed, denied (401/403/404/409/422), and failed request appends an
+  immutable hash-chained audit record (`orchestration_audit`). Unauthenticated
+  denials record `actor="unauthenticated"` (client headers cannot spoof
+  identity). The hash chain binds `audit_id`, `actor`, sorted `roles`, action,
+  target, outcome, reason, request digest, and `previous_digest`, verifiable via
+  `verify_audit_chain`; SQL sequence allocation uses a PostgreSQL advisory
+  transaction lock plus bounded `IntegrityError` retry.
 - `telemetry.py` provides OpenTelemetry spans and metrics for trace/run/intent/
-  attempt/activity/owner/retry/budget attributes. It is no-op safe unless
-  `OTEL_EXPORTER_OTLP_ENDPOINT` is explicitly configured.
+  attempt/activity/owner/retry/budget attributes (including `record_retry` on
+  permitted retries). It is no-op safe unless `OTEL_EXPORTER_OTLP_ENDPOINT` is
+  explicitly configured (`https://` endpoints use TLS).
 
 ## Consequences
 
@@ -201,10 +260,17 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
   adding the Alembic revision for the `orchestration_*` tables in `qaas_app`
   require coordinated follow-up with the deployment owner rather than editing
   another PRD's paths in this PR.
-- Offline unit/AT execution uses `InMemoryOrchestrationStore` with the same
-  transactional contract as `SqlAlchemyOrchestrationStore`; live PostgreSQL +
-  Temporal smoke/restart qualification on Railway remains
+- Offline unit/AT execution uses `InMemoryOrchestrationStore` plus real async
+  SQLite (`sqlite+aiosqlite`) coverage for `SqlAlchemyOrchestrationStore` (CRUD,
+  concurrent start/audit races, and mid-transition rollback). Because
+  `pyproject.toml`/`uv.lock` are outside PRD-003's owned paths, the SQLite tests
+  use `pytest.importorskip("aiosqlite")` (run with `aiosqlite` on `PYTHONPATH`).
+  Live PostgreSQL + Temporal smoke/restart qualification on Railway remains
   **`BLOCKED_MISSING_RAILWAY_CREDENTIALS`**.
+- Regenerating `docs/release/at-003-report.json` with `exit_status: 0` uses
+  `uv run pytest tests/unit/orchestration --at-report=docs/release/at-003-report.json --no-cov`
+  (the full-suite `uv run pytest --at-report=...` run enforces the repo-wide
+  >=80% branch-coverage gate and produces identical `AT-003-*` entries).
 
 ## References
 
