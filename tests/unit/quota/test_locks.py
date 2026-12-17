@@ -79,6 +79,61 @@ def test_is_kimi_process_matches_kimi_argv(tmp_path: Path) -> None:
         assert is_kimi_process(123) is False
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/root/.kimi-code/bin/kimi", "-S", "s1"],
+        ["kimi-code"],
+        ["/usr/local/bin/kimi", "web", "--host", "127.0.0.1"],
+        ["KIMI-CODE", "--version"],
+        ["node", "/usr/local/bin/kimi", "-S", "s1"],
+        [
+            "node",
+            "/usr/lib/node_modules/@moonshot-ai/kimi-code/dist/main.mjs",
+            "web",
+        ],
+    ],
+)
+def test_is_kimi_process_accepts_kimi_executable_basenames(
+    argv: list[str],
+) -> None:
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch("qaas.quota.locks._read_cmdline", return_value=argv),
+    ):
+        assert is_kimi_process(123) is True
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/tmp/pytest/.kimi-code/not-kimi"],
+        ["/tmp/.kimi-code/bin/not-kimi", "-S", "s1"],
+        ["node", "kimi.js"],
+        ["node", "/tmp/kimi.js", "kimi-code"],
+        ["python3", "/tmp/kimi.py"],
+        ["vim", "/root/.kimi-code/config.toml"],
+        ["code", "/tmp/kimi-code-workspace"],
+        ["grep", "kimi-code"],
+        ["grep", "-r", "kimi", "/tmp"],
+        ["node", "-e", "console.log('kimi-code')"],
+        ["bash", "-c", "/root/.kimi-code/bin/kimi -S s1"],
+        ["/usr/local/bin/kimi-wrapper"],
+        ["/usr/local/bin/kimi-code.bak"],
+    ],
+)
+def test_is_kimi_process_rejects_substring_and_non_kimi_argv(
+    argv: list[str],
+) -> None:
+    """F5 regression: only executable/script basenames identify Kimi, never
+    substrings in parent directories or arbitrary command arguments."""
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch("qaas.quota.locks._read_cmdline", return_value=argv),
+    ):
+        assert is_kimi_process(123) is False
+
+
 def test_is_lock_holder_alive_checks_hostname_boot_and_cwd(
     tmp_path: Path,
 ) -> None:

@@ -7,9 +7,16 @@ import os
 import socket
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 _CLOCK_TOLERANCE_MS = 5_000
+_KIMI_EXECUTABLE_NAMES: Final[frozenset[str]] = frozenset({"kimi", "kimi-code"})
+_SCRIPT_RUNTIMES: Final[frozenset[str]] = frozenset(
+    {"node", "nodejs", "bun", "deno", "python", "python3"}
+)
+_KIMI_PACKAGE_ENTRYPOINTS: Final[frozenset[str]] = frozenset(
+    {"main.mjs", "main.js", "cli.js", "index.js"}
+)
 
 
 @dataclass(frozen=True)
@@ -104,6 +111,29 @@ def _read_cmdline(pid: int) -> list[str]:
     return [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
 
 
+def _is_kimi_argv(argv: list[str]) -> bool:
+    """Return True when argv names a Kimi executable or package entrypoint."""
+    if not argv:
+        return False
+    exe_name = Path(argv[0]).name.lower()
+    if exe_name in _KIMI_EXECUTABLE_NAMES:
+        return True
+    if exe_name not in _SCRIPT_RUNTIMES or len(argv) < 2:
+        return False
+    script = argv[1]
+    if not script or script.startswith("-"):
+        return False
+    script_path = Path(script)
+    if script_path.name.lower() in _KIMI_EXECUTABLE_NAMES:
+        return True
+    parts = tuple(part.lower() for part in script_path.parts)
+    return (
+        "@moonshot-ai" in parts
+        and "kimi-code" in parts
+        and script_path.name.lower() in _KIMI_PACKAGE_ENTRYPOINTS
+    )
+
+
 def is_kimi_process(pid: int) -> bool:
     """Return True when ``pid`` is a live (non-zombie) Kimi CLI/server process."""
     if pid <= 0:
@@ -111,19 +141,7 @@ def is_kimi_process(pid: int) -> bool:
     state, _ = _proc_start_time_ms(pid)
     if state in ("", "Z", "X"):
         return False
-    argv = _read_cmdline(pid)
-    if not argv:
-        return False
-    names = [Path(arg).name.lower() for arg in argv[:2]]
-    joined = " ".join(argv[:3]).lower()
-    return (
-        any(
-            name == "kimi" or name.startswith("kimi-code") or name.startswith("kimi.")
-            for name in names
-        )
-        or "/kimi " in f" {joined} "
-        or "kimi-code" in joined
-    )
+    return _is_kimi_argv(_read_cmdline(pid))
 
 
 def is_lock_holder_alive(
