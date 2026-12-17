@@ -148,14 +148,14 @@ def _is_kimi_argv(argv: list[str], exe_name: str = "") -> bool:
     """Return True when argv names a Kimi executable or package entrypoint."""
     if not argv:
         return False
-    if len(argv) > 1 and argv[1] in _INLINE_EVAL_FLAGS:
-        return False
     if exe_name.startswith(_NON_KIMI_INTERPRETER_PREFIXES):
         return False
     exe_arg = Path(argv[0]).name.lower()
     if exe_arg in _KIMI_EXECUTABLE_NAMES:
         return True
     if exe_arg not in _SCRIPT_RUNTIMES or len(argv) < 2:
+        return False
+    if argv[1] in _INLINE_EVAL_FLAGS:
         return False
     script = argv[1]
     if not script or script.startswith("-"):

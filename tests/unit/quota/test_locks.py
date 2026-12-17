@@ -336,6 +336,48 @@ def test_h2_spoofed_interpreter_argv0_kimi_rejected() -> None:
         assert is_kimi_process(4321) is True
 
 
+@pytest.mark.parametrize(
+    ("argv", "exe_name"),
+    [
+        (["/root/.kimi-code/bin/kimi", "-p", "/goal do thing"], "kimi"),
+        (["/root/.kimi-code/bin/kimi", "--print", "hello"], "kimi"),
+        (["kimi", "-c"], "kimi"),
+        (["kimi-code", "-p", "/goal x"], "kimi-code"),
+        (["node", "/usr/local/bin/kimi", "-p", "/goal x"], "node"),
+    ],
+)
+def test_r3_reg2_native_kimi_print_and_continue_flags_accepted(
+    argv: list[str], exe_name: str
+) -> None:
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch("qaas.quota.locks._read_cmdline", return_value=argv),
+        patch("pathlib.Path.readlink", return_value=Path(f"/usr/local/bin/{exe_name}")),
+    ):
+        assert is_kimi_process(4321) is True
+
+
+@pytest.mark.parametrize(
+    ("argv", "exe_name"),
+    [
+        (["node", "-e", "console.log(1)"], "node"),
+        (["node", "--print", "1"], "node"),
+        (["python3", "-c", "import time"], "python3"),
+        (["kimi", "-c", "import time"], "python3.11"),
+        (["kimi", "-p", "spoof"], "bash"),
+    ],
+)
+def test_r3_reg2_runtime_inline_eval_and_interpreter_spoofs_still_rejected(
+    argv: list[str], exe_name: str
+) -> None:
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch("qaas.quota.locks._read_cmdline", return_value=argv),
+        patch("pathlib.Path.readlink", return_value=Path(f"/usr/bin/{exe_name}")),
+    ):
+        assert is_kimi_process(4321) is False
+
+
 def test_read_session_lock_ignores_directory(tmp_path: Path) -> None:
     path = session_lock_path(tmp_path, "s1")
     path.mkdir(parents=True)
