@@ -847,6 +847,7 @@ def main() -> int:
     report = {
         "validated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "validator": "scripts/delivery/validate_backlog.py",
+        "mode": "offline" if args.offline else "live",
         "python_version": sys.version.split()[0],
         "repository": args.repo,
         "project": {
