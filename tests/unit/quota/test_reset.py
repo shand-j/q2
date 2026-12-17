@@ -116,6 +116,25 @@ def test_slightly_past_provider_reset_does_not_fall_back_five_hours() -> None:
     assert reset < detected + timedelta(minutes=5)
 
 
+def test_h3_stale_past_provider_reset_wakes_immediately_not_plus_5h() -> None:
+    """H-3: when the provider resetAt is already >5min past, the window has
+    rolled; resume immediately rather than delaying +5h."""
+    detected = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    provider = detected - timedelta(minutes=6)
+    reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, provider_reset_at=provider)
+    assert (
+        detected + timedelta(seconds=60) <= reset <= detected + timedelta(seconds=120)
+    )
+
+
+def test_h3_implausible_far_future_provider_reset_is_ignored() -> None:
+    """H-3: a clock-skewed resetAt a year out must not postpone resume a year."""
+    detected = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    provider = detected + timedelta(days=365)
+    reset = compute_reset_at(QuotaType.FIVE_HOUR, detected, provider_reset_at=provider)
+    assert reset <= detected + timedelta(hours=5, minutes=3)
+
+
 def test_naive_and_aware_datetimes_never_raise_type_error() -> None:
     naive_detected = datetime(2026, 12, 15, 22, 52, 20)
     aware_provider = datetime(2026, 12, 16, 5, 31, 35, tzinfo=UTC)

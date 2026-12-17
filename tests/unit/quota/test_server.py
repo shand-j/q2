@@ -351,3 +351,50 @@ def test_get_oauth_usage_reads_verified_fixture() -> None:
 def test_parse_oauth_usage_ignores_missing_usages() -> None:
     assert parse_oauth_usage({"quota": {}}) == []
     assert parse_oauth_usage({"quota": {"usages": {"limit5h": {}}}}) == []
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        None,
+        {"quota": {}},
+        {"quota": {"usages": {}}},
+        {"quota": {"usages": {"limit5h": {"usedRatio": "bad"}}}},
+        {"quota": {"usages": {"limit5h": {"usedRatio": float("nan")}}}},
+    ],
+)
+def test_b3_get_oauth_usage_raises_on_empty_or_malformed_200_payload(
+    data: object,
+) -> None:
+    """B-3 regression: HTTP-200 envelopes without valid quota windows must
+    raise KimiServerError so the scheduler fails closed (None, not [])."""
+    info = ServerInfo("127.0.0.1", 7789, SYNTHETIC_TOKEN)
+    body = json.dumps({"code": 0, "msg": "success", "data": data}).encode()
+    with (
+        patch("urllib.request.urlopen", return_value=_mock_response(body)),
+        pytest.raises(KimiServerError, match="quota usage"),
+    ):
+        get_oauth_usage(info)
+
+
+def test_h3_parse_oauth_usage_rejects_non_finite_and_negative_ratios() -> None:
+    payload = {
+        "quota": {
+            "usages": {
+                "limit5h": {
+                    "usedRatio": float("nan"),
+                    "resetAt": "2026-12-17T15:00:00Z",
+                },
+                "monthTotal": {"usedRatio": -0.5, "resetAt": "2026-12-20T00:00:00Z"},
+                "monthCode": {
+                    "usedRatio": float("inf"),
+                    "resetAt": "2026-12-20T00:00:00Z",
+                },
+                "weekTotal": {"usedRatio": 0.0, "resetAt": "2026-12-20T00:00:00Z"},
+                "weekCode": {"usedRatio": 1.5, "resetAt": "2026-12-20T00:00:00Z"},
+            }
+        }
+    }
+    windows = {w.source_key: w.used_ratio for w in parse_oauth_usage(payload)}
+    assert windows == {"weekTotal": 0.0, "weekCode": 1.5}

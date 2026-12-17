@@ -32,6 +32,7 @@ _RESET_PATTERNS: Final[tuple[tuple[re.Pattern[str], QuotaType], ...]] = (
 
 _JITTER_SECONDS_MIN: Final[int] = 60
 _JITTER_SECONDS_MAX: Final[int] = 120
+_MAX_PROVIDER_RESET_OFFSET: Final[timedelta] = timedelta(days=32)
 
 
 def detect_quota_type(text: str) -> QuotaType:
@@ -114,8 +115,10 @@ def compute_reset_at(
 ) -> datetime:
     """Compute the safe resume time after the quota window resets.
 
-    Provider ``resetAt`` is authoritative when present (within a 5-minute
-    grace window if slightly past). Fallback windows are anchored on
+    Provider ``resetAt`` is authoritative when present: a past ``resetAt``
+    means the window has already rolled and wakes immediately, while an
+    implausible far-future ``resetAt`` (beyond the window's maximum horizon)
+    is ignored as clock skew. Fallback windows are anchored on
     ``error_detected_at`` in UTC rather than session creation time. A
     deterministic 60-120s jitter is added from the untruncated reset time and
     optional ``jitter_seed`` so jitter is bounded and stable across polls.
@@ -136,8 +139,11 @@ def compute_reset_at(
     detected = normalize_utc(error_detected_at)
     provider = normalize_utc(provider_reset_at) if provider_reset_at else None
 
-    if provider is not None and provider >= detected - timedelta(minutes=5):
-        base = provider if provider >= detected else detected
+    if provider is not None and provider > detected + _MAX_PROVIDER_RESET_OFFSET:
+        provider = None
+
+    if provider is not None:
+        base = provider if provider > detected else detected
     elif quota_type == QuotaType.FIVE_HOUR:
         base = detected + timedelta(hours=5)
     elif quota_type == QuotaType.MONTHLY:

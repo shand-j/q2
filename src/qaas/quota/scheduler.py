@@ -548,6 +548,9 @@ class QuotaScheduler:
             logger.warning("get_oauth_usage failed: %s", exc)
             self._server_info = None
             return None
+        if not windows:
+            logger.warning("get_oauth_usage returned no valid quota windows")
+            return None
         registry.usage = {
             window.source_key: {
                 "quota_type": window.quota_type.value,

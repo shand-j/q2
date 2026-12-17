@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -265,3 +265,76 @@ def test_manual_pause_after_resume_is_not_misclassified_as_quota(
     assert snapshot.status == "paused"
     assert snapshot.is_quota_paused is False
     assert detect_quota_pause(session, tmp_path / "sessions") is None
+
+
+@pytest.mark.parametrize(
+    "resume_record",
+    [
+        {"type": "goal.update", "tokensUsed": 42, "time": 1797369500000},
+        {"type": "goal.update", "turnsUsed": 4, "time": 1797369500000},
+        {"type": "goal.update", "status": "resumed", "time": 1797369500000},
+    ],
+    ids=["tokens_used", "turns_used", "status_resumed"],
+)
+def test_h3_statusless_or_resumed_goal_update_clears_stale_quota_error(
+    tmp_path: Path, session_factory: Any, resume_record: dict[str, Any]
+) -> None:
+    records = [
+        {"type": "goal.create", "goalId": "g1", "time": 1797369344904},
+        {
+            "type": "turn.ended",
+            "reason": "error",
+            "error": {
+                "name": "APIProviderQuotaExhaustedError",
+                "message": _QUOTA_REASON,
+            },
+            "time": 1797369400000,
+        },
+        {
+            "type": "goal.update",
+            "status": "paused",
+            "reason": _QUOTA_REASON,
+            "time": 1797369401000,
+        },
+        resume_record,
+        {
+            "type": "goal.update",
+            "status": "paused",
+            "reason": "Paused by user",
+            "time": 1797369600000,
+        },
+    ]
+    session_dir, session = session_factory(records=records)
+    snapshot = inspect_wire_jsonl(session_dir / "agents" / "main" / "wire.jsonl")
+    assert snapshot.is_quota_paused is False
+    assert detect_quota_pause(session, tmp_path / "sessions") is None
+
+
+def test_h3_detect_quota_pause_bounds_provider_reset_horizon(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    _, paused = session_factory("s_paused", fixture="wire_quota_paused.jsonl")
+    skewed = [
+        QuotaWindowUsage(
+            QuotaType.FIVE_HOUR, 1.0, (now + timedelta(days=365)).isoformat(), "limit5h"
+        )
+    ]
+    state = detect_quota_pause(paused, tmp_path / "sessions", usage=skewed, now=now)
+    assert state is not None
+    assert datetime.fromisoformat(state.reset_at) <= now + timedelta(hours=5, minutes=3)
+
+    _, active = session_factory(
+        "s_active", fixture="wire_active_with_quoted_tool_result.jsonl"
+    )
+    active.goal_state = "active"
+    active.is_running = False
+    future_window = [
+        QuotaWindowUsage(
+            QuotaType.FIVE_HOUR, 0.95, (now + timedelta(days=30)).isoformat(), "limit5h"
+        )
+    ]
+    assert (
+        detect_quota_pause(active, tmp_path / "sessions", usage=future_window, now=now)
+        is None
+    )

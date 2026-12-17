@@ -108,7 +108,7 @@ def _is_recovery_record(record: dict[str, Any]) -> bool:
     if rec_type == "goal.update":
         status = record.get("status")
         return status in ("active", "complete") or (
-            status is None and "turnsUsed" in record
+            status is None and ("turnsUsed" in record or "tokensUsed" in record)
         )
     if rec_type in ("turn.started", "turn.prompt", "prompt.completed"):
         return True

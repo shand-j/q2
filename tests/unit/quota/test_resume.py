@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from qaas.quota.resume import ResumeError, ResumeExecutor
+from qaas.quota.resume import ResumeError, ResumeExecutor, _is_recovery_record
 from qaas.quota.server import KimiApiError, KimiServerError, ServerInfo
 
 SERVER = ServerInfo("127.0.0.1", 7789, "synthetic-token-abcdef123456")
@@ -28,6 +28,11 @@ def _make_script(path: Path, body: str) -> Path:
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def test_h3_recovery_record_accepts_real_tokens_used_field() -> None:
+    assert _is_recovery_record({"type": "goal.update", "tokensUsed": 12}) is True
+    assert _is_recovery_record({"type": "goal.update", "turnsUsed": 2}) is True
 
 
 def test_missing_binary_raises_resume_error(

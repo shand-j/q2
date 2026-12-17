@@ -935,7 +935,15 @@ def test_b6b_newer_active_same_role_cancels_pending_job(
     save_registry(registry, scheduler.registry_path)
     scheduler._server_info = SERVER
     monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
-    monkeypatch.setattr(scheduler_module, "get_oauth_usage", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 0.10, "2026-12-16T05:31:35Z", "limit5h"
+            )
+        ],
+    )
 
     scheduler.tick()
 
@@ -1105,7 +1113,15 @@ def test_b6b_workspace_allowlist_refuses_unrelated_workspace(
     save_registry(registry, scheduler.registry_path)
     scheduler._server_info = SERVER
     monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
-    monkeypatch.setattr(scheduler_module, "get_oauth_usage", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 0.10, "2026-12-16T05:31:35Z", "limit5h"
+            )
+        ],
+    )
 
     scheduler.tick()
 
@@ -1352,3 +1368,58 @@ def test_b1_missing_created_at_uses_updated_at_and_roles_are_case_insensitive(
     assert superseder is not None
     assert superseder.session_id == "s_new"
     assert scheduler._resolve_role("s_new") == "lead"
+
+
+def test_b3_empty_200_usage_payload_fails_closed_across_ticks(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """B-3 regression: an HTTP-200 empty/malformed usage payload mid-sequence
+    must be treated as unavailable (None), never as below-threshold ([])."""
+    from qaas.quota.server import parse_oauth_usage
+
+    active_id = "s_act"
+    paused_id = "s_pau"
+    session_factory(active_id, fixture="wire_active_with_quoted_tool_result.jsonl")
+    session_factory(paused_id, fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {active_id: "tdm", paused_id: "lead"})
+    windows = [
+        QuotaWindowUsage(QuotaType.FIVE_HOUR, 0.85, "2026-12-16T05:31:35Z", "limit5h")
+    ]
+    calls = {"count": 0}
+
+    def _flaky_usage(_info: ServerInfo) -> list[QuotaWindowUsage]:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            return parse_oauth_usage({"quota": {"usages": {}}})
+        return windows
+
+    executor = FakeExecutor()
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(scheduler_module, "get_oauth_usage", _flaky_usage)
+    now = datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: now)
+
+    scheduler.tick()
+    registry = load_registry(scheduler.registry_path)
+    assert len(registry.jobs) == 2
+    assert len(notifier.scheduled) == 2
+    anchors = {jid: job.scheduled_for for jid, job in registry.jobs.items()}
+
+    scheduler.tick()
+    registry = load_registry(scheduler.registry_path)
+    assert set(registry.jobs) == set(anchors)
+    for jid, job in registry.jobs.items():
+        assert job.status == ResumeStatus.SCHEDULED
+        assert job.scheduled_for == anchors[jid]
+        assert "cancel_reason" not in job.result
+    assert len(notifier.scheduled) == 2
+    assert executor.calls == []
+
+    scheduler.tick()
+    registry = load_registry(scheduler.registry_path)
+    assert set(registry.jobs) == set(anchors)
+    assert len(notifier.scheduled) == 2
+    assert executor.calls == []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import time
 import urllib.error
@@ -349,6 +350,8 @@ def parse_oauth_usage(payload: Any) -> list[QuotaWindowUsage]:
         ratio = entry.get("usedRatio")
         if not isinstance(ratio, (int, float)) or isinstance(ratio, bool):
             continue
+        if not math.isfinite(ratio) or ratio < 0.0:
+            continue
         reset_at = entry.get("resetAt")
         windows.append(
             QuotaWindowUsage(
@@ -362,6 +365,14 @@ def parse_oauth_usage(payload: Any) -> list[QuotaWindowUsage]:
 
 
 def get_oauth_usage(info: ServerInfo, timeout: float = 10.0) -> list[QuotaWindowUsage]:
-    """Fetch and parse ``GET /api/v1/oauth/usage`` quota windows."""
+    """Fetch and parse ``GET /api/v1/oauth/usage`` quota windows.
+
+    Raises ``KimiServerError`` when the response contains no valid known
+    quota windows (e.g. an empty/malformed HTTP-200 payload), because every
+    healthy response reports at least one window even at zero usage.
+    """
     data = _request_json(info, "GET", "/api/v1/oauth/usage", timeout=timeout)
-    return parse_oauth_usage(data)
+    windows = parse_oauth_usage(data)
+    if not windows:
+        raise KimiServerError("Kimi server returned no valid quota usage windows")
+    return windows

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -18,6 +18,12 @@ from qaas.quota.models import (
 from qaas.quota.reset import compute_reset_at, detect_quota_type, parse_timestamp
 
 APPROACHING_LIMIT_THRESHOLD: Final[float] = 0.80
+_MAX_PROVIDER_HORIZON: Final[dict[QuotaType, timedelta]] = {
+    QuotaType.FIVE_HOUR: timedelta(hours=6),
+    QuotaType.WEEKLY: timedelta(days=8),
+    QuotaType.MONTHLY: timedelta(days=32),
+    QuotaType.UNKNOWN: timedelta(hours=2),
+}
 
 _QUOTA_ERROR_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:Goal \[paused\]|Paused after provider API error)[^\n]{0,320}?"
@@ -154,17 +160,18 @@ def _apply_wire_record(snapshot: GoalSnapshot, record: dict[str, Any]) -> None:
     if rec_type == "goal.update":
         status = record.get("status")
         if isinstance(status, str) and status:
+            if status == "resumed":
+                status = "active"
             snapshot.status = status
             reason = record.get("reason")
             snapshot.reason = reason if isinstance(reason, str) else None
-            if status == "active":
-                # The goal resumed: a quota error from a previous pause is
-                # stale and must not classify a later manual pause.
-                snapshot.last_quota_error_at = None
-                snapshot.last_quota_error_message = None
-                snapshot.last_quota_type = QuotaType.UNKNOWN
         elif snapshot.status == "none":
             snapshot.status = "active"
+        # Active/resumed transitions and status-less progress updates
+        # (tokensUsed/turnsUsed) supersede any earlier turn's quota error.
+        snapshot.last_quota_error_at = None
+        snapshot.last_quota_error_message = None
+        snapshot.last_quota_type = QuotaType.UNKNOWN
         return
 
     if rec_type in ("turn.started", "turn.prompt"):
@@ -274,21 +281,37 @@ def approaching_windows(
     return list(by_type.values())
 
 
+def _plausible_reset(
+    candidate: datetime | None, now: datetime, quota_type: QuotaType
+) -> bool:
+    """Return True when a provider reset timestamp is not absurdly far ahead."""
+    if candidate is None:
+        return False
+    horizon = _MAX_PROVIDER_HORIZON.get(quota_type, timedelta(days=32))
+    return candidate <= now + horizon
+
+
 def _resolve_reset(
     quota_type: QuotaType,
     detected_dt: datetime,
     windows: list[QuotaWindowUsage],
+    now: datetime | None = None,
 ) -> tuple[datetime, float | None]:
     """Compute reset time and usage percent from matching provider windows."""
+    current = now or datetime.now(UTC)
     matched = select_window(windows, quota_type)
     provider_reset = (
         parse_timestamp(matched.reset_at)
         if matched is not None and matched.reset_at
         else None
     )
+    if not _plausible_reset(provider_reset, current, quota_type):
+        provider_reset = None
     exhausted = [w for w in windows if w.used_ratio >= 1.0 and w.reset_at]
     for window in exhausted:
         candidate = parse_timestamp(window.reset_at)
+        if not _plausible_reset(candidate, current, window.quota_type):
+            continue
         if candidate is not None and (
             provider_reset is None or candidate > provider_reset
         ):
@@ -353,7 +376,9 @@ def detect_quota_pause(
             quota_type = detect_quota_type(message)
             if quota_type == QuotaType.UNKNOWN:
                 quota_type = snapshot.last_quota_type
-            reset_at, usage_percent = _resolve_reset(quota_type, detected_dt, windows)
+            reset_at, usage_percent = _resolve_reset(
+                quota_type, detected_dt, windows, now=now
+            )
             return QuotaState(
                 session_id=session.session_id,
                 quota_type=quota_type,
@@ -368,7 +393,7 @@ def detect_quota_pause(
             candidates = [
                 w
                 for w in approaching_windows(windows, threshold)
-                if w.reset_at and parse_timestamp(w.reset_at) is not None
+                if _plausible_reset(parse_timestamp(w.reset_at), current, w.quota_type)
             ]
             if not candidates:
                 return None
@@ -378,7 +403,7 @@ def detect_quota_pause(
                 key=lambda w: parse_timestamp(w.reset_at) or min_dt,
             )
             reset_dt = parse_timestamp(latest.reset_at)
-            if reset_dt is None:
+            if reset_dt is None or reset_dt <= current:
                 return None
             reset_at = compute_reset_at(
                 latest.quota_type,
@@ -404,7 +429,9 @@ def detect_quota_pause(
         if found is not None:
             raw_ts, message, quota_type = found
             detected_dt = parse_timestamp(raw_ts) or now or datetime.now(UTC)
-            reset_at, usage_percent = _resolve_reset(quota_type, detected_dt, windows)
+            reset_at, usage_percent = _resolve_reset(
+                quota_type, detected_dt, windows, now=now
+            )
             return QuotaState(
                 session_id=session.session_id,
                 quota_type=quota_type,
