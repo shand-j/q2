@@ -152,7 +152,7 @@ async def test_concurrency_budget_caps_parallel_sandboxes(
     await harness.start_worker()
     run_id = str(uuid.uuid4())
     spec = harness.rig.spec(run_id=run_id, shard_limit=4)
-    handle = await harness.start_run(spec, max_concurrent_shards=2)
+    handle = await harness.start_run(spec, options={"max_concurrent_shards": 2})
     result = await handle.result()
     assert result["state"] == RunState.PROPOSED.value
     assert provider.sandbox_create_calls == 4
@@ -276,7 +276,7 @@ async def test_expired_run_deadline_blocks_provisioning_before_provider_call(
     # Advance beyond the run deadline before capacity/provisioning.
     harness.rig.clock.advance(30)
     granted = await harness.rig.service.activities.check_capacity(run_id, 1)
-    assert granted is False
+    assert granted == "failed"
     updated = await harness.rig.store.get_run(spec["instance_id"], run_id)
     assert updated is not None and updated.state == RunState.FAILED
     assert harness.rig.provider.sandbox_create_calls == 0

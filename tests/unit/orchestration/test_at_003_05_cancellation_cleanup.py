@@ -55,7 +55,7 @@ async def test_cancellation_stops_shards_terminates_work_and_leaves_zero_orphans
     provider.execute_tests = stubborn_execute  # type: ignore[method-assign]
 
     await harness.start_worker()
-    handle = await harness.start_run(spec, max_concurrent_shards=2)
+    handle = await harness.start_run(spec, options={"max_concurrent_shards": 2})
 
     deadline = asyncio.get_running_loop().time() + 8.0
     while asyncio.get_running_loop().time() < deadline:
@@ -121,7 +121,8 @@ async def test_cancellation_stops_shards_terminates_work_and_leaves_zero_orphans
     by_ordinal = {s.ordinal: s for s in shards}
     assert by_ordinal[0].phase == ShardPhase.COMPLETED
     assert by_ordinal[0].classification == ShardStatus.PASSED
-    assert len(by_ordinal[0].evidence_refs) == 2
+    assert len(by_ordinal[0].evidence_refs) == 3
+    assert any("stdout.partial.log" in r for r in by_ordinal[0].evidence_refs)
     assert by_ordinal[1].classification == ShardStatus.PASSED
 
     for ordinal in (2, 3):

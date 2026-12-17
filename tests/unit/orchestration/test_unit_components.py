@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -19,7 +19,7 @@ from qaas.contracts.adapter_spi import (
 )
 from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import CONTRACT_VERSION, ErrorClass, RunState
-from qaas.contracts.models import RunSpec
+from qaas.contracts.models import ProfileRef, RunSpec
 from qaas.deployment.secrets import SigningContext
 from qaas.orchestration import (
     InMemoryOrchestrationStore,
@@ -35,8 +35,6 @@ from qaas.orchestration.api import (
 )
 from qaas.orchestration.db import (
     Base,
-    OrchestrationRunRow,
-    OrchestrationSideEffectRow,
     SqlAlchemyOrchestrationStore,
 )
 from qaas.orchestration.errors import (
@@ -61,92 +59,6 @@ from qaas.orchestration.telemetry import OrchestrationTelemetry, configure_from_
 from qaas.orchestration.temporal_workflows import OrphanReconcilerWorkflow
 
 from .conftest import TemporalHarness, make_start_payload
-
-
-class _FakeResult:
-    def __init__(self, rows: list[Any]) -> None:
-        self._rows = rows
-
-    def scalar_one_or_none(self) -> Any | None:
-        return self._rows[0] if self._rows else None
-
-    def scalars(self) -> _FakeResult:
-        return self
-
-    def all(self) -> list[Any]:
-        return list(self._rows)
-
-
-class _FakeAsyncSession:
-    """Minimal in-memory ``AsyncSession`` double for SQL store unit tests."""
-
-    def __init__(self) -> None:
-        self.tables: dict[type[Any], dict[Any, Any]] = {}
-        self.committed = 0
-        self.rolled_back = 0
-        self.fail_next_commit: Exception | None = None
-
-    async def __aenter__(self) -> _FakeAsyncSession:
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        return None
-
-    @asynccontextmanager
-    async def begin(self) -> Any:
-        try:
-            yield self
-            await self.commit()
-        except Exception:
-            await self.rollback()
-            raise
-
-    async def get(
-        self, model: type[Any], pk: Any, *, with_for_update: bool = False
-    ) -> Any | None:
-        key = pk if isinstance(pk, tuple) else (pk,)
-        return self.tables.get(model, {}).get(key)
-
-    def add(self, row: Any) -> None:
-        model = type(row)
-        table = self.tables.setdefault(model, {})
-        pk_cols = [c.name for c in model.__table__.primary_key.columns]
-        key = tuple(getattr(row, c) for c in pk_cols)
-        if self.fail_next_commit is not None and model in (
-            OrchestrationSideEffectRow,
-            OrchestrationRunRow,
-        ):
-            raise self.fail_next_commit
-        table[key] = row
-
-    async def execute(self, stmt: Any) -> _FakeResult:
-        model = stmt.column_descriptions[0]["type"]
-        rows = list(self.tables.get(model, {}).values())
-        for crit in stmt._where_criteria:
-            left = crit.left.name
-            rendered = str(crit).upper()
-            if " IS NULL" in rendered:
-                rows = [r for r in rows if getattr(r, left) is None]
-                continue
-            right = getattr(crit.right, "value", None)
-            if isinstance(right, list):
-                if "NOT IN" in rendered:
-                    rows = [r for r in rows if getattr(r, left) not in right]
-                else:
-                    rows = [r for r in rows if getattr(r, left) in right]
-            else:
-                rows = [r for r in rows if getattr(r, left) == right]
-        return _FakeResult(rows)
-
-    async def commit(self) -> None:
-        if self.fail_next_commit is not None:
-            exc = self.fail_next_commit
-            self.fail_next_commit = None
-            raise exc
-        self.committed += 1
-
-    async def rollback(self) -> None:
-        self.rolled_back += 1
 
 
 def _sample_run(instance_id: str, run_id: str) -> tuple[Any, Any]:
@@ -181,22 +93,24 @@ def _sample_run(instance_id: str, run_id: str) -> tuple[Any, Any]:
     return run, sub
 
 
-async def test_postgresql_ddl_and_sqlalchemy_store_crud() -> None:
+async def test_postgresql_ddl_and_sqlalchemy_store_crud(tmp_path: Path) -> None:
     for table in Base.metadata.sorted_tables:
         ddl = str(CreateTable(table).compile(dialect=postgresql.dialect()))
         assert "CREATE TABLE" in ddl
     assert "orchestration_side_effects" in Base.metadata.tables
     assert "orchestration_transitions" in Base.metadata.tables
 
-    engine = build_async_engine(
+    pg_engine = build_async_engine(
         "postgresql+asyncpg://qaas:synthetic@localhost/qaas_app"
     )
-    factory = build_session_factory(engine)
-    assert factory is not None
-    await engine.dispose()
+    assert build_session_factory(pg_engine) is not None
+    await pg_engine.dispose()
 
-    session = _FakeAsyncSession()
-    store = SqlAlchemyOrchestrationStore(lambda: session)  # type: ignore[arg-type]
+    pytest.importorskip("aiosqlite")
+    engine = build_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'crud.sqlite'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    store = SqlAlchemyOrchestrationStore(build_session_factory(engine))
     iid = "11111111-1111-4111-8111-111111111111"
     run_id = str(uuid.uuid4())
     run, sub = _sample_run(iid, run_id)
@@ -347,6 +261,7 @@ async def test_postgresql_ddl_and_sqlalchemy_store_crud() -> None:
     assert audit1.sequence == 1 and audit2.sequence == 2
     assert audit2.previous_digest == audit1.record_digest
     assert len(await store.list_audits(iid, run_id)) == 2
+    await engine.dispose()
 
 
 @pytest.mark.at("AT-003-01")
@@ -437,13 +352,29 @@ async def test_hmac_bearer_authenticator_and_api_edges(rig: Any) -> None:
         )
         assert rejected.status_code == 422
 
-        agents = make_start_payload(spec, agent_authoring=True)
+        agents = make_start_payload(spec)
+        agents["payload"]["agent_authoring"] = True
         denied = await client.post(
             "/orchestration/start",
             json=agents,
             headers={"Authorization": f"Bearer {valid}"},
         )
-        assert denied.status_code == 403
+        assert denied.status_code == 422
+
+        authoring_spec = rig.spec(run_id=str(uuid.uuid4()), shard_limit=1)
+        authoring_spec["authoring_profile"] = ProfileRef(
+            profile_id="authoring-disabled", version="1.0.0"
+        ).model_dump(mode="json", exclude_none=True)
+        authoring_resp = await client.post(
+            "/orchestration/start",
+            json=make_start_payload(authoring_spec),
+            headers={"Authorization": f"Bearer {valid}"},
+        )
+        assert authoring_resp.status_code == 200
+        assert (
+            await rig.service.activities.policy_check(authoring_spec["run_id"])
+            == RunState.REJECTED.value
+        )
 
         ok = await client.post(
             "/orchestration/start",
@@ -586,6 +517,7 @@ async def test_ledger_lease_expiry_and_compensation_guards(rig: Any) -> None:
     assert dispatch2 is False
     assert second.effect_id == first.effect_id
 
+    # Even after lease expiry, begin() must not blindly re-dispatch IN_FLIGHT.
     third, dispatch3 = await ledger.begin(
         instance_id=rig.service.instance_id,
         run_id=run_id,
@@ -594,7 +526,7 @@ async def test_ledger_lease_expiry_and_compensation_guards(rig: Any) -> None:
         request_sha256=identity.request_sha256 or "",
         now="2026-12-17T00:02:00Z",
     )
-    assert dispatch3 is True
+    assert dispatch3 is False
     assert third.effect_id == first.effect_id
 
     with pytest.raises(IdempotencyConflictError):
@@ -606,6 +538,23 @@ async def test_ledger_lease_expiry_and_compensation_guards(rig: Any) -> None:
             request_sha256=canonical_sha256({"a": 2}),
             now="2026-12-17T00:02:01Z",
         )
+
+    # Only positive confirmation of non-application permits re-dispatch.
+    await ledger.mark_reconciled(
+        instance_id=rig.service.instance_id,
+        effect_id=first.effect_id,
+        applied=False,
+        now="2026-12-17T00:02:02Z",
+    )
+    _fourth, dispatch4 = await ledger.begin(
+        instance_id=rig.service.instance_id,
+        run_id=run_id,
+        kind=SideEffectKind.SANDBOX_CREATE,
+        identity=identity,
+        request_sha256=identity.request_sha256 or "",
+        now="2026-12-17T00:02:03Z",
+    )
+    assert dispatch4 is True
 
     from qaas.contracts.adapter_spi import AdapterError
 
@@ -944,7 +893,7 @@ async def test_reconciler_adopts_credentials_and_sweeps_dormant_capacity(
             "shard_id": f"s-{idx}",
             "destroyed": False,
         }
-    assert await rig.service.activities.check_capacity(cap_run_id, 1) is False
+    assert await rig.service.activities.check_capacity(cap_run_id, 1) == "wait"
     await rig.service.activities.open_wait(
         cap_run_id, "capacity", 5, "dormant", "PROVISIONING"
     )

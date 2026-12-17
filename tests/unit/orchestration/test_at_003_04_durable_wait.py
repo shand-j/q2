@@ -39,7 +39,7 @@ async def test_approval_wait_survives_worker_restart_without_holding_resources(
     provider = harness.rig.provider
 
     await harness.start_worker()
-    handle = await harness.start_run(spec, require_approval=True)
+    handle = await harness.start_run(spec, options={"require_approval": True})
     await harness.wait_for_stage(handle, "waiting_approval")
 
     run = await harness.rig.store.get_run(spec["instance_id"], run_id)
@@ -108,9 +108,11 @@ async def test_approval_wait_deadline_follows_configured_reject_or_dormant_path(
     await harness.start_worker()
     handle = await harness.start_run(
         spec,
-        require_approval=True,
-        approval_timeout_seconds=2,
-        approval_on_timeout=on_timeout,
+        options={
+            "require_approval": True,
+            "approval_timeout_seconds": 2,
+            "approval_on_timeout": on_timeout,
+        },
     )
     await harness.wait_for_stage(handle, "waiting_approval")
     await harness.restart_worker()
@@ -160,8 +162,10 @@ async def test_capacity_wait_survives_restart_and_expires_to_failed_or_dormant(
     await harness.start_worker()
     reject_handle = await harness.start_run(
         reject_spec,
-        capacity_timeout_seconds=2,
-        capacity_on_timeout="reject",
+        options={
+            "capacity_timeout_seconds": 2,
+            "capacity_on_timeout": "reject",
+        },
     )
     await harness.wait_for_stage(reject_handle, "waiting_capacity")
     await harness.restart_worker()
@@ -176,8 +180,10 @@ async def test_capacity_wait_survives_restart_and_expires_to_failed_or_dormant(
     dormant_spec = harness.rig.spec(run_id=dormant_run_id, shard_limit=1)
     dormant_handle = await harness.start_run(
         dormant_spec,
-        capacity_timeout_seconds=2,
-        capacity_on_timeout="dormant",
+        options={
+            "capacity_timeout_seconds": 2,
+            "capacity_on_timeout": "dormant",
+        },
     )
     await harness.wait_for_stage(dormant_handle, "waiting_capacity")
     await harness.restart_worker()

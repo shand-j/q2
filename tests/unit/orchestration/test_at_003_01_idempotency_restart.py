@@ -12,7 +12,7 @@ from temporalio.exceptions import ApplicationError
 from qaas.contracts.adapter_spi import StartRequest
 from qaas.contracts.common import ErrorClass, RunState
 from qaas.orchestration.errors import IdempotencyConflictError
-from qaas.orchestration.models import SideEffectKind, SideEffectState, deterministic_id
+from qaas.orchestration.models import SideEffectKind, SideEffectState
 from qaas.orchestration.ports import EffectOutcome
 
 from .conftest import TemporalHarness, make_start_payload
@@ -25,21 +25,15 @@ async def test_duplicate_intent_and_worker_restart_during_approval_wait(
 ) -> None:
     run_id = str(uuid.uuid4())
     spec = harness.rig.spec(run_id=run_id, shard_limit=1)
-    sub_original = deterministic_id("submission", "original")
-    sub_duplicate = deterministic_id("submission", "duplicate")
-    sub_after_restart = deterministic_id("submission", "after-restart")
-    payload = make_start_payload(
-        spec, submission_id=sub_original, require_approval=True
-    )
+    harness.rig.configure_options(require_approval=True)
+    payload = make_start_payload(spec)
 
     first = await api_client.post(
         "/orchestration/start",
         json=payload,
         headers={"Authorization": "Bearer consultant-token"},
     )
-    duplicate_payload = make_start_payload(
-        spec, submission_id=sub_duplicate, require_approval=True
-    )
+    duplicate_payload = make_start_payload(spec)
     second = await api_client.post(
         "/orchestration/start",
         json=duplicate_payload,
@@ -63,7 +57,7 @@ async def test_duplicate_intent_and_worker_restart_during_approval_wait(
 
     third = await api_client.post(
         "/orchestration/start",
-        json=make_start_payload(spec, submission_id=sub_after_restart),
+        json=make_start_payload(spec),
         headers={"Authorization": "Bearer consultant-token"},
     )
     assert third.status_code == 200
@@ -84,13 +78,13 @@ async def test_duplicate_intent_and_worker_restart_during_approval_wait(
             headers={"Authorization": "Bearer consultant-token"},
         )
     ).json()
-    assert {s["submission_id"] for s in submissions} == {
-        sub_original,
-        sub_duplicate,
-        sub_after_restart,
-    }
+    assert len(submissions) == 3
+    assert len({s["submission_id"] for s in submissions}) == 3
     assert {s["run_id"] for s in submissions} == {run_id}
-    assert [s["is_duplicate"] for s in submissions] == [False, True, True]
+    assert all(
+        s["submitted_by"] == "consultant.synthetic@example.invalid" for s in submissions
+    )
+    assert sorted(s["is_duplicate"] for s in submissions) == [False, True, True]
 
     history = (
         await api_client.get(

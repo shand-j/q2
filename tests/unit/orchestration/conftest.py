@@ -89,19 +89,11 @@ def make_start_payload(
     spec: dict[str, Any],
     *,
     attempt: int = 1,
-    submission_id: str | None = None,
-    **extra: Any,
 ) -> dict[str, Any]:
+    """Build a strictly canonical SPI ``StartRequest`` payload."""
     from qaas.contracts.canonical import run_spec_sha256
 
     validated = RunSpec.model_validate(spec)
-    payload: dict[str, Any] = {
-        "intent_id": validated.intent_id,
-        "run_spec": spec,
-        **extra,
-    }
-    if submission_id is not None:
-        payload["submission_id"] = submission_id
     return {
         "contract_version": CONTRACT_VERSION,
         "identity": {
@@ -112,7 +104,10 @@ def make_start_payload(
             "request_sha256": run_spec_sha256(validated),
         },
         "deadline": {"timeout_seconds": 300},
-        "payload": payload,
+        "payload": {
+            "intent_id": validated.intent_id,
+            "run_spec": spec,
+        },
     }
 
 
@@ -128,6 +123,13 @@ class OrchestrationRig:
 
     def spec(self, **kwargs: Any) -> dict[str, Any]:
         return make_run_spec(self.base_spec, **kwargs)
+
+    def configure_options(
+        self, playbook: str = "deterministic-unit", **kwargs: Any
+    ) -> None:
+        from qaas.orchestration.models import RunExecutionOptions
+
+        self.service.profile_options[playbook] = RunExecutionOptions(**kwargs)
 
 
 @pytest.fixture
@@ -264,11 +266,17 @@ class TemporalHarness:
         return await self.start_worker()
 
     async def start_run(
-        self, spec: dict[str, Any], **extra: Any
+        self,
+        spec: dict[str, Any],
+        *,
+        attempt: int = 1,
+        options: dict[str, Any] | None = None,
     ) -> WorkflowHandle[Any, Any]:
         from qaas.contracts.adapter_spi import StartRequest
 
-        payload = make_start_payload(spec, **extra)
+        if options is not None:
+            self.rig.configure_options(**options)
+        payload = make_start_payload(spec, attempt=attempt)
         result = await self.rig.service.start(StartRequest.model_validate(payload))
         assert result.state == "accepted"
         return self.env.client.get_workflow_handle(
