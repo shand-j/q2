@@ -15,11 +15,17 @@
  */
 export const DEFAULT_QUOTA_RESET_WINDOW_MS = 5 * 60 * 60 * 1000;
 
-/** Compute the ISO reset time for a pause, preferring the CLI-provided hint. */
+/**
+ * Compute the ISO reset time for a new pause, preferring a strictly-future
+ * CLI-provided hint. Past or current hints are ignored so a repeated pause
+ * never reuses a stale reset timestamp and hot-loops.
+ */
 export function computeQuotaResetAt(now: Date, hint?: string | null): string {
   if (hint) {
     const parsed = Date.parse(hint);
-    if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+    if (!Number.isNaN(parsed) && parsed > now.getTime()) {
+      return new Date(parsed).toISOString();
+    }
   }
   return new Date(now.getTime() + DEFAULT_QUOTA_RESET_WINDOW_MS).toISOString();
 }
@@ -36,6 +42,12 @@ export interface QuotaRecoveryOptions {
   minIntervalSeconds: number;
   /** Callback invoked when recovery is attempted. */
   onResume: () => Promise<void> | void;
+  /**
+   * Reconcile persisted quota state on the first check (default true). A fresh
+   * process starts in the reconciling state so a persisted pause whose reset
+   * already passed while the service was down still fires onResume once.
+   */
+  reconcileOnBoot: boolean;
 }
 
 export interface QuotaMonitor {
@@ -51,7 +63,8 @@ export function createQuotaMonitor(
   const minIntervalSeconds = opts.minIntervalSeconds ?? 60;
   const onResume = opts.onResume ?? ((): void => {});
   let lastCheckAt: Date | null = null;
-  let paused = false;
+  let reconciled = false;
+  let paused = opts.reconcileOnBoot ?? true;
 
   return {
     get lastCheckAt() {
@@ -63,6 +76,7 @@ export function createQuotaMonitor(
     async check(): Promise<boolean> {
       const now = Date.now();
       if (
+        reconciled &&
         lastCheckAt !== null &&
         now - lastCheckAt.getTime() < minIntervalSeconds * 1000
       ) {
@@ -70,6 +84,7 @@ export function createQuotaMonitor(
       }
       lastCheckAt = new Date();
       const available = await isQuotaAvailable();
+      reconciled = true;
       if (!available) {
         paused = true;
         return false;
