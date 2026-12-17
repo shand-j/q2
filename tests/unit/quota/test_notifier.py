@@ -239,6 +239,62 @@ def test_redact_secret_text_removes_pem_blocks(block: str) -> None:
     assert "[REDACTED]" in cleaned
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "secret://vault/my-token",
+        "ref=secret://vault/key",
+        "ref=vault://kv/key",
+        "ref=env-ref://TOKEN",
+    ],
+)
+def test_h1_secret_reference_uris_preserved(ref: str) -> None:
+    assert redact_secret_text(ref) == ref
+
+
+def test_h1_secret_refs_preserved_under_sensitive_keys_while_literals_redacted() -> (
+    None
+):
+    cleaned = redact_result(
+        {
+            "token": "secret://vault/key",
+            "tokenRef": "vault://kv/token",
+            "api_key": "env-ref://API_KEY",
+            "password": "literal-password-9876",
+            "msg": "token=secret://vault/key password=hunter2",
+        }
+    )
+    assert cleaned["token"] == "secret://vault/key"
+    assert cleaned["tokenRef"] == "vault://kv/token"
+    assert cleaned["api_key"] == "env-ref://API_KEY"
+    assert "literal-password-9876" not in str(cleaned)
+    assert "hunter2" not in str(cleaned)
+    assert "secret://vault/key" in cleaned["msg"]
+
+
+def test_h1_pgp_private_key_block_and_unicode_escaped_jwt_redacted() -> None:
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.c2lnbmF0dXJlYnl0ZXM"
+    escaped = jwt.replace("e", "\\u0065")
+    pgp_body = "lQOYBF5SyntheticPGPKeyBody0123456789"
+    pgp = (
+        f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n{pgp_body}\n"
+        "-----END PGP PRIVATE KEY BLOCK-----"
+    )
+    truncated_pgp = f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n{pgp_body}"
+
+    for text in (
+        pgp,
+        truncated_pgp,
+        escaped,
+        f"failed with {escaped}",
+        f"token={escaped}",
+    ):
+        cleaned = redact_secret_text(text)
+        assert pgp_body not in cleaned
+        assert "c2lnbmF0dXJlYnl0ZXM" not in cleaned
+        assert "[REDACTED]" in cleaned
+
+
 def test_outbound_notification_redacts_pem_and_nested_result() -> None:
     """Outbound Lark payloads (title/body and recovered result fields) are
     recursively redacted before the CLI command is constructed."""

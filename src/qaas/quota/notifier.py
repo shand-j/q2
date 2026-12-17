@@ -31,6 +31,7 @@ _SUPPLEMENTAL_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
         re.compile(
             r"(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|"
             r"client[_-]?secret|token|password|passwd|secret)\s*[:=]\s*)"
+            r"(?![\"']?(?://|(?:secret|vault|env-ref)://))"
             r"(?:\"[^\"\s]*\"|'[^'\s]*'|[^\s\"';,]+)"
         ),
         rf"\g<1>{REDACTED}",
@@ -44,10 +45,34 @@ _SUPPLEMENTAL_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
         REDACTED,
     ),
     (
-        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*"),
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
+            r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)"
+        ),
         REDACTED,
     ),
 )
+
+_ESCAPED_JWT_CANDIDATE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\\u[0-9a-fA-F]{4}|[A-Za-z0-9_-]){6,}\."
+    r"(?:\\u[0-9a-fA-F]{4}|[A-Za-z0-9_-]){6,}\."
+    r"(?:\\u[0-9a-fA-F]{4}|[A-Za-z0-9_-]){6,}"
+)
+_UNICODE_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(r"\\u([0-9a-fA-F]{4})")
+_JWT_RE: Final[re.Pattern[str]] = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b"
+)
+
+
+def _redact_escaped_jwt(match: re.Match[str]) -> str:
+    """Redact dotted base64url tokens whose characters use JSON unicode escapes."""
+    candidate = match.group(0)
+    if "\\u" not in candidate:
+        return candidate
+    decoded = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), candidate)
+    if _JWT_RE.search(decoded):
+        return REDACTED
+    return candidate
 
 
 def redact_secret_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
@@ -57,7 +82,7 @@ def redact_secret_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     redacted = redact_text(text, extra_secrets)
     for pattern, replacement in _SUPPLEMENTAL_PATTERNS:
         redacted = pattern.sub(replacement, redacted)
-    return redacted
+    return _ESCAPED_JWT_CANDIDATE_RE.sub(_redact_escaped_jwt, redacted)
 
 
 def _redact_nested_strings(value: Any, secrets: tuple[str, ...]) -> Any:
