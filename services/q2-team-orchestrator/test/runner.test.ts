@@ -69,6 +69,16 @@ function spawnRole(tmpDir: string, role: string, kimiBin: string, extraEnv: Node
   });
 }
 
+function killIfRunning(child: ChildProcess): void {
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }
+}
+
 function collect(child: ChildProcess): {
   stdout: string[];
   stderr: string[];
@@ -277,6 +287,177 @@ describe("role runner", () => {
       const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
       assert.deepEqual(await readdir(sessionsDir), ["session_done_0001.json"]);
     } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("persists running session state with pid/bootId before the initial turn finishes and heartbeats", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    let child: ChildProcess | undefined;
+    try {
+      const mockKimi = path.join(tmpDir, "kimi-slow");
+      await writeFile(
+        mockKimi,
+        `#!/usr/bin/env node
+setTimeout(() => {
+  console.log(JSON.stringify({ role: "assistant", content: "still working" }));
+  console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: "session_slow_1" }));
+}, 700);
+`,
+        { mode: 0o755 },
+      );
+      await chmod(mockKimi, 0o755);
+
+      child = spawnRole(tmpDir, "technical-lead", mockKimi, {
+        Q2_SUPERVISOR_BOOT_ID: "boot-test-123",
+      });
+      const collected = collect(child);
+      // Wait well before the 700ms turn ends: a running session record must exist.
+      await new Promise((r) => setTimeout(r, 300));
+      const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+      const files = await readdir(sessionsDir);
+      assert.ok(files.length > 0, "running session record must be persisted before turn exit");
+      const midTurn = JSON.parse(
+        await readFile(path.join(sessionsDir, files[0]!), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(midTurn.status, "running");
+      assert.equal(typeof midTurn.pid, "number", "running record must include the kimi child pid");
+      assert.equal(midTurn.bootId, "boot-test-123");
+      const firstHeartbeat = Date.parse(midTurn.lastHeartbeatAt as string);
+
+      await new Promise((r) => setTimeout(r, 450));
+      const filesAfter = await readdir(sessionsDir);
+      const latest = JSON.parse(
+        await readFile(path.join(sessionsDir, filesAfter[0]!), "utf8"),
+      ) as Record<string, unknown>;
+      assert.ok(Date.parse(latest.lastHeartbeatAt as string) >= firstHeartbeat);
+
+      child.kill("SIGTERM");
+      await collected.exit;
+    } finally {
+      if (child) killIfRunning(child);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  for (const mode of ["real-cli", "exit6"] as const) {
+    it(`persists paused session state when quota exhausts with no resume hint (${mode})`, async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+      let child: ChildProcess | undefined;
+      try {
+        const mockKimi = path.join(tmpDir, `kimi-${mode}`);
+        await writeFile(
+          mockKimi,
+          mode === "real-cli"
+            ? `#!/usr/bin/env node
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 1000, error_name: "APIProviderQuotaExhaustedError", error_message: "exceeded_current_quota_error: quota exhausted", status_code: 429 }));
+console.error("error: failed to run prompt: provider.api_error: exceeded_current_quota_error: quota exhausted");
+process.exit(1);
+`
+            : `#!/usr/bin/env node
+process.exit(6);
+`,
+          { mode: 0o755 },
+        );
+        await chmod(mockKimi, 0o755);
+        await seedSession(tmpDir, {
+          sessionId: "session_prior_known",
+          role: "technical-lead",
+          branch: "feat/technical-lead",
+          worktreePath: path.join(tmpDir, "worktrees", "technical-lead"),
+          startedAt: "2026-12-16T20:00:00.000Z",
+          lastHeartbeatAt: "2026-12-16T22:00:00.000Z",
+          status: "paused",
+          quotaResetAt: "2026-12-17T03:00:00.000Z",
+        });
+
+        child = spawnRole(tmpDir, "technical-lead", mockKimi);
+        const collected = collect(child);
+        const result = await collected.exit;
+        assert.notEqual(result.code, 0);
+        assert.ok(
+          collected.stderr.some((l) => l.includes('"type":"role.paused"')),
+          `expected role.paused, got ${collected.stderr.join("\n")}`,
+        );
+        const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+        assert.deepEqual(await readdir(sessionsDir), ["session_prior_known.json"]);
+        const saved = JSON.parse(
+          await readFile(path.join(sessionsDir, "session_prior_known.json"), "utf8"),
+        ) as Record<string, unknown>;
+        assert.equal(saved.sessionId, "session_prior_known");
+        assert.equal(saved.status, "paused");
+        assert.equal(saved.quotaResetAt, null, "stale past quotaResetAt must be cleared");
+      } finally {
+        if (child) killIfRunning(child);
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("persists a paused record even on a brand-new role with no resume hint", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    let child: ChildProcess | undefined;
+    try {
+      const mockKimi = path.join(tmpDir, "kimi-exit6-fresh");
+      await writeFile(mockKimi, "#!/usr/bin/env node\nprocess.exit(6);\n", { mode: 0o755 });
+      await chmod(mockKimi, 0o755);
+      child = spawnRole(tmpDir, "delivery-manager", mockKimi);
+      const collected = collect(child);
+      const result = await collected.exit;
+      assert.notEqual(result.code, 0);
+      assert.ok(collected.stderr.some((l) => l.includes('"type":"role.paused"')));
+      const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+      const files = await readdir(sessionsDir);
+      assert.equal(files.length, 1, "paused record must be persisted even without a resume hint");
+      const saved = JSON.parse(await readFile(path.join(sessionsDir, files[0]!), "utf8")) as Record<string, unknown>;
+      assert.equal(saved.status, "paused");
+    } finally {
+      if (child) killIfRunning(child);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("drains stdin prompts queued during a turn that completes with [GOAL_COMPLETED]", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    let child: ChildProcess | undefined;
+    try {
+      const argvLog = path.join(tmpDir, "argv.jsonl");
+      const mockKimi = path.join(tmpDir, "kimi-queued");
+      await writeFile(
+        mockKimi,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.Q2_ARGV_LOG, JSON.stringify({ args }) + "\\n");
+const prompt = args[args.indexOf("-p") + 1] || "";
+const sid = args.includes("-S") ? args[args.indexOf("-S") + 1] : "session_queued_1";
+if (prompt.includes("FIRST")) {
+  setTimeout(() => {
+    console.log(JSON.stringify({ role: "assistant", content: "first done [GOAL_COMPLETED]" }));
+    console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: sid }));
+    process.exit(0);
+  }, 150);
+} else {
+  console.log(JSON.stringify({ role: "assistant", content: "second done [GOAL_COMPLETED]" }));
+  console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: sid }));
+  process.exit(0);
+}
+`,
+        { mode: 0o755 },
+      );
+      await chmod(mockKimi, 0o755);
+      child = spawnRole(tmpDir, "technical-lead", mockKimi, { Q2_ARGV_LOG: argvLog });
+      const collected = collect(child);
+      child.stdin?.write(JSON.stringify({ type: "prompt", content: "SECOND_QUEUED" }) + "\n");
+      child.stdin?.end();
+      const result = await collected.exit;
+      assert.equal(result.code, 0, collected.stderr.join("\n"));
+      const invocations = (await readFile(argvLog, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+      assert.equal(invocations.length, 2, "queued prompt must run instead of being dropped on completion");
+      const completedEvents = collected.stdout.filter((l) => l.includes('"type":"role.completed"'));
+      assert.equal(completedEvents.length, 1, "role.completed emitted once after queue drains");
+    } finally {
+      if (child) killIfRunning(child);
       await rm(tmpDir, { recursive: true, force: true });
     }
   });

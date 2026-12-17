@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { createLarkConsumer, type LarkMessageEvent } from "../src/lark-consumer.js";
+import { createLarkConsumer, summarizeLarkError, type LarkMessageEvent } from "../src/lark-consumer.js";
 
 async function createMockLarkCli(
   tmpDir: string,
@@ -172,6 +172,51 @@ process.exit(1);
     assert.ok(error!.includes("exited before ready marker"));
     assert.ok(error!.includes("not_configured"), `error must surface the CLI subtype, got: ${error}`);
     assert.ok(error!.includes("config"), "error must surface the CLI error type");
+  });
+
+  it("compacts real multi-line pretty-printed lark-cli JSON errors into lark_error", async () => {
+    const pretty = JSON.stringify(
+      {
+        ok: false,
+        identity: "bot",
+        error: {
+          type: "config",
+          subtype: "invalid_client",
+          message: "app secret larksecretvalue0123456789abcdefgh is invalid",
+          hint: "run lark-cli config init --new",
+        },
+      },
+      null,
+      2,
+    );
+    const lines = pretty.split("\n");
+    const summary = summarizeLarkError(lines);
+    assert.ok(!summary.includes('{ | "ok"'), `must not join raw JSON lines: ${summary}`);
+    assert.ok(!summary.includes("\n"), `summary must be single-line: ${summary}`);
+    assert.ok(summary.includes("lark-cli error: config/invalid_client"), summary);
+    assert.ok(summary.includes("run lark-cli config init --new"), summary);
+    assert.ok(!summary.includes("larksecretvalue0123456789abcdefgh"), `secret leaked: ${summary}`);
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-lark-"));
+    const bin = await createMockLarkCli(tmpDir, `console.error(${JSON.stringify(pretty)});\nprocess.exit(3);\n`);
+    let error: string | null = null;
+    const consumer = createLarkConsumer({
+      larkBin: bin,
+      appId: "cli_test",
+      appSecret: "secret",
+      callbacks: {
+        onReady: () => {},
+        onEvent: () => {},
+        onError: (msg) => {
+          error = msg;
+        },
+      },
+    });
+    await new Promise<void>((resolve) => consumer.child.once("exit", () => resolve()));
+    const captured = error as string | null;
+    assert.ok(captured !== null);
+    assert.ok(captured.includes("lark-cli error: config/invalid_client"), captured);
+    assert.ok(!captured.includes('{ | "ok"'), captured);
   });
 
   it("stops gracefully with SIGTERM", async () => {

@@ -6,10 +6,11 @@ import type { ChildProcess } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { createSupervisor, evaluatePrimaryRoles, type RoleLiveness } from "../src/supervisor.js";
-import { createStateManager, newestSessionForRole, type SessionState } from "../src/state.js";
+import { spawn } from "node:child_process";
+import { createSupervisor, evaluatePrimaryRoles, type RoleLiveness, type Supervisor, type SupervisorOptions } from "../src/supervisor.js";
+import { createStateManager, newestSessionForRole, type OrchestratorState, type SessionState, type StateManager } from "../src/state.js";
 import { createLocker } from "../src/lock.js";
-import { createQuotaMonitor } from "../src/quota.js";
+import { createQuotaMonitor, isQuotaResetDue } from "../src/quota.js";
 import { createKimiOAuthManager } from "../src/kimi-oauth.js";
 import type { OrchestratorConfig } from "../src/config.js";
 
@@ -103,6 +104,15 @@ async function prepareOAuth(stateDir: string): Promise<string> {
   return kimiDir;
 }
 
+function updateState(
+  sm: StateManager,
+  mutator: (state: OrchestratorState) => void,
+): Promise<OrchestratorState> {
+  const fn = (sm as unknown as { updateState?: (m: typeof mutator) => Promise<OrchestratorState> }).updateState;
+  if (!fn) throw new Error("StateManager.updateState is not implemented");
+  return fn.call(sm, mutator);
+}
+
 describe("evaluatePrimaryRoles readiness matrix", () => {
   it("ready when every role is running with a live process", () => {
     const result = evaluatePrimaryRoles(
@@ -154,12 +164,23 @@ describe("evaluatePrimaryRoles readiness matrix", () => {
 
 describe("supervisor", () => {
   let tmpDir: string;
+  const openSupervisors = new Set<Supervisor>();
+
+  const makeSupervisor = (opts: SupervisorOptions): Supervisor => {
+    const sup = createSupervisor(opts);
+    openSupervisors.add(sup);
+    return sup;
+  };
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-sup-"));
   });
 
   afterEach(async () => {
+    for (const sup of Array.from(openSupervisors)) {
+      await sup.shutdown("SIGTERM").catch(() => {});
+    }
+    openSupervisors.clear();
     await rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -169,7 +190,7 @@ describe("supervisor", () => {
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
     const kimiOAuth = createKimiOAuthManager(path.join(tmpDir, "kimi"));
-    const supervisor = createSupervisor({
+    const supervisor = makeSupervisor({
       cfg,
       stateManager,
       lock,
@@ -190,7 +211,7 @@ describe("supervisor", () => {
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
     const kimiOAuth = createKimiOAuthManager(path.join(tmpDir, "kimi"));
-    const supervisor = createSupervisor({
+    const supervisor = makeSupervisor({
       cfg,
       stateManager,
       lock,
@@ -211,7 +232,7 @@ describe("supervisor", () => {
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
     const kimiOAuth = createKimiOAuthManager(path.join(tmpDir, "kimi"));
-    const supervisor = createSupervisor({
+    const supervisor = makeSupervisor({
       cfg,
       stateManager,
       lock,
@@ -264,7 +285,7 @@ process.exit(1);
       const lock = await createLocker().acquire(tmpDir);
       const quotaMonitor = createQuotaMonitor(async () => true, { minIntervalSeconds: 0 });
       const kimiOAuth = createKimiOAuthManager(kimiDir);
-      const supervisor = createSupervisor({
+      const supervisor = makeSupervisor({
         cfg,
         stateManager,
         lock,
@@ -350,7 +371,7 @@ process.exit(1);
 
     const spawns: string[] = [];
     const lock = await createLocker().acquire(tmpDir);
-    const supervisor = createSupervisor({
+    const supervisor = makeSupervisor({
       cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
       stateManager,
       lock,
@@ -378,7 +399,7 @@ process.exit(1);
     const cycle1Spawns: string[] = [];
     const pendingWrites = new Set<Promise<void>>();
 
-    const sup1 = createSupervisor({
+    const sup1 = makeSupervisor({
       cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
       stateManager,
       lock: await createLocker().acquire(tmpDir),
@@ -456,7 +477,7 @@ process.exit(1);
     const stateManager = createStateManager(tmpDir);
     const spawns: string[] = [];
     const pendingWrites = new Set<Promise<void>>();
-    const supervisor = createSupervisor({
+    const supervisor = makeSupervisor({
       cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
       stateManager,
       lock: await createLocker().acquire(tmpDir),
@@ -495,5 +516,516 @@ process.exit(1);
     assert.equal(supervisor.status, "degraded");
     await Promise.all(pendingWrites);
     await supervisor.shutdown("SIGTERM");
+  });
+
+  it("reconciles a persisted pause whose reset already passed on boot and spawns roles", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const st = await stateManager.load();
+    st.quotaPaused = true;
+    st.quotaResetAt = past;
+    st.kimiOAuthReady = true;
+    await stateManager.save(st);
+    await stateManager.saveSession(
+      session({ role: "technical-lead", status: "paused", quotaResetAt: past }),
+    );
+
+    const spawns: string[] = [];
+    const supervisor = makeSupervisor({
+      cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+      stateManager,
+      lock: await createLocker().acquire(tmpDir),
+      quotaMonitor: createQuotaMonitor(
+        async () => {
+          const s = await stateManager.load();
+          if (!s.quotaPaused) return true;
+          return isQuotaResetDue(s.quotaResetAt, new Date());
+        },
+        {
+          minIntervalSeconds: 0,
+          onResume: async () => {
+            await updateState(stateManager, (s) => {
+              s.quotaPaused = false;
+              s.quotaResetAt = null;
+            });
+            for (const sess of await stateManager.scanSessions()) {
+              if (sess.status === "paused") {
+                sess.status = "running";
+                sess.quotaResetAt = null;
+                await stateManager.saveSession(sess);
+              }
+            }
+          },
+        },
+      ),
+      kimiOAuth: createKimiOAuthManager(kimiDir),
+      credentialsPresent: true,
+      missingCredentials: [],
+      statusCheckIntervalMs: 40,
+      roleSpawner: (role) => {
+        spawns.push(role);
+        return createMockChild().child;
+      },
+    });
+
+    await supervisor.start();
+    await waitFor(() => spawns.length === 2, 2000, "both roles spawn after boot reconciliation");
+    await waitFor(async () => !(await stateManager.load()).quotaPaused, 1000, "quotaPaused cleared");
+    assert.equal(supervisor.status, "ready");
+    await supervisor.shutdown("SIGTERM");
+  });
+
+  it("does not hot-loop when a resumed turn pauses again on exit 6 without a reset hint", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const invocationLog = path.join(tmpDir, "kimi-invocations.jsonl");
+    const mockKimi = path.join(tmpDir, "kimi-repeat-pause");
+    await writeFile(
+      mockKimi,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const resumed = args.includes("-S");
+const sid = resumed ? args[args.indexOf("-S") + 1] : "session_repeat_1";
+fs.appendFileSync(process.env.Q2_INV_LOG, JSON.stringify({ at: Date.now(), resumed }) + "\\n");
+if (!resumed) {
+  console.log(JSON.stringify({ role: "meta", type: "quota.pause", reset_after_seconds: 0.3 }));
+  console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: sid }));
+  process.exit(0);
+}
+process.exit(6);
+`,
+      { mode: 0o755 },
+    );
+    await chmod(mockKimi, 0o755);
+
+    const stateManager = createStateManager(tmpDir);
+    const st = await stateManager.load();
+    st.kimiOAuthReady = true;
+    await stateManager.save(st);
+
+    const savedEnv = { KIMI_BIN: process.env.KIMI_BIN, Q2_INV_LOG: process.env.Q2_INV_LOG };
+    process.env.KIMI_BIN = mockKimi;
+    process.env.Q2_INV_LOG = invocationLog;
+    let supervisor: Supervisor | undefined;
+    try {
+      supervisor = makeSupervisor({
+        cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(
+          async () => {
+            const s = await stateManager.load();
+            if (!s.quotaPaused) return true;
+            return isQuotaResetDue(s.quotaResetAt, new Date());
+          },
+          {
+            minIntervalSeconds: 0,
+            onResume: async () => {
+              await updateState(stateManager, (s) => {
+                s.quotaPaused = false;
+                s.quotaResetAt = null;
+              });
+              for (const sess of await stateManager.scanSessions()) {
+                if (sess.status === "paused") {
+                  sess.status = "running";
+                  sess.quotaResetAt = null;
+                  await stateManager.saveSession(sess);
+                }
+              }
+            },
+          },
+        ),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        statusCheckIntervalMs: 40,
+        roleRestartBaseMs: 40,
+      });
+      await supervisor.start();
+      await new Promise((r) => setTimeout(r, 1200));
+      const finalState = await stateManager.load();
+      const invocations = (await readFile(invocationLog, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean);
+      assert.equal(invocations.length, 2, `expected 1 initial + 1 resumed turn, got ${invocations.length}`);
+      assert.equal(finalState.quotaPaused, true);
+      assert.ok(
+        Date.parse(finalState.quotaResetAt ?? "") > Date.now() + 60_000,
+        `re-pause must use a future reset window, got ${finalState.quotaResetAt}`,
+      );
+      const lead = newestSessionForRole(await stateManager.scanSessions(), "technical-lead");
+      assert.equal(lead?.status, "paused");
+      assert.equal(lead?.quotaResetAt, null);
+    } finally {
+      if (supervisor) await supervisor.shutdown("SIGTERM");
+      if (savedEnv.KIMI_BIN === undefined) delete process.env.KIMI_BIN;
+      else process.env.KIMI_BIN = savedEnv.KIMI_BIN;
+      if (savedEnv.Q2_INV_LOG === undefined) delete process.env.Q2_INV_LOG;
+      else process.env.Q2_INV_LOG = savedEnv.Q2_INV_LOG;
+    }
+  });
+
+  it("does not spawn a duplicate role while a prior in-flight turn process is still alive", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    // A live process whose cmdline contains "kimi" simulates an in-flight turn
+    // whose parent supervisor was killed before the turn finished.
+    const liveTurn = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "kimi-live-probe"], {
+      stdio: "ignore",
+    });
+    try {
+      await waitFor(() => liveTurn.pid !== undefined, 1000, "live turn pid");
+      const now = new Date().toISOString();
+      await stateManager.saveSession({
+        sessionId: "session_inflight_lead",
+        role: "technical-lead",
+        branch: "feat/technical-lead",
+        worktreePath: path.join(tmpDir, "worktrees", "technical-lead"),
+        startedAt: now,
+        lastHeartbeatAt: new Date(Date.now() - 120_000).toISOString(),
+        status: "running",
+        pid: liveTurn.pid,
+        bootId: "prior-boot",
+      } as SessionState);
+
+      const spawns: string[] = [];
+      const supervisor = makeSupervisor({
+        cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        statusCheckIntervalMs: 40,
+        roleSpawner: (role) => {
+          spawns.push(role);
+          return createMockChild().child;
+        },
+      });
+      await supervisor.start();
+      await new Promise((r) => setTimeout(r, 150));
+      assert.deepEqual(spawns, ["delivery-manager"], "must not spawn duplicate for live in-flight Lead turn");
+      await supervisor.shutdown("SIGTERM");
+    } finally {
+      liveTurn.kill("SIGKILL");
+      await new Promise((r) => liveTurn.once("exit", r));
+    }
+  });
+
+  it("resets stale persisted larkConsumerReady on boot before the new consumer is ready", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    const st = await stateManager.load();
+    st.larkConfigured = true;
+    st.larkConsumerReady = true;
+    await stateManager.save(st);
+    for (const role of ["technical-lead", "delivery-manager"]) {
+      await stateManager.saveSession(session({ role, status: "completed" }));
+    }
+    const larkBin = path.join(tmpDir, "lark-slow");
+    await writeFile(
+      larkBin,
+      `#!/usr/bin/env node
+setTimeout(() => console.error("[event] ready event_key=im.message.receive_v1"), 500);
+setInterval(() => {}, 1000);
+`,
+      { mode: 0o755 },
+    );
+    await chmod(larkBin, 0o755);
+    process.env.LARK_APP_SECRET = "larksecretvalue0123456789abcdefgh";
+    try {
+      const supervisor = makeSupervisor({
+        cfg: {
+          ...baseCfg,
+          stateDir: tmpDir,
+          kimiCodeHome: kimiDir,
+          larkAppId: "cli_test",
+          larkAllowlistChatIds: new Set(["oc_ba42c7c2ea968a629ee06fdb19fcf914"]),
+        },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        larkBin,
+        roleSpawner: () => createMockChild().child,
+      });
+      await supervisor.start();
+      assert.equal(supervisor.getStateSnapshot()?.larkConsumerReady, false);
+      assert.notEqual(supervisor.status, "ready");
+      await waitFor(() => supervisor.getStateSnapshot()?.larkConsumerReady === true, 2000, "lark ready");
+      await supervisor.shutdown("SIGTERM");
+    } finally {
+      delete process.env.LARK_APP_SECRET;
+    }
+  });
+
+  it("survives a fast-failing Lark consumer racing a fast status tick without unhandled rejections", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    for (const role of ["technical-lead", "delivery-manager"]) {
+      await stateManager.saveSession(session({ role, status: "completed" }));
+    }
+    const larkBin = path.join(tmpDir, "lark-fail");
+    await writeFile(
+      larkBin,
+      `#!/usr/bin/env node
+console.error(JSON.stringify({ ok: false, error: { type: "config", subtype: "invalid_client", hint: "run lark-cli config init --new" } }));
+process.exit(3);
+`,
+      { mode: 0o755 },
+    );
+    await chmod(larkBin, 0o755);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown): void => {
+      unhandled.push(err);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    process.env.LARK_APP_SECRET = "larksecretvalue0123456789abcdefgh";
+    try {
+      const supervisor = makeSupervisor({
+        cfg: {
+          ...baseCfg,
+          stateDir: tmpDir,
+          kimiCodeHome: kimiDir,
+          larkAppId: "cli_test",
+        },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        larkBin,
+        larkRetryBaseMs: 5,
+        larkRetryCapMs: 10,
+        statusCheckIntervalMs: 5,
+        roleSpawner: () => createMockChild().child,
+      });
+      await supervisor.start();
+      await new Promise((r) => setTimeout(r, 500));
+      await supervisor.shutdown("SIGTERM");
+      assert.deepEqual(unhandled, [], `unexpected unhandled rejections: ${unhandled.map(String).join("; ")}`);
+      const reloaded = await stateManager.load();
+      assert.equal(reloaded.larkConsumerReady, false);
+      assert.ok(reloaded.larkError?.includes("invalid_client"));
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      delete process.env.LARK_APP_SECRET;
+    }
+  });
+
+  it("marks Lark messages seen only after stdin handoff, queueing durably while the role is down", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    for (const role of ["technical-lead", "delivery-manager"]) {
+      await stateManager.saveSession(session({ role, status: "completed" }));
+    }
+    const event = {
+      type: "im.message.receive_v1",
+      message_id: "om_during_downtime",
+      chat_id: "oc_ba42c7c2ea968a629ee06fdb19fcf914",
+      chat_type: "group",
+      sender_id: "ou_b4e5e30c9ad1131706598c71c1c25013",
+      sender_type: "user",
+      content: "TDM: status while role is down?",
+    };
+    const triggerFile = path.join(tmpDir, "emit-lark");
+    const larkBin = path.join(tmpDir, "lark-events");
+    await writeFile(
+      larkBin,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+console.error("[event] ready event_key=im.message.receive_v1");
+const timer = setInterval(() => {
+  if (fs.existsSync(process.env.Q2_LARK_TRIGGER)) {
+    clearInterval(timer);
+    const line = ${JSON.stringify(JSON.stringify(event))} + "\\n";
+    process.stdout.write(line + line);
+  }
+}, 10);
+setInterval(() => {}, 1000);
+`,
+      { mode: 0o755 },
+    );
+    await chmod(larkBin, 0o755);
+
+    let leadMock: MockChild | null = null;
+    let leadPrompts: string[] = [];
+    process.env.LARK_APP_SECRET = "larksecretvalue0123456789abcdefgh";
+    process.env.Q2_LARK_TRIGGER = triggerFile;
+    try {
+      const supervisor = makeSupervisor({
+        cfg: {
+          ...baseCfg,
+          stateDir: tmpDir,
+          kimiCodeHome: kimiDir,
+          larkAppId: "cli_test",
+          larkAllowlistChatIds: new Set(["oc_ba42c7c2ea968a629ee06fdb19fcf914"]),
+        },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        larkBin,
+        statusCheckIntervalMs: 40,
+        roleRestartBaseMs: 60000,
+        roleSpawner: (role) => {
+          const mock = createMockChild();
+          if (role === "technical-lead") {
+            leadMock = mock;
+            mock.stdin.on("data", (d: Buffer) => leadPrompts.push(d.toString("utf8")));
+          }
+          return mock.child;
+        },
+      });
+      await supervisor.start();
+      await waitFor(() => leadMock !== null, 1000, "initial lead spawn");
+      await waitFor(
+        () => supervisor.getStateSnapshot()?.larkConsumerReady === true,
+        2000,
+        "lark consumer ready",
+      );
+      // Crash Lead into a 60s backoff, then deliver the Lark event twice in one chunk.
+      (leadMock as MockChild | null)!.exit(1);
+      await new Promise((r) => setTimeout(r, 60));
+      await writeFile(triggerFile, "go");
+      await new Promise((r) => setTimeout(r, 150));
+
+      const whileDown = await stateManager.load();
+      assert.equal(
+        whileDown.larkSeenMessageIds.includes("om_during_downtime"),
+        false,
+        "message must NOT be marked seen while target role is unavailable",
+      );
+
+      // Reboot the supervisor over the same volume: the durable queue must be
+      // handed off to the recovered Lead exactly once, then marked seen.
+      await supervisor.shutdown("SIGTERM");
+      leadPrompts = [];
+      const sup2 = makeSupervisor({
+        cfg: {
+          ...baseCfg,
+          stateDir: tmpDir,
+          kimiCodeHome: kimiDir,
+          larkAppId: "cli_test",
+          larkAllowlistChatIds: new Set(["oc_ba42c7c2ea968a629ee06fdb19fcf914"]),
+        },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        larkBin,
+        statusCheckIntervalMs: 40,
+        roleSpawner: (role) => {
+          const mock = createMockChild();
+          if (role === "technical-lead") {
+            leadMock = mock;
+            mock.stdin.on("data", (d: Buffer) => leadPrompts.push(d.toString("utf8")));
+          }
+          return mock.child;
+        },
+      });
+      await sup2.start();
+      await waitFor(
+        async () => (await stateManager.load()).larkSeenMessageIds.includes("om_during_downtime"),
+        2000,
+        "message marked seen only after successful handoff",
+      );
+      await new Promise((r) => setTimeout(r, 100));
+      const afterHandoff = await stateManager.load();
+      assert.equal(leadPrompts.length, 1, `expected exactly one handoff, got ${leadPrompts.length}`);
+      assert.deepEqual(afterHandoff.larkSeenMessageIds, ["om_during_downtime"]);
+      assert.deepEqual(
+        (afterHandoff as { larkPendingPrompts?: unknown[] }).larkPendingPrompts ?? [],
+        [],
+      );
+      await sup2.shutdown("SIGTERM");
+    } finally {
+      delete process.env.LARK_APP_SECRET;
+      delete process.env.Q2_LARK_TRIGGER;
+    }
+  });
+
+  it("routes a duplicate message_id in one chunk exactly once without unhandled rejections", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    for (const role of ["technical-lead", "delivery-manager"]) {
+      await stateManager.saveSession(session({ role, status: "completed" }));
+    }
+    const event = {
+      type: "im.message.receive_v1",
+      message_id: "om_dup_chunk",
+      chat_id: "oc_ba42c7c2ea968a629ee06fdb19fcf914",
+      chat_type: "group",
+      sender_id: "ou_b4e5e30c9ad1131706598c71c1c25013",
+      sender_type: "user",
+      content: "TDM: dedupe me",
+    };
+    const larkBin = path.join(tmpDir, "lark-dup");
+    await writeFile(
+      larkBin,
+      `#!/usr/bin/env node
+console.error("[event] ready event_key=im.message.receive_v1");
+const line = ${JSON.stringify(JSON.stringify(event))} + "\\n";
+process.stdout.write(line + line);
+setInterval(() => {}, 1000);
+`,
+      { mode: 0o755 },
+    );
+    await chmod(larkBin, 0o755);
+    const written: string[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown): void => {
+      unhandled.push(err);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    process.env.LARK_APP_SECRET = "larksecretvalue0123456789abcdefgh";
+    try {
+      const supervisor = makeSupervisor({
+        cfg: {
+          ...baseCfg,
+          stateDir: tmpDir,
+          kimiCodeHome: kimiDir,
+          larkAppId: "cli_test",
+          larkAllowlistChatIds: new Set(["oc_ba42c7c2ea968a629ee06fdb19fcf914"]),
+        },
+        stateManager,
+        lock: await createLocker().acquire(tmpDir),
+        quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+        kimiOAuth: createKimiOAuthManager(kimiDir),
+        credentialsPresent: true,
+        missingCredentials: [],
+        larkBin,
+        statusCheckIntervalMs: 20,
+        roleSpawner: () => {
+          const mock = createMockChild();
+          mock.stdin.on("data", (d: Buffer) => written.push(d.toString("utf8")));
+          return mock.child;
+        },
+      });
+      await supervisor.start();
+      await waitFor(
+        async () => (await stateManager.load()).larkSeenMessageIds.includes("om_dup_chunk"),
+        2000,
+        "dedup message marked seen",
+      );
+      await new Promise((r) => setTimeout(r, 100));
+      await supervisor.shutdown("SIGTERM");
+      assert.deepEqual(unhandled, []);
+      assert.equal(written.length, 1, `duplicate event routed ${written.length} times`);
+      assert.deepEqual((await stateManager.load()).larkSeenMessageIds, ["om_dup_chunk"]);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      delete process.env.LARK_APP_SECRET;
+    }
   });
 });

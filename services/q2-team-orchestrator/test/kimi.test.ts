@@ -9,12 +9,55 @@ import { runKimiPrompt } from "../src/kimi.js";
 
 const exec = promisify(execFile);
 
-type Behavior = "ok" | "quota" | "nohint" | "prose" | "stderr-quota" | "stderr-prose" | "exit6";
+type Behavior =
+  | "ok"
+  | "quota"
+  | "nohint"
+  | "prose"
+  | "stderr-quota"
+  | "stderr-prose"
+  | "exit6"
+  | "real-quota-stderr"
+  | "real-quota-retrying"
+  | "real-quota-multiline"
+  | "real-error-message"
+  | "real-nonquota-stderr";
 
 async function createMockKimi(tmpDir: string, behavior: Behavior): Promise<string> {
   const script = path.join(tmpDir, "kimi");
   let body = "";
-  if (behavior === "nohint") {
+  if (behavior === "real-quota-stderr") {
+    body = `
+console.error("error: failed to run prompt: provider.api_error: exceeded_current_quota_error: You have exceeded your current quota limit.");
+console.error("See log: /tmp/kimi.log");
+process.exit(1);
+`;
+  } else if (behavior === "real-quota-retrying") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 1000, error_name: "APIProviderQuotaExhaustedError", error_message: "exceeded_current_quota_error: quota exhausted", status_code: 429 }));
+console.error("error: failed to run prompt: provider.api_error: exceeded_current_quota_error: quota exhausted");
+process.exit(1);
+`;
+  } else if (behavior === "real-quota-multiline") {
+    body = `
+console.error("error: Provider API error");
+console.error("");
+console.error("message:");
+console.error("exceeded_current_quota_error: subscription quota exhausted");
+process.exit(1);
+`;
+  } else if (behavior === "real-error-message") {
+    body = `
+console.log(JSON.stringify({ type: "error", code: "provider.api_error", message: "exceeded_current_quota_error: quota exhausted", details: { statusCode: 429 } }));
+process.exit(1);
+`;
+  } else if (behavior === "real-nonquota-stderr") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 1000, error_name: "APIConnectionError", error_message: "socket hang up", status_code: 500 }));
+console.error("error: failed to run prompt: provider.api_error: connection reset by peer");
+process.exit(1);
+`;
+  } else if (behavior === "nohint") {
     body = `console.log(JSON.stringify({role:"assistant",content:"no hint"})); process.exit(0);`;
   } else if (behavior === "quota") {
     body = `
@@ -139,6 +182,41 @@ describe("kimi runner", () => {
       prompt: "test",
     });
     assert.equal(result.sessionId, null);
+  });
+
+  for (const [behavior, label] of [
+    ["real-quota-stderr", "plain CLI provider.api_error quota stderr + exit 1"],
+    ["real-quota-retrying", "turn.step.retrying APIProviderQuotaExhaustedError + exit 1"],
+    ["real-quota-multiline", "multi-line error: Provider API error block + exit 1"],
+    ["real-error-message", "top-level type:error message/code quota payload + exit 1"],
+  ] as const) {
+    it(`detects real Kimi 2.10.0 quota exhaustion: ${label}`, async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-kimi-"));
+      const bin = await createMockKimi(tmpDir, behavior);
+      const result = await runKimiPrompt({ kimiBin: bin, prompt: "test" });
+      assert.equal(result.quotaPaused, true, `${label} must set quotaPaused`);
+      assert.equal(result.failed, true);
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.sessionId, null);
+    });
+  }
+
+  it("does not pause on non-quota provider errors in real CLI retry/stderr shapes", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-kimi-"));
+    const bin = await createMockKimi(tmpDir, "real-nonquota-stderr");
+    const result = await runKimiPrompt({ kimiBin: bin, prompt: "test" });
+    assert.equal(result.quotaPaused, false);
+    assert.equal(result.failed, true);
+  });
+
+  it("resolves cleanly with failed=true when the kimi binary cannot be spawned", async () => {
+    const result = await runKimiPrompt({
+      kimiBin: path.join(os.tmpdir(), `missing-kimi-${process.pid}-${Date.now()}`),
+      prompt: "test",
+    });
+    assert.equal(result.failed, true);
+    assert.equal(result.exitCode, null);
+    assert.ok((result as { error?: string | null }).error, "spawn failure must surface an error message");
   });
 
   it("writes redacted logs", async () => {

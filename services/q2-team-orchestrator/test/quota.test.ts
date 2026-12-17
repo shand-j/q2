@@ -60,6 +60,60 @@ describe("quota recovery", () => {
     assert.equal(resumeCalls, 1);
   });
 
+  it("ignores past reset hints when computing a new pause window", () => {
+    const now = new Date("2026-12-17T00:00:00Z");
+    const past = computeQuotaResetAt(now, "2026-12-16T23:00:00Z");
+    assert.equal(Date.parse(past) - now.getTime(), DEFAULT_QUOTA_RESET_WINDOW_MS);
+    const exactlyNow = computeQuotaResetAt(now, now.toISOString());
+    assert.equal(Date.parse(exactlyNow) - now.getTime(), DEFAULT_QUOTA_RESET_WINDOW_MS);
+  });
+
+  it("reconciles a persisted pause whose reset already passed before boot", async () => {
+    let persistedQuotaPaused = true;
+    const persistedResetAt = new Date(Date.now() - 60_000).toISOString();
+    let resumeCalls = 0;
+    const monitor = createQuotaMonitor(
+      async () => {
+        if (!persistedQuotaPaused) return true;
+        return isQuotaResetDue(persistedResetAt, new Date());
+      },
+      {
+        minIntervalSeconds: 0,
+        onResume: () => {
+          resumeCalls += 1;
+          persistedQuotaPaused = false;
+        },
+      },
+    );
+
+    assert.equal(await monitor.check(), true);
+    assert.equal(resumeCalls, 1, "boot after reset must fire onResume exactly once");
+    assert.equal(persistedQuotaPaused, false);
+    assert.equal(monitor.paused, false);
+    assert.equal(await monitor.check(), true);
+    assert.equal(await monitor.check(), true);
+    assert.equal(resumeCalls, 1);
+  });
+
+  it("reconciles persisted pause on boot even inside the throttle interval", async () => {
+    let persistedQuotaPaused = true;
+    let resumeCalls = 0;
+    const monitor = createQuotaMonitor(
+      async () => !persistedQuotaPaused || isQuotaResetDue(new Date(Date.now() - 1000).toISOString(), new Date()),
+      {
+        minIntervalSeconds: 60,
+        onResume: () => {
+          resumeCalls += 1;
+          persistedQuotaPaused = false;
+        },
+      },
+    );
+    assert.equal(await monitor.check(), true);
+    assert.equal(resumeCalls, 1);
+    assert.equal(await monitor.check(), true);
+    assert.equal(resumeCalls, 1);
+  });
+
   it("throttles checks inside the minimum interval", async () => {
     let probes = 0;
     const monitor = createQuotaMonitor(

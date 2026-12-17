@@ -79,4 +79,22 @@ describe("config", () => {
     const out = redactSecrets(`Authorization: token ${token}`);
     assert.equal(out, "Authorization: token [REDACTED-GH-INSTALLATION-TOKEN]");
   });
+
+  it("redacts raw base64 PEM body lines containing + and /", () => {
+    const pemLine = "ABCDEFGHIJKLMNOPQRST+UVWXYZabcdefghijklmno/pqrstuvwxyz0123456789+/AB";
+    const out = redactSecrets(pemLine);
+    assert.equal(out, "[REDACTED]");
+    assert.ok(!out.includes("UVWXYZ"));
+    assert.ok(!out.includes("pqrstuvwxyz"));
+  });
+
+  it("redacts long tokens and JWT signatures greedily without leaving a trailing suffix", () => {
+    const longToken = "a".repeat(100);
+    assert.equal(redactSecrets(longToken), "[REDACTED]");
+    const signature = "c".repeat(200);
+    const jwt = `eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.${"b".repeat(120)}.${signature}`;
+    const out = redactSecrets(jwt);
+    assert.ok(!out.includes("bbbb"), `JWT payload leaked: ${out}`);
+    assert.ok(!out.includes("cccc"), `JWT signature suffix leaked: ${out}`);
+  });
 });
