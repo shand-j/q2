@@ -2,6 +2,15 @@
 
 This document covers recovery, rollback, and operational runbook procedures for the durable Railway `q2-team-orchestrator` service.
 
+## Deployment boundary
+
+This service is the consultancy-internal delivery control plane. It is deployed
+from `services/q2-team-orchestrator/` into its own dedicated Railway project
+(approved infrastructure below) and is **not** part of the per-engagement
+blueprint (`.railway/railway.ts`): client engagement projects must never receive
+the internal orchestrator, the platform GitHub App private key, or the internal
+Lark app secret.
+
 ## Approved infrastructure
 
 | Resource | Identifier |
@@ -87,7 +96,44 @@ not copy OAuth files from outside the service.
 
 ### Quota pause
 
-When Kimi quota is exhausted the orchestrator records `quotaPaused: true` in
-state and enters `degraded`. No automatic paid overage is enabled; recovery is
-advisory-only in M0/M1. An operator must confirm quota reset before clearing the
-flag or redeploying. The service checkpoints state before pausing.
+Quota exhaustion is detected only from structured CLI signals (the
+`quota.pause` meta event, structured CLI error payloads, or documented exit
+code 6) — assistant prose never triggers a pause. When a primary role pauses:
+
+1. The supervisor latches `quotaPaused: true` with a `quotaResetAt` time parsed
+   from the CLI signal, or the default 5-hour Kimi window when no hint exists.
+2. Paused roles are not restarted while quota is paused.
+3. When the reset time passes, the quota monitor resumes exactly once: it
+   clears the pause flags and the paused session statuses, then the supervisor
+   restarts each role, which resumes its **persisted session** with
+   `kimi -S <sessionId>` — no duplicate session is created.
+4. If quota is still exhausted at resume, the CLI emits a fresh structured
+   pause and the cycle repeats with a new reset window.
+
+No automatic paid overage is ever enabled. To hold the pause indefinitely,
+remove `quotaResetAt` from `/var/lib/q2/orchestrator/state.json`; to resume
+immediately, set it to a past timestamp.
+
+### Lark consumer startup failures
+
+The consumer surfaces the CLI's actual error (redacted) in `/status` as
+`lark_error` — for example `lark-cli error: config/not_configured` when the
+Lark profile has not been initialized. Startup and mid-run failures retry
+automatically with bounded exponential backoff (base 2s, capped at 60s);
+readiness is reported only on the exact
+`[event] ready event_key=im.message.receive_v1` marker.
+
+`lark-cli` needs an initialized profile; `LARK_APP_ID`/`LARK_APP_SECRET`
+environment variables alone are not sufficient. Initialize the profile
+non-interactively inside the service shell, then verify:
+
+```sh
+lark-cli config init --new
+lark-cli auth status
+```
+
+Do not mark Lark live-ready until `lark-cli auth status` reports a valid app
+token. As of this writing, `auth status` returns `invalid_client` after
+profile initialization, so the integration is intentionally reported
+`lark_ready: false` until the app credentials are corrected in the Lark
+developer console.

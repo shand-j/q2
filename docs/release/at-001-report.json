@@ -714,6 +714,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/deployment/test_render.py::test_internal_orchestrator_and_platform_credentials_absent_from_engagements",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/deployment/test_render.py::test_python_fallback_evaluation_preserves_stateful_manifest",
           "outcome": "passed"
         },
@@ -735,7 +739,7 @@
         }
       ],
       "failed": 0,
-      "passed": 10,
+      "passed": 11,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -744,6 +748,7 @@
         "tests/unit/deployment/test_render.py::test_blueprint_predeploy_runs_alembic_migrations_and_logical_dbs",
         "tests/unit/deployment/test_render.py::test_blueprint_source_rejects_uuids_generated_domains_and_unpinned_images",
         "tests/unit/deployment/test_render.py::test_consultancy_and_client_profiles_render_independently",
+        "tests/unit/deployment/test_render.py::test_internal_orchestrator_and_platform_credentials_absent_from_engagements",
         "tests/unit/deployment/test_render.py::test_python_fallback_evaluation_preserves_stateful_manifest",
         "tests/unit/deployment/test_render.py::test_render_is_deterministic_and_validates_ofs_template",
         "tests/unit/deployment/test_render.py::test_render_rejects_non_railway_provider",
