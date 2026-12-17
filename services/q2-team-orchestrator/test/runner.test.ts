@@ -23,7 +23,16 @@ for (let i = 0; i < args.length; i++) {
 if (process.env.Q2_ARGV_LOG) {
   require("node:fs").appendFileSync(process.env.Q2_ARGV_LOG, JSON.stringify({ args }) + "\\n");
 }
-if (prompt.includes("Q2_TEST_QUOTA")) {
+if (process.env.Q2_MOCK_MISSING_SESSION && sessionId === process.env.Q2_MOCK_MISSING_SESSION && args.includes("-S")) {
+  console.error(JSON.stringify({ error: { type: "session_not_found", message: "session not found" } }));
+  process.exit(1);
+}
+if (process.env.Q2_MOCK_RESUME_ID) {
+  sessionId = process.env.Q2_MOCK_RESUME_ID;
+}
+if (process.env.Q2_MOCK_COMPLETE === "1") {
+  console.log(JSON.stringify({ role: "assistant", content: "cycle complete [GOAL_COMPLETED]" }));
+} else if (prompt.includes("Q2_TEST_QUOTA")) {
   console.log(JSON.stringify({ role: "assistant", content: "quota hit" }));
   console.log(JSON.stringify({ role: "meta", type: "quota.pause", content: "Quota exhausted" }));
 } else if (prompt.includes("Q2_TEST_COMPLETE")) {
@@ -51,6 +60,9 @@ function spawnRole(tmpDir: string, role: string, kimiBin: string, extraEnv: Node
       XDG_CONFIG_HOME: path.join(tmpDir, "config"),
       KIMI_DISABLE_TELEMETRY: "1",
       Q2_ROLE: role,
+      GITHUB_APP_ID: "",
+      GITHUB_APP_INSTALLATION_ID: "",
+      GITHUB_APP_PRIVATE_KEY: "",
       ...extraEnv,
     },
     stdio: ["pipe", "pipe", "pipe"],
@@ -185,19 +197,18 @@ describe("role runner", () => {
 
     const child = spawnRole(tmpDir, "technical-lead", kimiBin, { Q2_ARGV_LOG: argvLog });
     const collected = collect(child);
-    // Wait until Kimi was actually invoked (argv logged) before signalling.
+    // Wait until the resumed session is established and persisted before
+    // signalling shutdown, so the test never races the initial Kimi turn.
     const deadline = Date.now() + 5000;
-    let invoked = false;
+    let started = false;
     while (Date.now() < deadline) {
-      try {
-        await readFile(argvLog, "utf8");
-        invoked = true;
+      if (collected.stdout.some((line) => line.includes('"type":"role.started"'))) {
+        started = true;
         break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 50));
       }
+      await new Promise((r) => setTimeout(r, 30));
     }
-    assert.ok(invoked, "runner must invoke kimi for the persisted session");
+    assert.ok(started, "runner must establish the resumed session before shutdown");
     child.kill("SIGTERM");
     await collected.exit;
 
@@ -223,28 +234,95 @@ describe("role runner", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("never restarts an intentionally completed goal", async () => {
+  it("starts a new delivery cycle by resuming a completed persisted session with -S", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
-    // Mock that must never be invoked for a completed role.
-    const kimiBin = path.join(tmpDir, "kimi");
-    await writeFile(kimiBin, "#!/bin/sh\nexit 42\n", { mode: 0o755 });
-    await chmod(kimiBin, 0o755);
-    await seedSession(tmpDir, {
-      sessionId: "session_done_0001",
-      role: "delivery-manager",
-      branch: "feat/delivery-manager",
-      worktreePath: path.join(tmpDir, "worktrees", "delivery-manager"),
-      startedAt: "2026-12-16T20:00:00.000Z",
-      lastHeartbeatAt: "2026-12-16T23:00:00.000Z",
-      status: "completed",
-    });
+    try {
+      const kimiBin = await createMockKimi(tmpDir);
+      const argvLog = path.join(tmpDir, "argv.jsonl");
+      await seedSession(tmpDir, {
+        sessionId: "session_done_0001",
+        role: "delivery-manager",
+        branch: "feat/delivery-manager",
+        worktreePath: path.join(tmpDir, "worktrees", "delivery-manager"),
+        startedAt: "2026-12-16T20:00:00.000Z",
+        lastHeartbeatAt: "2026-12-16T23:00:00.000Z",
+        status: "completed",
+      });
 
-    const child = spawnRole(tmpDir, "delivery-manager", kimiBin);
-    const collected = collect(child);
-    const result = await collected.exit;
-    assert.equal(result.code, 0);
-    const completed = collected.stdout.find((line) => line.includes('"type":"role.completed"'));
-    assert.ok(completed, `expected role.completed, got ${collected.stdout.join(" ")}`);
-    await rm(tmpDir, { recursive: true, force: true });
+      const child = spawnRole(tmpDir, "delivery-manager", kimiBin, {
+        Q2_ARGV_LOG: argvLog,
+        Q2_MOCK_RESUME_ID: "session_done_0001",
+        Q2_MOCK_COMPLETE: "1",
+      });
+      const collected = collect(child);
+      const result = await collected.exit;
+      assert.equal(result.code, 0, collected.stderr.join("\n"));
+      const completed = collected.stdout.find((line) => line.includes('"type":"role.completed"'));
+      assert.ok(completed, `expected role.completed, got ${collected.stdout.join(" ")}`);
+      assert.equal(JSON.parse(completed).resumed, true);
+
+      const invocations = (await readFile(argvLog, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { args: string[] });
+      assert.equal(invocations.length, 1);
+      const args = invocations[0]!.args;
+      const sIdx = args.indexOf("-S");
+      assert.notEqual(sIdx, -1, `expected -S in argv, got ${args.join(" ")}`);
+      assert.equal(args[sIdx + 1], "session_done_0001");
+      const prompt = args[args.indexOf("-p") + 1]!;
+      assert.match(prompt, /next delivery cycle/);
+      assert.match(prompt, /Delivery Manager/);
+
+      const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+      assert.deepEqual(await readdir(sessionsDir), ["session_done_0001.json"]);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to a controlled new mission when a completed session cannot be resumed", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    try {
+      const kimiBin = await createMockKimi(tmpDir);
+      const argvLog = path.join(tmpDir, "argv.jsonl");
+      await seedSession(tmpDir, {
+        sessionId: "session_gone_0001",
+        role: "technical-lead",
+        branch: "feat/technical-lead",
+        worktreePath: path.join(tmpDir, "worktrees", "technical-lead"),
+        startedAt: "2026-12-16T20:00:00.000Z",
+        lastHeartbeatAt: "2026-12-16T23:00:00.000Z",
+        status: "completed",
+      });
+
+      const child = spawnRole(tmpDir, "technical-lead", kimiBin, {
+        Q2_ARGV_LOG: argvLog,
+        Q2_MOCK_MISSING_SESSION: "session_gone_0001",
+      });
+      const collected = collect(child);
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (collected.stdout.some((line) => line.includes('"type":"role.started"'))) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      child.kill("SIGTERM");
+      const result = await collected.exit;
+      assert.equal(result.code, 0, collected.stderr.join("\n"));
+
+      const started = collected.stdout.find((line) => line.includes('"type":"role.started"'));
+      assert.ok(started, `expected role.started, got ${collected.stdout.join(" ")}`);
+      assert.equal(JSON.parse(started).resumed, false);
+
+      const invocations = (await readFile(argvLog, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { args: string[] });
+      assert.equal(invocations.length, 2, "one failed resume + one controlled new mission");
+      assert.equal(invocations[0]!.args[invocations[0]!.args.indexOf("-S") + 1], "session_gone_0001");
+      assert.equal(invocations[1]!.args.includes("-S"), false, "fallback must start a fresh session");
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

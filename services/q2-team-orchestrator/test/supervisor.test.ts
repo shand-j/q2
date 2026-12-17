@@ -1,10 +1,13 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createSupervisor, evaluatePrimaryRoles, type RoleLiveness } from "../src/supervisor.js";
-import { createStateManager, type SessionState } from "../src/state.js";
+import { createStateManager, newestSessionForRole, type SessionState } from "../src/state.js";
 import { createLocker } from "../src/lock.js";
 import { createQuotaMonitor } from "../src/quota.js";
 import { createKimiOAuthManager } from "../src/kimi-oauth.js";
@@ -46,6 +49,58 @@ function liveness(
   entries: Array<[string, SessionState | undefined, boolean]>,
 ): RoleLiveness[] {
   return entries.map(([role, sess, childAlive]) => ({ role, session: sess, childAlive }));
+}
+
+interface MockChild {
+  child: ChildProcess;
+  stdout: PassThrough;
+  stderr: PassThrough;
+  stdin: PassThrough;
+  exit(code: number | null, signal?: string | null): void;
+}
+
+function createMockChild(): MockChild {
+  const emitter = new EventEmitter() as ChildProcess;
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const stdin = new PassThrough();
+  Object.assign(emitter, { stdout, stderr, stdin, killed: false });
+  emitter.kill = (() => {
+    (emitter as { killed: boolean }).killed = true;
+    setImmediate(() => emitter.emit("exit", 0, "SIGTERM"));
+    return true;
+  }) as ChildProcess["kill"];
+  return {
+    child: emitter,
+    stdout,
+    stderr,
+    stdin,
+    exit(code, signal = null) {
+      stdout.end();
+      stderr.end();
+      emitter.emit("exit", code, signal);
+    },
+  };
+}
+
+async function waitFor(
+  condition: () => boolean | Promise<boolean>,
+  timeoutMs = 3000,
+  label = "condition",
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await condition()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+async function prepareOAuth(stateDir: string): Promise<string> {
+  const kimiDir = path.join(stateDir, "kimi");
+  await mkdir(kimiDir, { recursive: true });
+  await writeFile(path.join(kimiDir, "credentials.json"), "{}");
+  return kimiDir;
 }
 
 describe("evaluatePrimaryRoles readiness matrix", () => {
@@ -220,6 +275,7 @@ process.exit(1);
         larkBin,
         larkRetryBaseMs: 50,
         larkRetryCapMs: 200,
+        roleSpawner: () => createMockChild().child,
       });
 
       await supervisor.start();
@@ -257,5 +313,187 @@ process.exit(1);
       delete process.env.LARK_APP_SECRET;
       delete process.env.Q2_LARK_INVOCATIONS;
     }
+  });
+
+  it("starts roles on a fresh boot even when latest persisted sessions are completed", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    // Alphabetically last but chronologically older: must not win over the
+    // newer completed Lead session via readdir order.
+    await stateManager.saveSession(
+      session({
+        sessionId: "session_zzzz_older_lead",
+        role: "technical-lead",
+        status: "running",
+        startedAt: "2026-12-16T21:00:00.000Z",
+        lastHeartbeatAt: "2026-12-16T21:05:00.000Z",
+      }),
+    );
+    await stateManager.saveSession(
+      session({
+        sessionId: "session_lead_done",
+        role: "technical-lead",
+        status: "completed",
+        startedAt: "2026-12-16T22:00:00.000Z",
+        lastHeartbeatAt: "2026-12-16T22:50:00.000Z",
+      }),
+    );
+    await stateManager.saveSession(
+      session({
+        sessionId: "session_tdm_done",
+        role: "delivery-manager",
+        status: "completed",
+        startedAt: "2026-12-16T23:10:00.000Z",
+        lastHeartbeatAt: "2026-12-16T23:16:00.000Z",
+      }),
+    );
+
+    const spawns: string[] = [];
+    const lock = await createLocker().acquire(tmpDir);
+    const supervisor = createSupervisor({
+      cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+      stateManager,
+      lock,
+      quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+      kimiOAuth: createKimiOAuthManager(kimiDir),
+      credentialsPresent: true,
+      missingCredentials: [],
+      statusCheckIntervalMs: 40,
+      roleSpawner: (role) => {
+        spawns.push(role);
+        return createMockChild().child;
+      },
+    });
+
+    await supervisor.start();
+    assert.deepEqual(spawns.sort(), ["delivery-manager", "technical-lead"]);
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(spawns.length, 2, "live children must not be respawned on ticks");
+    await supervisor.shutdown("SIGTERM");
+  });
+
+  it("never hot-loops same-process completed roles, then a fresh boot starts a new cycle", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    const cycle1Spawns: string[] = [];
+    const pendingWrites = new Set<Promise<void>>();
+
+    const sup1 = createSupervisor({
+      cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+      stateManager,
+      lock: await createLocker().acquire(tmpDir),
+      quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+      kimiOAuth: createKimiOAuthManager(kimiDir),
+      credentialsPresent: true,
+      missingCredentials: [],
+      statusCheckIntervalMs: 30,
+      roleSpawner: (role) => {
+        cycle1Spawns.push(role);
+        const mock = createMockChild();
+        const sessionId = `session_${role}_cycle1`;
+        const write = (async () => {
+          await new Promise((r) => setImmediate(r));
+          const now = new Date().toISOString();
+          await stateManager.saveSession({
+            sessionId,
+            role,
+            branch: `feat/${role}`,
+            worktreePath: path.join(tmpDir, "worktrees", role),
+            startedAt: now,
+            lastHeartbeatAt: now,
+            status: "completed",
+          });
+          mock.stdout.write(JSON.stringify({ type: "role.completed", role, sessionId }) + "\n");
+          mock.exit(0);
+        })();
+        pendingWrites.add(write);
+        void write.finally(() => pendingWrites.delete(write));
+        return mock.child;
+      },
+    });
+
+    await sup1.start();
+    await waitFor(async () => {
+      const sessions = await stateManager.scanSessions();
+      return (
+        cycle1Spawns.length === 2 &&
+        newestSessionForRole(sessions, "technical-lead")?.status === "completed" &&
+        newestSessionForRole(sessions, "delivery-manager")?.status === "completed"
+      );
+    }, 3000, "both roles to complete cycle 1");
+    await waitFor(() => sup1.status === "ready", 2000, "ready status after completion");
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(cycle1Spawns.length, 2, "completed roles must never be relaunched in-process");
+    await Promise.all(pendingWrites);
+    await sup1.shutdown("SIGTERM");
+
+    // Fresh service boot over the same volume: prior-boot completed sessions
+    // must start a new controlled cycle rather than suppressing all work.
+    const cycle2Spawns: string[] = [];
+    const sup2 = createSupervisor({
+      cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+      stateManager,
+      lock: await createLocker().acquire(tmpDir),
+      quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+      kimiOAuth: createKimiOAuthManager(kimiDir),
+      credentialsPresent: true,
+      missingCredentials: [],
+      statusCheckIntervalMs: 30,
+      roleSpawner: (role) => {
+        cycle2Spawns.push(role);
+        return createMockChild().child;
+      },
+    });
+    await sup2.start();
+    assert.deepEqual(cycle2Spawns.sort(), ["delivery-manager", "technical-lead"]);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(cycle2Spawns.length, 2);
+    await sup2.shutdown("SIGTERM");
+  });
+
+  it("does not hot-loop roles that block during the current process", async () => {
+    const kimiDir = await prepareOAuth(tmpDir);
+    const stateManager = createStateManager(tmpDir);
+    const spawns: string[] = [];
+    const pendingWrites = new Set<Promise<void>>();
+    const supervisor = createSupervisor({
+      cfg: { ...baseCfg, stateDir: tmpDir, kimiCodeHome: kimiDir },
+      stateManager,
+      lock: await createLocker().acquire(tmpDir),
+      quotaMonitor: createQuotaMonitor(async () => true, { minIntervalSeconds: 0 }),
+      kimiOAuth: createKimiOAuthManager(kimiDir),
+      credentialsPresent: true,
+      missingCredentials: [],
+      statusCheckIntervalMs: 30,
+      roleSpawner: (role) => {
+        spawns.push(role);
+        const mock = createMockChild();
+        const write = (async () => {
+          await new Promise((r) => setImmediate(r));
+          const now = new Date().toISOString();
+          await stateManager.saveSession({
+            sessionId: `session_${role}_blocked`,
+            role,
+            branch: `feat/${role}`,
+            worktreePath: path.join(tmpDir, "worktrees", role),
+            startedAt: now,
+            lastHeartbeatAt: now,
+            status: "blocked",
+          });
+          mock.exit(1);
+        })();
+        pendingWrites.add(write);
+        void write.finally(() => pendingWrites.delete(write));
+        return mock.child;
+      },
+    });
+
+    await supervisor.start();
+    await waitFor(() => spawns.length === 2, 2000, "initial role spawns");
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(spawns.length, 2, "blocked roles must not hot-loop");
+    assert.equal(supervisor.status, "degraded");
+    await Promise.all(pendingWrites);
+    await supervisor.shutdown("SIGTERM");
   });
 });

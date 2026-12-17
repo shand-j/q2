@@ -56,14 +56,65 @@ The orchestrator acquires an advisory lock on
 retry for ~2 seconds and then exit, preventing split-brain state writes during
 rolling deploys or restarts.
 
+## Role lifecycle across restarts and redeploys
+
+The supervisor distinguishes a **fresh service boot** from **in-process completion**:
+
+- **Fresh service boot:** each supervisor process starts with an empty in-memory
+  completion set. For each primary role (`technical-lead`, `delivery-manager`),
+  the newest persisted session (selected by `startedAt`, never directory order)
+  is inspected:
+  - `completed` from an earlier boot: the runner **continues the persisted
+    session** with `kimi -S <sessionId>` and a new-cycle prompt so prior context
+    is preserved without replaying finished work. If the old Kimi session cannot
+    be resumed at all (and the failure is not quota exhaustion), it falls back
+    once to a **controlled new mission** session.
+  - `running`, `paused`, or `blocked`: resumed with `-S <sessionId>` (never a
+    duplicate session, #25).
+  - `failed` or absent: started as a new mission session.
+- **Same-process completion:** once a role completes its delivery cycle during
+  the current supervisor process, it is recorded in memory (and matched against
+  the persisted heartbeat from this boot) and is **never relaunched** by the 10s
+  supervision tick. Completed roles remain healthy in `/status`; blocked roles
+  report `degraded` and are likewise not hot-looped. Roles that crash before
+  establishing a session retry with bounded exponential backoff (5s base, 60s
+  cap).
+
+## Renewable GitHub App authentication (`git` and `gh`)
+
+GitHub App installation tokens expire after **one hour**, which is shorter than
+a long-running Kimi role session. Static `GH_TOKEN` exports or host-specific
+`/var/lib/q2/bin` wrappers are not sufficient.
+
+The service ships a portable token broker (`dist/src/github-auth.js`) and `gh`
+wrapper (`bin/gh`, on `PATH` via `/app/bin` in the image):
+
+- **Shared cache:** installation tokens are cached in memory and in
+  `<stateDir>/orchestrator/github-token.json` (`0600`), scoped to
+  `Q2_REPOSITORY`. Callers refresh single-flight when the token is within five
+  minutes of its GitHub-reported `expires_at`.
+- **`git`:** role children receive `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/
+  `GIT_CONFIG_VALUE_*` entries that reset inherited static helpers and set
+  `credential.https://github.com.helper` to the broker's `git-credential`
+  command (using the absolute Node binary path). Every `git fetch`/`git push`
+  obtains a currently valid token on demand without modifying `~/.gitconfig`.
+- **`gh`:** `bin/gh` resolves the real `gh` binary (skipping its own directory
+  and symlinks to itself), obtains a fresh/cached token from the broker, and
+  execs real `gh` with `GH_TOKEN`/`GITHUB_TOKEN` set. Every `gh` call therefore
+  renews beyond the first hour.
+- **Boot resilience:** role spawn exports an initial `GH_TOKEN` for non-`gh`
+  tooling; if the GitHub API is temporarily unreachable at spawn, role boot
+  still proceeds and `git`/`bin/gh` mint lazily on first use.
+
 ## Graceful shutdown
 
 On `SIGTERM`/`SIGINT`:
 
 1. Health endpoint returns `shutting-down`.
 2. Each child role process receives `SIGTERM` and has 10 seconds to exit.
-3. Health and Lark webhook servers close.
-4. The state lock is released.
+3. In-flight status ticks and Lark consumer callbacks are drained before the
+   state lock is released.
+4. Health server closes and the state lock is released.
 
 ## Recovery procedures
 

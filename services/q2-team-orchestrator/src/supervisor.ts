@@ -15,7 +15,14 @@ import { fileURLToPath } from "node:url";
 import http from "node:http";
 import type { OrchestratorConfig, OrchestratorStatus } from "./config.js";
 import { redactSecrets } from "./config.js";
-import type { StateManager, OrchestratorState, SessionState } from "./state.js";
+import {
+  newestSessionForRole,
+  newestSessionsByRole,
+  type StateManager,
+  type OrchestratorState,
+  type SessionState,
+} from "./state.js";
+import { buildGitHubAuthEnv } from "./github-auth.js";
 import type { LockHandle } from "./lock.js";
 import type { QuotaMonitor } from "./quota.js";
 import { computeQuotaResetAt } from "./quota.js";
@@ -41,6 +48,14 @@ export interface SupervisorOptions {
   larkRetryBaseMs?: number;
   /** Upper bound for the Lark consumer retry backoff. */
   larkRetryCapMs?: number;
+  /** Role child factory override (tests inject mock children here). */
+  roleSpawner?: (role: string) => ChildProcess;
+  /** Override for the periodic status/supervision tick. */
+  statusCheckIntervalMs?: number;
+  /** Base delay before relaunching a role that exited abnormally. */
+  roleRestartBaseMs?: number;
+  /** Upper bound for abnormal role exit backoff. */
+  roleRestartCapMs?: number;
 }
 
 export interface Supervisor {
@@ -61,6 +76,8 @@ const STATUS_CHECK_INTERVAL_MS = 10000;
 const MAX_SEEN_MESSAGE_IDS = 1000;
 const LARK_RETRY_BASE_MS = 2000;
 const LARK_RETRY_CAP_MS = 60000;
+const ROLE_RESTART_BASE_MS = 5000;
+const ROLE_RESTART_CAP_MS = 60000;
 
 export interface RoleLiveness {
   role: string;
@@ -87,30 +104,55 @@ export function evaluatePrimaryRoles(entries: RoleLiveness[]): "ready" | "degrad
   return "ready";
 }
 
+function parseRoleEvent(line: string): { type?: string } | null {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    if (typeof parsed === "object" && parsed !== null && "type" in parsed) {
+      return parsed as { type?: string };
+    }
+  } catch {
+    // Non-JSON child output is forwarded to logs unchanged.
+  }
+  return null;
+}
+
 export function createSupervisor(opts: SupervisorOptions): Supervisor {
+  const supervisorStartedAtMs = Date.now();
   let status: OrchestratorStatus = opts.credentialsPresent
     ? "initializing"
     : "waiting-for-credentials";
   let server: http.Server | null = null;
   let larkConsumer: { child: ChildProcess; stop(): void } | null = null;
+  const pendingLarkCallbacks = new Set<Promise<void>>();
   let larkRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let larkRetryAttempt = 0;
   const larkRetryBaseMs = opts.larkRetryBaseMs ?? LARK_RETRY_BASE_MS;
   const larkRetryCapMs = opts.larkRetryCapMs ?? LARK_RETRY_CAP_MS;
+  const roleRestartBaseMs = opts.roleRestartBaseMs ?? ROLE_RESTART_BASE_MS;
+  const roleRestartCapMs = opts.roleRestartCapMs ?? ROLE_RESTART_CAP_MS;
   const children = new Map<string, ChildProcess>();
+  // Terminal states reached during THIS supervisor process are never
+  // relaunched by the periodic tick (no hot-looping completed roles). A fresh
+  // service boot creates a fresh supervisor with empty sets, so completed
+  // sessions from an earlier boot always start a new delivery cycle.
+  const completedRoles = new Set<string>();
+  const blockedRoles = new Set<string>();
+  const roleFailures = new Map<string, number>();
+  const roleRetryAt = new Map<string, number>();
   let state: OrchestratorState | null = null;
   let shutdownInProgress = false;
   let oauthPollTimer: ReturnType<typeof setInterval> | null = null;
   let statusCheckTimer: ReturnType<typeof setInterval> | null = null;
+  let activeStatusTick: Promise<void> | null = null;
 
   const updateStatus = (next: OrchestratorStatus): void => {
     status = next;
   };
 
-  const spawnRole = (role: string): ChildProcess => {
+  const spawnRole = async (role: string): Promise<ChildProcess> => {
     const script = path.resolve(__dirname, "roles", "index.js");
-    const child = spawn(process.execPath, [script, role], {
-      env: {
+    const env = await buildGitHubAuthEnv(
+      {
         ...process.env,
         HOME: opts.cfg.stateDir,
         Q2_REPOSITORY: opts.cfg.repository,
@@ -119,13 +161,29 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         XDG_CONFIG_HOME: opts.cfg.xdgConfigHome,
         KIMI_DISABLE_TELEMETRY: opts.cfg.kimiDisableTelemetry ? "1" : "0",
       },
+      { repository: opts.cfg.repository, stateDir: opts.cfg.stateDir },
+    );
+    return spawn(process.execPath, [script, role], {
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       detached: false,
     });
+  };
+
+  const attachRoleLifecycle = (role: string, child: ChildProcess): void => {
+    const startedAtMs = Date.now();
+    const runState = { sawCompleted: false, sawStarted: false };
     child.stdout?.on("data", (chunk: Buffer) => {
       for (const line of chunk.toString("utf8").split("\n")) {
         if (line.trim()) {
           process.stdout.write(`[${role}] ${line}\n`);
+          const event = parseRoleEvent(line);
+          if (event?.type === "role.completed") runState.sawCompleted = true;
+          if (event?.type === "role.started") {
+            runState.sawStarted = true;
+            roleFailures.delete(role);
+            roleRetryAt.delete(role);
+          }
         }
       }
     });
@@ -138,29 +196,88 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     });
     child.once("exit", (code, signal) => {
       children.delete(role);
-      if (!shutdownInProgress) {
-        process.stderr.write(
-          `[supervisor] role ${role} exited code=${code} signal=${signal}\n`,
-        );
-        updateStatus("degraded");
-      }
+      if (shutdownInProgress) return;
+      process.stderr.write(
+        `[supervisor] role ${role} exited code=${code} signal=${signal}\n`,
+      );
+      void recordRoleExit(role, startedAtMs, runState);
     });
-    return child;
+  };
+
+  const recordRoleExit = async (
+    role: string,
+    startedAtMs: number,
+    runState: { sawCompleted: boolean; sawStarted: boolean },
+  ): Promise<void> => {
+    try {
+      const latest = newestSessionForRole(await opts.stateManager.scanSessions(), role);
+      const touchedThisRun =
+        latest !== undefined && Date.parse(latest.lastHeartbeatAt) >= startedAtMs;
+      if (runState.sawCompleted || (touchedThisRun && latest.status === "completed")) {
+        completedRoles.add(role);
+        roleFailures.delete(role);
+        roleRetryAt.delete(role);
+        await evaluateStatus();
+        return;
+      }
+      if (touchedThisRun && latest.status === "blocked") {
+        // Blocked goals need attention; relaunching every 10s would hot-loop.
+        blockedRoles.add(role);
+        updateStatus("degraded");
+        return;
+      }
+      if (touchedThisRun && latest.status === "paused") {
+        await evaluateStatus();
+        return;
+      }
+      if (!runState.sawStarted) {
+        const attempt = (roleFailures.get(role) ?? 0) + 1;
+        roleFailures.set(role, attempt);
+        const delay = Math.min(
+          roleRestartCapMs,
+          roleRestartBaseMs * 2 ** Math.min(attempt - 1, 10),
+        );
+        roleRetryAt.set(role, Date.now() + delay);
+      }
+      updateStatus("degraded");
+    } catch (err) {
+      process.stderr.write(`[supervisor] post-exit check failed for ${role}: ${err}\n`);
+      updateStatus("degraded");
+    }
   };
 
   const startRoles = async (): Promise<void> => {
+    if (shutdownInProgress) return;
     const st = await opts.stateManager.load();
     const sessions = await opts.stateManager.scanSessions();
-    const sessionByRole = new Map(sessions.map((s) => [s.role, s]));
+    const sessionByRole = newestSessionsByRole(sessions);
     for (const role of PRIMARY_ROLES) {
-      if (children.has(role)) continue;
+      if (children.has(role) || completedRoles.has(role) || blockedRoles.has(role)) continue;
       const existing = sessionByRole.get(role);
-      // Never restart a completed goal into duplicate work.
-      if (existing?.status === "completed") continue;
+      const touchedThisBoot =
+        existing !== undefined && Date.parse(existing.lastHeartbeatAt) >= supervisorStartedAtMs;
+      if (touchedThisBoot && existing.status === "completed") {
+        completedRoles.add(role);
+        continue;
+      }
+      if (touchedThisBoot && existing.status === "blocked") {
+        blockedRoles.add(role);
+        continue;
+      }
       // While quota is paused, paused roles wait for reset-aware recovery
       // instead of hot-looping fresh sessions against an exhausted quota.
       if (st.quotaPaused && existing?.status === "paused") continue;
-      children.set(role, spawnRole(role));
+      const retryAt = roleRetryAt.get(role);
+      if (retryAt !== undefined && Date.now() < retryAt) continue;
+      const child = opts.roleSpawner
+        ? opts.roleSpawner(role)
+        : await spawnRole(role);
+      if (shutdownInProgress) {
+        child.kill("SIGTERM");
+        continue;
+      }
+      children.set(role, child);
+      attachRoleLifecycle(role, child);
     }
   };
 
@@ -199,6 +316,12 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
         }),
     );
     await Promise.all(timeouts);
+    if (activeStatusTick) {
+      await activeStatusTick;
+    }
+    if (pendingLarkCallbacks.size > 0) {
+      await Promise.allSettled(Array.from(pendingLarkCallbacks));
+    }
   };
 
   const larkConfigured = (): boolean =>
@@ -234,44 +357,69 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       },
     });
 
-    larkConsumer = createLarkConsumer({
+    const track = (work: () => Promise<void>): void => {
+      const promise = work().finally(() => {
+        pendingLarkCallbacks.delete(promise);
+      });
+      pendingLarkCallbacks.add(promise);
+    };
+
+    const consumer = createLarkConsumer({
       larkBin: opts.larkBin,
       appId: opts.cfg.larkAppId!,
       appSecret: process.env.LARK_APP_SECRET!,
       callbacks: {
-        onReady: async () => {
-          process.stdout.write("[orchestrator] lark consumer ready\n");
-          larkRetryAttempt = 0;
-          state = await opts.stateManager.load();
-          state.larkConsumerReady = true;
-          state.larkError = null;
-          await opts.stateManager.save(state);
+        onReady: () => {
+          track(async () => {
+            if (shutdownInProgress || larkConsumer !== consumer) return;
+            process.stdout.write("[orchestrator] lark consumer ready\n");
+            larkRetryAttempt = 0;
+            const next = await opts.stateManager.load();
+            if (shutdownInProgress || larkConsumer !== consumer) return;
+            next.larkConsumerReady = true;
+            next.larkError = null;
+            state = next;
+            await opts.stateManager.save(next);
+          });
         },
-        onEvent: async (event) => {
-          state = await opts.stateManager.load();
-          if (state.larkSeenMessageIds.includes(event.message_id)) {
-            return;
-          }
-          state.larkSeenMessageIds.push(event.message_id);
-          if (state.larkSeenMessageIds.length > MAX_SEEN_MESSAGE_IDS) {
-            state.larkSeenMessageIds.shift();
-          }
-          await opts.stateManager.save(state);
-          router.handle(event);
+        onEvent: (event) => {
+          track(async () => {
+            if (shutdownInProgress || larkConsumer !== consumer) return;
+            const next = await opts.stateManager.load();
+            if (next.larkSeenMessageIds.includes(event.message_id)) {
+              return;
+            }
+            next.larkSeenMessageIds.push(event.message_id);
+            if (next.larkSeenMessageIds.length > MAX_SEEN_MESSAGE_IDS) {
+              next.larkSeenMessageIds.shift();
+            }
+            state = next;
+            await opts.stateManager.save(next);
+            if (!shutdownInProgress) router.handle(event);
+          });
         },
-        onError: async (message) => {
-          const redacted = redactSecrets(message);
-          process.stderr.write(`[orchestrator] lark consumer error: ${redacted}\n`);
-          state = await opts.stateManager.load();
-          state.larkConsumerReady = false;
-          state.larkError = redacted;
-          await opts.stateManager.save(state);
-          larkConsumer = null;
-          updateStatus("degraded");
-          scheduleLarkRetry();
+        onError: (message) => {
+          track(async () => {
+            const redacted = redactSecrets(message);
+            process.stderr.write(`[orchestrator] lark consumer error: ${redacted}\n`);
+            const next = await opts.stateManager.load();
+            next.larkConsumerReady = false;
+            next.larkError = redacted;
+            state = next;
+            if (!shutdownInProgress) {
+              await opts.stateManager.save(next);
+            }
+            if (larkConsumer === consumer) {
+              larkConsumer = null;
+            }
+            if (shutdownInProgress) return;
+            updateStatus("degraded");
+            scheduleLarkRetry();
+          });
         },
       },
     });
+    larkConsumer = consumer;
   };
 
   // Bounded backoff: the delay doubles per attempt up to a fixed cap. The
@@ -317,7 +465,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     }
 
     const sessions = await opts.stateManager.scanSessions();
-    const sessionByRole = new Map(sessions.map((s) => [s.role, s]));
+    const sessionByRole = newestSessionsByRole(sessions);
 
     // Keep the persisted session mirror truthful for /status consumers.
     const sessionsChanged =
@@ -368,16 +516,24 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
 
   const scheduleStatusChecks = (): void => {
     if (statusCheckTimer) return;
-    statusCheckTimer = setInterval(async () => {
-      try {
-        await startRoles();
-        await startLarkConsumer();
-        await opts.quotaMonitor.check();
-        await evaluateStatus();
-      } catch (err) {
-        process.stderr.write(`[orchestrator] status check error: ${err}\n`);
-      }
-    }, STATUS_CHECK_INTERVAL_MS);
+    statusCheckTimer = setInterval(() => {
+      if (shutdownInProgress || activeStatusTick) return;
+      activeStatusTick = (async () => {
+        try {
+          await startRoles();
+          if (shutdownInProgress) return;
+          await startLarkConsumer();
+          await opts.quotaMonitor.check();
+          await evaluateStatus();
+        } catch (err) {
+          if (!shutdownInProgress) {
+            process.stderr.write(`[orchestrator] status check error: ${err}\n`);
+          }
+        }
+      })().finally(() => {
+        activeStatusTick = null;
+      });
+    }, opts.statusCheckIntervalMs ?? STATUS_CHECK_INTERVAL_MS);
   };
 
   const checkOAuthAndBoot = async (): Promise<void> => {

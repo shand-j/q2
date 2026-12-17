@@ -49,6 +49,36 @@ export interface StateManager {
   saveSession(session: SessionState): Promise<void>;
 }
 
+/**
+ * Pick the most recent session for a role. `readdir` order is arbitrary, so
+ * callers must never take the last array element from `scanSessions()`.
+ */
+export function newestSessionForRole(
+  sessions: SessionState[],
+  role: string,
+): SessionState | undefined {
+  return sessions
+    .filter((s) => s.role === role)
+    .sort((a, b) => {
+      const byStart = b.startedAt.localeCompare(a.startedAt);
+      if (byStart !== 0) return byStart;
+      return b.lastHeartbeatAt.localeCompare(a.lastHeartbeatAt);
+    })[0];
+}
+
+export function newestSessionsByRole(
+  sessions: SessionState[],
+): Map<string, SessionState> {
+  const byRole = new Map<string, SessionState>();
+  for (const session of sessions) {
+    const current = byRole.get(session.role);
+    if (!current || newestSessionForRole([current, session], session.role) === session) {
+      byRole.set(session.role, session);
+    }
+  }
+  return byRole;
+}
+
 const STATE_FILE = "orchestrator/state.json";
 const DEFAULT_INSTANCE_ID = "q2-team-orchestrator-local";
 

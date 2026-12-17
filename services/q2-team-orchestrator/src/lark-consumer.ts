@@ -123,9 +123,16 @@ export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
 
   let ready = false;
   let stopped = false;
+  let errorReported = false;
   let stdoutBuffer = "";
   let stderrBuffer = "";
   let stderrLines: string[] = [];
+
+  const reportError = (message: string): void => {
+    if (stopped || errorReported) return;
+    errorReported = true;
+    opts.callbacks.onError(message);
+  };
 
   child.stdout?.on("data", (chunk: Buffer) => {
     stdoutBuffer += chunk.toString("utf8");
@@ -163,14 +170,14 @@ export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
   });
 
   child.once("error", (err) => {
-    opts.callbacks.onError(`lark consumer failed to start: ${err.message}`);
+    reportError(`lark consumer failed to start: ${err.message}`);
   });
 
   child.once("exit", (code, signal) => {
-    if (stopped) return;
+    if (stopped || errorReported) return;
     const detail = summarizeLarkError(stderrLines);
     if (!ready) {
-      opts.callbacks.onError(
+      reportError(
         `lark consumer exited before ready marker (code=${code}, signal=${signal})` +
           (detail ? `: ${detail}` : ""),
       );
@@ -178,7 +185,7 @@ export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
     }
     // A post-ready exit ends the event stream; report it so the supervisor can
     // restart the consumer instead of silently losing chat routing.
-    opts.callbacks.onError(
+    reportError(
       `lark consumer exited after ready marker (code=${code}, signal=${signal})` +
         (detail ? `: ${detail}` : ""),
     );
