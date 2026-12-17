@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -92,3 +93,65 @@ def test_forbidden_and_allowlist_precedence(tmp_path: Path) -> None:
         is_workspace_allowed(str(tmp_path), allowed_roots=("", str(tmp_path))) is True
     )
     assert is_workspace_allowed(str(tmp_path), allowed_roots=()) is False
+
+
+def test_b4_permission_error_on_git_metadata_fails_closed(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """B-4 regression: PermissionError from is_dir/is_file/stat must fail
+    closed (False) rather than propagating out of the allowlist."""
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/shand-j/q2.git\n'
+    )
+    original_is_file = Path.is_file
+    original_is_dir = Path.is_dir
+
+    def _deny_git_file(self: Path) -> bool:
+        if self.name in ("config", "commondir", ".git"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_is_file(self)
+
+    def _deny_git_dir(self: Path) -> bool:
+        if self.name == ".git":
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_file", _deny_git_file)
+    monkeypatch.setattr(Path, "is_dir", _deny_git_dir)
+    assert is_shand_j_q2_checkout(str(checkout)) is False
+    assert is_workspace_allowed(str(checkout)) is False
+
+
+def test_b4_gitfile_pointing_at_unreadable_dir_fails_closed(tmp_path: Path) -> None:
+    probe = tmp_path / "gitfile-probe"
+    probe.mkdir()
+    (probe / ".git").write_text("gitdir: /root/q-agent/.git\n")
+    assert is_shand_j_q2_checkout(str(probe)) is False
+    assert is_workspace_allowed(str(probe)) is False
+
+
+def test_n2_subdirectory_of_q2_checkout_is_allowed_by_default(tmp_path: Path) -> None:
+    """N2: a session workDir inside a monorepo subdirectory of a verified
+    shand-j/q2 checkout inherits the checkout's allowlist eligibility."""
+    checkout = tmp_path / "q2"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/shand-j/q2.git\n'
+    )
+    sub = checkout / "services" / "sandbox-broker"
+    sub.mkdir(parents=True)
+
+    assert is_shand_j_q2_checkout(str(sub)) is True
+    assert is_workspace_allowed(str(sub)) is True
+    assert is_workspace_allowed(str(sub), allowed_roots=(tmp_path / "other",)) is False
+
+    other_sub = tmp_path / "other-repo" / "pkg"
+    (tmp_path / "other-repo" / ".git").mkdir(parents=True)
+    (tmp_path / "other-repo" / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/shand-j/other.git\n'
+    )
+    other_sub.mkdir()
+    assert is_shand_j_q2_checkout(str(other_sub)) is False
+    assert is_workspace_allowed(str(other_sub)) is False

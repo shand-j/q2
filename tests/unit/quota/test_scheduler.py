@@ -1423,3 +1423,57 @@ def test_b3_empty_200_usage_payload_fails_closed_across_ticks(
     assert set(registry.jobs) == set(anchors)
     assert len(notifier.scheduled) == 2
     assert executor.calls == []
+
+
+def test_b4_unreadable_gitdir_does_not_abort_tick_for_healthy_sessions(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """B-4: a crafted .git gitdir pointing at /root/q-agent/.git must not
+    abort scheduling/recovery for other healthy sessions in the tick."""
+    evil_ws = tmp_path / "evil-checkout"
+    evil_ws.mkdir()
+    (evil_ws / ".git").write_text("gitdir: /root/q-agent/.git\n")
+    session_factory(
+        "s_evil",
+        workspace_id="wd_evil",
+        workspace_root=evil_ws,
+        fixture="wire_quota_paused.jsonl",
+        git_remote=None,
+    )
+    _, good = session_factory("s_good", fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {"s_evil": "lead", "s_good": "tdm"})
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    good.role = "tdm"
+    good.goal_state = "paused"
+    good.is_running = False
+    registry = Registry(sessions={"s_good": good})
+    _due_job(scheduler, registry, "s_good")
+    save_registry(registry, scheduler.registry_path)
+    scheduler._server_info = SERVER
+    original_is_file = Path.is_file
+
+    def _deny_evil_commondir(self: Path) -> bool:
+        if self.name == "commondir" and "q-agent" in str(self):
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", _deny_evil_commondir)
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 0.10, "2026-12-20T05:31:35Z", "limit5h"
+            )
+        ],
+    )
+
+    scheduler.tick()
+
+    assert executor.calls == ["s_good"]
+    loaded = load_registry(scheduler.registry_path)
+    good_jobs = [j for j in loaded.jobs.values() if j.session_id == "s_good"]
+    assert any(j.status == ResumeStatus.SUCCEEDED for j in good_jobs)
+    assert all(j.session_id != "s_evil" for j in loaded.jobs.values())
