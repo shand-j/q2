@@ -117,6 +117,8 @@ Two supported flows:
   zero-orphan inventory reconciliation, cost summary).
 - Without flags: `{"status": "blocked", "reports": {}, "reason": ...}`.
   Live qualification is currently blocked and is recorded as blocked.
+  `--check` requires a non-empty `reports` map whenever `status` is
+  `"attached"`.
 
 ### `safety_attestations`
 
@@ -127,7 +129,10 @@ Release owners also attest, per m1-readiness §6.5: `agents_models_disabled`,
 
 ### `review_provenance`
 
-- `--review-provenance PATH` attaches parsed provenance JSON plus its digest.
+- `--review-provenance PATH` attaches a parsed provenance JSON object plus its
+  digest (non-object JSON is rejected with exit `2`). When `status` is
+  `"attached"`, `--check` re-verifies the file digest and requires
+  `pull_requests` to be a JSON object.
 - Without the flag: `{"status": "blocked", "pull_requests": null, "reason": ...}`
   — the release owner assembles per-PR provenance on each PR's exact head SHA
   at release time, per issue #40: independent developer peer review,
@@ -144,8 +149,11 @@ Release owners also attest, per m1-readiness §6.5: `agents_models_disabled`,
  "public_key_ref": null, "transparency_log_entry": null}
 ```
 
-Signing key material is not provisioned. The manifest is emitted unsigned with
-a `blocked: no release key provisioned` attestation in `safety_attestations`.
+Signing key material is not provisioned. The manifest is emitted with
+`status: "unsigned"` and a `blocked: no release key provisioned` attestation in
+`safety_attestations`. `--check` requires `status` to be `"unsigned"` and all
+four `signature` keys to be present while offline signature verification is
+unimplemented.
 
 **Fail-closed until offline verification exists:** offline signature
 verification is not yet implemented in `build_release_manifest.py`. Until it

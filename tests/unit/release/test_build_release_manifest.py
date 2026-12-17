@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 SCRIPT = Path("scripts/release/build_release_manifest.py")
+REPO_ROOT_FROM_FILE = Path(__file__).resolve().parents[3]
 
 
 def run_manifest(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -476,3 +478,150 @@ def test_check_fails_clean_on_deeply_nested_manifest_json(
     assert proc.returncode == 1
     assert "unable to load manifest" in proc.stderr
     assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param("null", id="null"),
+        pytest.param("[]", id="list"),
+        pytest.param('"text"', id="string"),
+        pytest.param("123", id="number"),
+        pytest.param("[" * 2000 + "]" * 2000, id="deeply-nested"),
+    ],
+)
+def test_review_provenance_rejects_non_object_json(
+    repo_root: Path, tmp_path: Path, payload: str
+) -> None:
+    """Review provenance must be a JSON object (exit 2, never attached null/list)."""
+    bad = tmp_path / "bad-provenance.json"
+    bad.write_text(payload, encoding="utf-8")
+    proc = run_manifest(
+        repo_root,
+        "--review-provenance",
+        str(bad),
+        "--output",
+        str(tmp_path / "m.json"),
+    )
+    assert proc.returncode == 2
+    assert "review-provenance" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_check_rejects_attached_empty_live_reports(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """live_qualification.status 'attached' requires a non-empty reports map."""
+    live = tmp_path / "spike-live.json"
+    live.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
+    out = build(tmp_path, repo_root, "--live-evidence", f"spike-live={live}")
+    manifest = load_manifest(out)
+    manifest["live_qualification"] = {"status": "attached", "reports": {}}
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "live_qualification.reports must be non-empty" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+def test_check_rejects_attached_non_object_pull_requests(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """review_provenance.status 'attached' requires object pull_requests."""
+    provenance = tmp_path / "provenance.json"
+    provenance.write_text('{"pull_requests": []}\n', encoding="utf-8")
+    out = build(tmp_path, repo_root, "--review-provenance", str(provenance))
+    manifest = load_manifest(out)
+    manifest["review_provenance"]["pull_requests"] = None
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "review_provenance.pull_requests must be a JSON object" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda sig: sig.clear(), id="empty-signature-object"),
+        pytest.param(lambda sig: sig.pop("algorithm"), id="missing-algorithm-key"),
+        pytest.param(
+            lambda sig: sig.pop("transparency_log_entry"),
+            id="missing-transparency-key",
+        ),
+    ],
+)
+def test_check_requires_all_signature_keys(
+    repo_root: Path, tmp_path: Path, mutate: Any
+) -> None:
+    """An unsigned signature block must still carry all four null fields."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    mutate(manifest["signature"])
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "signature block missing required fields" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+def test_check_rejects_non_unsigned_top_level_status(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Top-level status cannot claim 'signed' while signatures are unverified."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["status"] = "signed"
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "status: expected 'unsigned'" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+def test_non_git_repo_root_fails_cleanly(repo_root: Path, tmp_path: Path) -> None:
+    """Build exits 2 and --check reports [FAIL] (no traceback) outside a git repo."""
+    not_repo = tmp_path / "not-a-repo"
+    not_repo.mkdir()
+    out = tmp_path / "m.json"
+    build_proc = run_manifest(
+        repo_root, "--repo-root", str(not_repo), "--output", str(out)
+    )
+    assert build_proc.returncode == 2
+    assert "FATAL:" in build_proc.stderr
+    assert "Traceback" not in build_proc.stderr
+
+    valid = build(tmp_path, repo_root)
+    check_proc = run_manifest(
+        repo_root, "--repo-root", str(not_repo), "--check", str(valid)
+    )
+    assert check_proc.returncode == 1
+    assert "source_identity.git: unable to read git state" in check_proc.stderr
+    assert "Traceback" not in check_proc.stderr
+
+
+def test_run_git_wraps_spawn_and_timeout_errors(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """Missing git binary or git timeout must surface as RuntimeError, not crash."""
+    spec = importlib.util.spec_from_file_location(
+        "build_release_manifest_under_test",
+        REPO_ROOT_FROM_FILE / SCRIPT,
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def raise_missing(*args: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError("git not found")
+
+    monkeypatch.setattr(module.subprocess, "run", raise_missing)
+    with pytest.raises(RuntimeError, match="unable to run git"):
+        module.run_git(tmp_path, ["rev-parse", "HEAD"])
+
+    def raise_timeout(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["git"], timeout=30)
+
+    monkeypatch.setattr(module.subprocess, "run", raise_timeout)
+    with pytest.raises(RuntimeError, match="unable to run git"):
+        module.run_git(tmp_path, ["rev-parse", "HEAD"])

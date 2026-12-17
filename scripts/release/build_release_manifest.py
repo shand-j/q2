@@ -80,12 +80,15 @@ def sha256_file(path: Path) -> str:
 
 def run_git(repo_root: Path, args: list[str]) -> str:
     """Run a git command and return stripped stdout."""
-    proc = subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"unable to run git {' '.join(args)}: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(
             f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()}"
@@ -246,6 +249,8 @@ def review_provenance_section(path: Path | None, repo_root: Path) -> dict[str, A
         data = json.loads(full.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"--review-provenance file is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("--review-provenance file must contain a JSON object")
     return {
         "status": "attached",
         "path": display_path(full),
@@ -427,6 +432,11 @@ def verify_attached_digests(
         if not isinstance(reports, dict):
             problems.append("live_qualification.reports must be a JSON object")
         else:
+            if live.get("status") == "attached" and not reports:
+                problems.append(
+                    "live_qualification.reports must be non-empty when "
+                    "live_qualification.status is 'attached'"
+                )
             for name, report in reports.items():
                 report_obj = _expect_dict(report, f"live evidence {name!r}", problems)
                 if report_obj is None:
@@ -449,6 +459,11 @@ def verify_attached_digests(
         manifest.get("review_provenance", {}), "review_provenance", problems
     )
     if provenance is not None and provenance.get("status") == "attached":
+        if not isinstance(provenance.get("pull_requests"), dict):
+            problems.append(
+                "review_provenance.pull_requests must be a JSON object when "
+                "review_provenance.status is 'attached'"
+            )
         path = _resolve_recorded_path(
             provenance.get("path"),
             "review_provenance.path",
@@ -507,6 +522,11 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
             f"schema_version: expected {MANIFEST_SCHEMA_VERSION}, "
             f"got {manifest.get('schema_version')!r}"
         )
+    if manifest.get("status") != "unsigned":
+        problems.append(
+            f"status: expected 'unsigned' until offline signature verification "
+            f"exists, got {manifest.get('status')!r}"
+        )
 
     verify_source_identity(manifest, repo_root, problems)
     verify_attached_digests(manifest, repo_root, problems)
@@ -527,6 +547,10 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
                 )
 
     signature = _expect_dict(manifest.get("signature", {}), "signature", problems)
+    if signature is not None:
+        missing_keys = [key for key in SIGNATURE_FIELDS if key not in signature]
+        if missing_keys:
+            problems.append(f"signature block missing required fields: {missing_keys}")
     non_null = non_null_signature_fields(manifest)
     if non_null:
         problems.append(
