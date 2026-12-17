@@ -17,7 +17,10 @@ The combined report is deterministic: sources are processed in sorted
 filename order, cases are keyed by nodeid, and nodeid-level conflicts keep
 the highest-severity outcome (``failed`` > ``passed`` > ``skipped``) so a
 later ``passed`` can never overwrite an earlier ``failed`` (each conflict is
-recorded).
+recorded). Cross-report merging is preserved, but when a numbered per-PRD
+report (``at-NNN-report.json``) carries AT IDs outside ``AT-NNN-*`` (for
+example from an unscoped full-suite pytest run), those IDs are reported as
+warnings on stderr and in ``scope_warnings``.
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ COMBINED_NAME = "at-all-report.json"
 RELEASE_MILESTONES = ("M0", "M1")
 
 REPORT_NAME_RE = re.compile(r"^at-.+-report\.json$")
+NUMBERED_REPORT_NAME_RE = re.compile(r"^at-([0-9]{3})-report\.json$")
 AT_ID_PATTERN = re.compile(r"^AT-[0-9]{3}-[0-9]{2}$")
 VALID_OUTCOMES = {"passed", "failed", "skipped"}
 OUTCOME_PRIORITY = {"skipped": 0, "passed": 1, "failed": 2}
@@ -123,6 +127,12 @@ def load_required_at_ids(bundle_path: Path) -> list[str]:
         raise ValueError(
             f"{bundle_path}: no acceptance tests declared for {RELEASE_MILESTONES}"
         )
+    duplicates = sorted({at_id for at_id in at_ids if at_ids.count(at_id) > 1})
+    if duplicates:
+        raise ValueError(
+            f"{bundle_path}: duplicate acceptance test ids in release scope: "
+            f"{duplicates}"
+        )
     return sorted(at_ids)
 
 
@@ -156,9 +166,16 @@ def load_report(path: Path) -> dict[str, Any]:
     tests = data.get("acceptance_tests")
     if not isinstance(tests, list):
         raise ValueError(f"{path.name}: acceptance_tests must be a list")
+    seen_ids: set[str] = set()
     for entry in tests:
         if not isinstance(entry, dict) or not isinstance(entry.get("at_id"), str):
             raise ValueError(f"{path.name}: acceptance_tests entries need at_id")
+        at_id = entry["at_id"]
+        if not AT_ID_PATTERN.match(at_id):
+            raise ValueError(f"{path.name}: malformed at_id {at_id!r}")
+        if at_id in seen_ids:
+            raise ValueError(f"{path.name}: duplicate at_id {at_id!r}")
+        seen_ids.add(at_id)
         cases = entry.get("cases", [])
         if not isinstance(cases, list):
             raise ValueError(f"{path.name}: {entry['at_id']} cases must be a list")
@@ -202,6 +219,33 @@ def source_health_issues(report: dict[str, Any]) -> list[str]:
     if invalid_ids:
         issues.append(f"invalid_ids={invalid_ids!r} (malformed AT markers)")
     return issues
+
+
+def source_scope_warnings(path: Path, report: dict[str, Any]) -> list[str]:
+    """Warn when a numbered per-PRD report holds AT IDs from another PRD.
+
+    ``pytest --at-report`` records every ``at`` marker in the session
+    regardless of output filename, so an unscoped full-suite run into
+    ``at-001-report.json`` sweeps in ``AT-002-*`` and later IDs. Cross-report
+    nodeid merging remains supported, so out-of-scope IDs are surfaced as
+    warnings without changing the merge or exit status.
+    """
+    match = NUMBERED_REPORT_NAME_RE.match(path.name)
+    if match is None:
+        return []
+    prefix = f"AT-{match.group(1)}-"
+    foreign = sorted(
+        {
+            str(entry["at_id"])
+            for entry in report["acceptance_tests"]
+            if not entry["at_id"].startswith(prefix)
+        }
+    )
+    if not foreign:
+        return []
+    return [
+        f"{display_path(path)} contains AT IDs outside {prefix}*: " + ", ".join(foreign)
+    ]
 
 
 def merge_cases(
@@ -294,6 +338,11 @@ def aggregate(
         raise ValueError(f"no at-*-report.json files found in {reports_dir}")
     reports = [load_report(path) for path in sources]
     cases_by_at, conflicts = merge_cases(sources, reports)
+    scope_warnings = [
+        warning
+        for path, report in zip(sources, reports, strict=True)
+        for warning in source_scope_warnings(path, report)
+    ]
 
     required = list(required_ids)
     acceptance_tests = [
@@ -345,6 +394,7 @@ def aggregate(
         "status": overall,
         "sources": source_entries,
         "unhealthy_sources": unhealthy_sources,
+        "scope_warnings": scope_warnings,
         "required_at_ids": required,
         "missing_required_at_ids": missing_required,
         "summary": {
@@ -432,6 +482,8 @@ def main(argv: list[str] | None = None) -> int:
             f"Conflicts (highest-severity outcome kept): {len(combined['conflicts'])}"
         )
     print(f"Overall status: {combined['status']}")
+    for warning in combined["scope_warnings"]:
+        print(f"WARNING: {warning}", file=sys.stderr)
 
     unmet = (
         summary["failed"] > 0

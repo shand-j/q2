@@ -662,3 +662,159 @@ def test_empty_nodeid_is_input_error(repo_root: Path, tmp_path: Path) -> None:
     proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
     assert proc.returncode == 2
     assert "empty nodeid" in proc.stderr
+
+
+def test_out_of_scope_at_ids_warn_without_breaking_merge(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """An unscoped full-suite run into at-001-report.json warns on AT-002-* IDs
+    while still merging cross-report nodeids and passing when all ATs pass."""
+    by_prd: dict[str, dict[str, dict[str, str]]] = {}
+    for at_id in REQUIRED_IDS:
+        by_prd.setdefault(at_id[3:6], {})[at_id] = {
+            f"tests/synthetic/test_{at_id.lower()}.py::test_ok": "passed"
+        }
+    at002_id = next(at_id for at_id in REQUIRED_IDS if at_id.startswith("AT-002-"))
+
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    for prd_num, entries in by_prd.items():
+        polluted = dict(entries)
+        if prd_num == "001":
+            polluted[at002_id] = by_prd["002"][at002_id]
+        write_report(reports_dir / f"at-{prd_num}-report.json", polluted)
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 0, proc.stderr
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    assert combined["status"] == "passed"
+    assert combined["summary"]["passed"] == len(REQUIRED_IDS)
+    assert len(combined["scope_warnings"]) == 1
+    warning = combined["scope_warnings"][0]
+    assert "at-001-report.json" in warning
+    assert "outside AT-001-*" in warning
+    assert at002_id in warning
+    assert f"WARNING: {warning}" in proc.stderr
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    for prd_num, entries in by_prd.items():
+        write_report(clean_dir / f"at-{prd_num}-report.json", entries)
+    clean_proc = run_aggregator(repo_root, clean_dir, tmp_path / "clean.json")
+    assert clean_proc.returncode == 0, clean_proc.stderr
+    assert clean_proc.stderr == ""
+    clean_combined = json.loads((tmp_path / "clean.json").read_text(encoding="utf-8"))
+    assert clean_combined["scope_warnings"] == []
+
+
+def test_unnumbered_report_name_has_no_scope_warning(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(reports_dir / "at-synthetic-report.json", {**first, **second})
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    combined = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert combined["scope_warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "bad_at_id",
+    [
+        pytest.param("AT-001", id="missing-case-index"),
+        pytest.param("AT-1-01", id="short-prd-number"),
+        pytest.param("AT-001-1", id="short-case-index"),
+        pytest.param("AT-001-01-extra", id="trailing-suffix"),
+        pytest.param("bad-id", id="non-at-prefix"),
+        pytest.param("", id="empty-at-id"),
+    ],
+)
+def test_malformed_at_id_in_source_is_input_error(
+    repo_root: Path, tmp_path: Path, bad_at_id: str
+) -> None:
+    """Source at_id values must match AT-NNN-NN rather than silently becoming extras."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    write_report(
+        reports_dir / "at-001-report.json",
+        {bad_at_id: {"tests/synthetic/test_bad.py::test_bad": "passed"}},
+    )
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "malformed at_id" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_duplicate_at_id_in_source_is_input_error(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    target = reports_dir / "at-001-report.json"
+    write_report(target, {"AT-001-01": {"tests/synthetic/test_a.py::test_a": "passed"}})
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    doc["acceptance_tests"].append(
+        {
+            "at_id": "AT-001-01",
+            "cases": [
+                {"nodeid": "tests/synthetic/test_b.py::test_b", "outcome": "passed"}
+            ],
+        }
+    )
+    target.write_text(
+        json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "duplicate at_id" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_duplicate_required_at_ids_in_bundle_fail_closed(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    bundle_data = {
+        "prds": [
+            {"id": "PRD-001", "acceptance_tests": [{"id": "AT-001-01"}]},
+            {"id": "PRD-002", "acceptance_tests": [{"id": "AT-001-01"}]},
+        ],
+        "milestones": [
+            {"id": "M0", "prds": ["PRD-001"]},
+            {"id": "M1", "prds": ["PRD-002"]},
+        ],
+    }
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_text(yaml.safe_dump(bundle_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate acceptance test ids"):
+        AGG.load_required_at_ids(bundle)
+
+    proc = run_aggregator(
+        repo_root,
+        repo_root / FIXTURE_REPORTS,
+        tmp_path / "out.json",
+        "--bundle",
+        str(bundle),
+    )
+    assert proc.returncode == 2
+    assert "duplicate acceptance test ids" in proc.stderr
+
+
+def test_committed_at_001_report_contains_only_at_001_ids(repo_root: Path) -> None:
+    """Committed AT-001 evidence must hold AT-001-01..05 only (no AT-002-* leak)."""
+    report = json.loads(
+        (repo_root / "docs/release/at-001-report.json").read_text(encoding="utf-8")
+    )
+    assert [e["at_id"] for e in report["acceptance_tests"]] == [
+        f"AT-001-0{i}" for i in range(1, 6)
+    ]
+    assert report["status"] == "passed"
+    assert report["exit_status"] == 0
+    assert report["summary"]["invalid_ids"] == []
+    assert (
+        AGG.source_scope_warnings(repo_root / "docs/release/at-001-report.json", report)
+        == []
+    )

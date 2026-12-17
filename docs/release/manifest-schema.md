@@ -21,8 +21,13 @@ SHA-256 of the manifest file itself is meaningful.
 ## Build (release-time example)
 
 ```bash
-# 1. Produce the per-PRD AT reports on the release commit, then aggregate.
-uv run pytest --at-report=docs/release/at-001-report.json -q
+# 1. Produce the per-PRD AT reports on the release commit (scoped to each
+#    PRD's tests so foreign AT IDs do not leak into at-NNN-report.json), then
+#    aggregate. An unscoped full-suite run into at-001-report.json sweeps in
+#    AT-002-* and later IDs; aggregate_at_reports.py still merges them but
+#    emits stderr WARNINGs and records them in scope_warnings.
+uv run pytest tests/unit/contracts tests/unit/ofs --at-report=docs/release/at-001-report.json -q
+uv run pytest tests/unit/deployment --at-report=docs/release/at-002-report.json -q
 uv run python scripts/release/aggregate_at_reports.py
 
 # 2. Run the quality gates, capturing each exit code.
@@ -180,8 +185,18 @@ every conflict is recorded in `conflicts` (`kept` and `discarded` outcomes and
 sources). Per-AT status is recomputed from merged cases: `failed` if any case
 failed, else `passed` if any passed, else `skipped`; a required AT with no
 cases (absent or `cases: []`) is `missing` and listed in
-`missing_required_at_ids`. Case `nodeid` values must be non-empty strings and
-case `outcome` values must be strings in `{passed, failed, skipped}`.
+`missing_required_at_ids`. Entry `at_id` values must match `AT-[0-9]{3}-[0-9]{2}`
+and be unique within a report; case `nodeid` values must be non-empty strings
+and case `outcome` values must be strings in `{passed, failed, skipped}`.
+
+`pytest --at-report` records every `@pytest.mark.at` marker executed in the
+session regardless of the output filename. Each numbered `at-NNN-report.json`
+should therefore be generated from that PRD's scoped test selection. If a
+numbered report contains AT IDs outside `AT-NNN-*` (e.g. `AT-002-01` inside
+`at-001-report.json`), the aggregator still merges them — cross-report nodeid
+merging is supported — but prints a `WARNING:` line to stderr and lists the
+mismatch in the combined report's `scope_warnings` array so polluted per-PRD
+evidence is visible instead of silently masking a missing `at-NNN-report.json`.
 
 Source session health is gated in addition to per-case outcomes. A source
 report is recorded in `unhealthy_sources` (with `exit_status`, `status`,
@@ -195,9 +210,10 @@ The required M1 IDs are derived at runtime from
 milestones M0 and M1 (currently `AT-001-01..AT-001-05`,
 `AT-002-01..AT-002-04`, `AT-003-01..AT-003-05`, `AT-004-01..AT-004-05`,
 `AT-005-01..AT-005-05`, 24 total). Both `M0` and `M1` must be present in
-`milestones` with non-empty `prds` lists; a bundle missing either milestone
-fails closed. Required IDs are always listed in `acceptance_tests`; AT IDs
-outside the derived set are reported under `extra_acceptance_tests`.
+`milestones` with non-empty `prds` lists; a bundle missing either milestone or
+declaring duplicate AT IDs across the release scope fails closed. Required IDs
+are always listed in `acceptance_tests`; well-formed AT IDs outside the derived
+set are reported under `extra_acceptance_tests`.
 
 Exit codes:
 
@@ -214,10 +230,10 @@ Exit codes:
   `failed`/`partial` so unmet acceptance is visible in the artifact itself.
 - `2` — input error: unreadable/missing/malformed PRD bundle (required IDs
   are derived from it and fail closed, including missing/empty M0 or M1
-  milestones), no reports found, unreadable or excessively nested JSON, or
-  malformed report structure (including non-integer `exit_status`,
-  non-string-list `summary.invalid_ids`, empty `nodeid`, or unknown/non-string
-  `outcome`).
+  milestones or duplicate release-scope AT IDs), no reports found, unreadable
+  or excessively nested JSON, or malformed report structure (including
+  malformed or duplicate `at_id`, non-integer `exit_status`, non-string-list
+  `summary.invalid_ids`, empty `nodeid`, or unknown/non-string `outcome`).
 
 ## Offline verification (`--check`)
 
