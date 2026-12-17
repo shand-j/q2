@@ -214,3 +214,54 @@ def test_approaching_windows_deduplicates_monthly_entries() -> None:
     selected = approaching_windows(windows)
     assert len(selected) == 1
     assert selected[0].used_ratio == 0.90
+
+
+_QUOTA_REASON = (
+    "Paused after provider API error: You've reached your 5-hour usage limit"
+)
+
+
+@pytest.mark.parametrize(
+    "resume_records",
+    [
+        [{"type": "goal.update", "status": "active", "time": 1797369500000}],
+        [{"type": "turn.started", "time": 1797369500000}],
+        [{"type": "turn.prompt", "time": 1797369500000}],
+    ],
+    ids=["goal_update_active", "turn_started", "turn_prompt"],
+)
+def test_manual_pause_after_resume_is_not_misclassified_as_quota(
+    tmp_path: Path, session_factory: Any, resume_records: list[dict[str, Any]]
+) -> None:
+    """F3 regression: stale last_quota_error_* must be cleared when a goal
+    goes active again, so a later manual pause is not auto-resumed."""
+    records = [
+        {"type": "goal.create", "goalId": "g1", "time": 1797369344904},
+        {
+            "type": "turn.ended",
+            "reason": "error",
+            "error": {
+                "name": "APIProviderQuotaExhaustedError",
+                "message": _QUOTA_REASON,
+            },
+            "time": 1797369400000,
+        },
+        {
+            "type": "goal.update",
+            "status": "paused",
+            "reason": _QUOTA_REASON,
+            "time": 1797369401000,
+        },
+        *resume_records,
+        {
+            "type": "goal.update",
+            "status": "paused",
+            "reason": "Paused by user",
+            "time": 1797369600000,
+        },
+    ]
+    session_dir, session = session_factory(records=records)
+    snapshot = inspect_wire_jsonl(session_dir / "agents" / "main" / "wire.jsonl")
+    assert snapshot.status == "paused"
+    assert snapshot.is_quota_paused is False
+    assert detect_quota_pause(session, tmp_path / "sessions") is None

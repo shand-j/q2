@@ -157,6 +157,12 @@ def _apply_wire_record(snapshot: GoalSnapshot, record: dict[str, Any]) -> None:
             snapshot.status = status
             reason = record.get("reason")
             snapshot.reason = reason if isinstance(reason, str) else None
+            if status == "active":
+                # The goal resumed: a quota error from a previous pause is
+                # stale and must not classify a later manual pause.
+                snapshot.last_quota_error_at = None
+                snapshot.last_quota_error_message = None
+                snapshot.last_quota_type = QuotaType.UNKNOWN
         elif snapshot.status == "none":
             snapshot.status = "active"
         return
@@ -167,6 +173,12 @@ def _apply_wire_record(snapshot: GoalSnapshot, record: dict[str, Any]) -> None:
         if snapshot.status in ("paused", "blocked"):
             snapshot.status = "active"
             snapshot.reason = None
+        # New turn activity supersedes any quota error recorded for an
+        # earlier turn; a fresh quota error re-sets these fields at the next
+        # quota turn.ended.
+        snapshot.last_quota_error_at = None
+        snapshot.last_quota_error_message = None
+        snapshot.last_quota_type = QuotaType.UNKNOWN
         return
 
     if rec_type == "turn.ended":
