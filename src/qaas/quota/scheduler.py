@@ -44,6 +44,10 @@ logger = logging.getLogger(__name__)
 __all__ = ["FORBIDDEN_WORKSPACE_ROOTS", "QuotaScheduler", "compute_resume_time"]
 
 RESET_SUPERSEDE_TOLERANCE_SECONDS: Final[float] = 30.0
+FUTURE_SKEW_TOLERANCE_SECONDS: Final[float] = 300.0
+_TERMINAL_GOAL_STATES: Final[frozenset[str]] = frozenset(
+    {"complete", "cleared", "none"}
+)
 
 _ROLE_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
     (r"technical\s+delivery\s+manager|delivery-quota-recovery|\btdm\b", "tdm"),
@@ -134,9 +138,12 @@ class QuotaScheduler:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 self._role_map = {
-                    str(k): str(v)
+                    k.strip(): v.strip().lower()
                     for k, v in data.items()
-                    if isinstance(k, str) and isinstance(v, str) and v
+                    if isinstance(k, str)
+                    and isinstance(v, str)
+                    and k.strip()
+                    and v.strip()
                 }
             else:
                 self._role_map = {}
@@ -152,11 +159,12 @@ class QuotaScheduler:
         if session_id in role_map:
             return role_map[session_id]
         if session_id == os.environ.get("KIMI_CODE_SESSION_ID"):
-            return os.environ.get("KIMI_CODE_ROLE", "tdm")
+            env_role = os.environ.get("KIMI_CODE_ROLE", "tdm").strip().lower()
+            return env_role or "tdm"
         if session_dir is not None:
             inferred = self._infer_role_from_wire(session_dir)
             if inferred != "unknown":
-                return inferred
+                return inferred.strip().lower()
         return "unknown"
 
     @staticmethod
@@ -227,44 +235,58 @@ class QuotaScheduler:
         return env_sid is not None and session_id == env_sid
 
     @staticmethod
-    def _session_recency(session: SessionState) -> tuple[datetime, datetime]:
-        """Return a comparable ``(created_at, updated_at)`` recency key."""
+    def _normalize_role(role: str) -> str:
+        """Normalize a cloud role name for case-insensitive comparison."""
+        return role.strip().lower()
+
+    def _session_recency(self, session: SessionState) -> tuple[datetime, datetime, str]:
+        """Return a bounded ``(created_at, updated_at, session_id)`` recency key.
+
+        Implausible future timestamps (beyond ``FUTURE_SKEW_TOLERANCE_SECONDS``)
+        are discarded so a clock-stepped ``created_at`` cannot make a stale
+        session permanently supersede real newer sessions. Ties break
+        deterministically by ``session_id``.
+        """
         min_dt = datetime.min.replace(tzinfo=UTC)
-        created = parse_timestamp(session.created_at) or min_dt
-        updated = parse_timestamp(session.updated_at) or min_dt
-        return created, updated
+        max_plausible = self._utc_now() + timedelta(
+            seconds=FUTURE_SKEW_TOLERANCE_SECONDS
+        )
+        created = parse_timestamp(session.created_at)
+        if created is not None and created > max_plausible:
+            created = None
+        updated = parse_timestamp(session.updated_at)
+        if updated is not None and updated > max_plausible:
+            updated = None
+        return created or min_dt, updated or min_dt, session.session_id
 
     def _find_superseding_session(
         self, registry: Registry, session: SessionState
     ) -> SessionState | None:
-        """Find a newer active or live same-role session in the same workspace.
+        """Find the surviving same-role session in the same workspace, if any.
 
-        Only registered sessions with a known role in the same canonical
-        ``workspace_root`` can supersede a candidate. A live running session
-        always supersedes a non-running peer; otherwise an active session
-        supersedes a candidate at least as old as itself.
+        Only registered, non-terminal sessions with the same normalized role
+        and canonical ``workspace_root`` compete. A live running peer always
+        blocks a concurrent resume; otherwise only the newest non-terminal
+        peer (active or paused) survives, so two quota-paused peers never both
+        resume into duplicate agents.
         """
-        if not session.role or session.role == "unknown" or not session.workspace_root:
+        target_role = self._normalize_role(session.role)
+        if not target_role or target_role == "unknown" or not session.workspace_root:
             return None
         target_root = os.path.realpath(session.workspace_root)
         target_recency = self._session_recency(session)
         for other in registry.sessions.values():
             if other.session_id == session.session_id:
                 continue
-            if other.role != session.role or not other.workspace_root:
+            if (
+                self._normalize_role(other.role) != target_role
+                or not other.workspace_root
+            ):
                 continue
             if not self._is_registered_role(other.session_id):
                 continue
             if os.path.realpath(other.workspace_root) != target_root:
                 continue
-            if other.is_running or (
-                get_live_lock_holder(
-                    self.kimi_dir, other.session_id, other.workspace_root
-                )
-                is not None
-            ):
-                return other
-            other_active = other.goal_state == "active"
             other_wire = (
                 self.session_base_dir
                 / other.workspace_id
@@ -273,14 +295,22 @@ class QuotaScheduler:
                 / "main"
                 / "wire.jsonl"
             )
+            other_state = other.goal_state
             if other_wire.exists():
                 snapshot = inspect_wire_jsonl(other_wire)
-                if snapshot.status in ("complete", "cleared", "none"):
-                    continue
-                other_active = (
-                    snapshot.status == "active" and not snapshot.is_quota_paused
+                other_state = snapshot.status
+                if snapshot.status == "active" and snapshot.is_quota_paused:
+                    other_state = "paused"
+            if other_state in _TERMINAL_GOAL_STATES:
+                continue
+            if other.is_running or (
+                get_live_lock_holder(
+                    self.kimi_dir, other.session_id, other.workspace_root
                 )
-            if other_active and self._session_recency(other) >= target_recency:
+                is not None
+            ):
+                return other
+            if self._session_recency(other) > target_recency:
                 return other
         return None
 
@@ -643,7 +673,7 @@ class QuotaScheduler:
                 if superseder is not None:
                     self._cancel_job(
                         job,
-                        "superseded by newer active "
+                        "superseded by newer "
                         f"{session.role} session {superseder.session_id}",
                     )
 
@@ -716,6 +746,7 @@ class QuotaScheduler:
         now = self._utc_now()
         self._recover_interrupted_jobs(registry, now)
         server = self._ensure_server()
+        resumed_role_workspaces: set[tuple[str, str]] = set()
 
         for job in list(registry.jobs.values()):
             if job.status == ResumeStatus.BLOCKED:
@@ -759,8 +790,22 @@ class QuotaScheduler:
             if superseder is not None:
                 self._cancel_job(
                     job,
-                    "superseded by newer active "
+                    "superseded by newer "
                     f"{session.role} session {superseder.session_id}",
+                )
+                continue
+            role_key = (
+                self._normalize_role(session.role),
+                os.path.realpath(session.workspace_root),
+            )
+            if (
+                role_key[0]
+                and role_key[0] != "unknown"
+                and (role_key in resumed_role_workspaces)
+            ):
+                self._cancel_job(
+                    job,
+                    f"role {role_key[0]} already resumed in {role_key[1]} this tick",
                 )
                 continue
 
@@ -814,6 +859,11 @@ class QuotaScheduler:
             ):
                 job.status = ResumeStatus.SUCCEEDED
                 job.next_retry_at = None
+                session.goal_state = "active"
+                session.updated_at = finished_at.isoformat()
+                session.is_running = bool(job.result.get("left_running"))
+                if role_key[0] and role_key[0] != "unknown":
+                    resumed_role_workspaces.add(role_key)
                 if self.notifier is not None:
                     self.notifier.notify_recovered(
                         event_id=job.job_id,

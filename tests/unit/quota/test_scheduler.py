@@ -1165,3 +1165,190 @@ def test_b6b_run_due_jobs_refuses_unregistered_role(
     assert executor.calls == []
     assert job.status == ResumeStatus.CANCELLED
     assert "not a registered role" in job.result["cancel_reason"]
+
+
+def _paused_records(created_ms: int, pause_ms: int) -> list[dict[str, Any]]:
+    return [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": created_ms},
+        {
+            "type": "goal.create",
+            "goalId": "g1",
+            "objective": "lead",
+            "time": created_ms,
+        },
+        {
+            "type": "turn.ended",
+            "reason": "failed",
+            "error": {
+                "name": "APIProviderQuotaExhaustedError",
+                "message": "You've reached your 5-hour usage limit",
+            },
+            "time": pause_ms - 1000,
+        },
+        {
+            "type": "goal.update",
+            "status": "paused",
+            "reason": "Paused after provider API error: 5-hour usage limit",
+            "time": pause_ms,
+        },
+    ]
+
+
+def test_p1_two_paused_same_role_sessions_only_newest_executes(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """P1/B-1 regression: two quota-paused Leads in one workspace must not
+    both resume; only the newest paused survivor is scheduled and executed."""
+    shared = tmp_path / "workspaces" / "shared-q2"
+    session_factory(
+        "s_old",
+        workspace_root=shared,
+        records=_paused_records(1797369344904, 1797369990010),
+        created_at="2026-12-15T21:15:44.904000+00:00",
+    )
+    session_factory(
+        "s_new",
+        workspace_root=shared,
+        records=_paused_records(1797460000000, 1797470000000),
+        created_at="2026-12-16T22:26:40+00:00",
+    )
+    _write_roles(tmp_path / ".kimi-code", {"s_old": "lead", "s_new": "lead"})
+    executor = FakeExecutor()
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 1.0, "2026-12-17T12:00:00Z", "limit5h"
+            )
+        ],
+    )
+    now = datetime(2026, 12, 17, 12, 5, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: now)
+
+    scheduler.tick()
+
+    registry = load_registry(scheduler.registry_path)
+    assert executor.calls == ["s_new"]
+    by_session = {job.session_id: job.status for job in registry.jobs.values()}
+    assert by_session.get("s_old") is not ResumeStatus.SUCCEEDED
+    assert by_session.get("s_new") == ResumeStatus.SUCCEEDED
+    assert [n["session_id"] for n in notifier.scheduled] == ["s_new"]
+    assert [n["session_id"] for n in notifier.recovered] == ["s_new"]
+
+
+def test_p1_preexisting_due_jobs_for_two_paused_peers_cancel_older_at_execute(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """Even if both peers already hold due jobs, only the newest runs."""
+    shared = tmp_path / "workspaces" / "shared-q2"
+    _, old = session_factory(
+        "s_old",
+        workspace_root=shared,
+        records=_paused_records(1797369344904, 1797369990010),
+        created_at="2026-12-15T21:15:44.904000+00:00",
+    )
+    _, new = session_factory(
+        "s_new",
+        workspace_root=shared,
+        records=_paused_records(1797460000000, 1797470000000),
+        created_at="2026-12-16T22:26:40+00:00",
+    )
+    _write_roles(tmp_path / ".kimi-code", {"s_old": "lead", "s_new": "lead"})
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    for sess in (old, new):
+        sess.role = "lead"
+        sess.goal_state = "paused"
+        sess.is_running = False
+    registry = Registry(sessions={"s_old": old, "s_new": new})
+    job_old = _due_job(scheduler, registry, "s_old")
+    job_new = _due_job(scheduler, registry, "s_new")
+
+    scheduler._run_due_jobs(registry)
+
+    assert executor.calls == ["s_new"]
+    assert job_old.status == ResumeStatus.CANCELLED
+    assert "superseded" in job_old.result["cancel_reason"]
+    assert job_new.status == ResumeStatus.SUCCEEDED
+
+
+def test_b1_future_created_at_ignored_in_favor_of_updated_at(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """B-1 skewed clock: a paused session with a 2030 header created_at must
+    not supersede a genuinely newer active session from 2026."""
+    shared = tmp_path / "workspaces" / "shared-q2"
+    session_factory(
+        "old_paused",
+        workspace_root=shared,
+        records=_paused_records(1893456000000, 1797369990010),
+        created_at="2030-01-01T00:00:00+00:00",
+    )
+    session_factory(
+        "new_active",
+        workspace_root=shared,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-17T10:00:00+00:00",
+    )
+    _write_roles(tmp_path / ".kimi-code", {"old_paused": "lead", "new_active": "lead"})
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 0.92, "2026-12-17T12:00:00Z", "limit5h"
+            )
+        ],
+    )
+    now = datetime(2026, 12, 17, 12, 5, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: now)
+
+    scheduler.tick()
+
+    registry = load_registry(scheduler.registry_path)
+    target_ids = {job.session_id for job in registry.jobs.values()}
+    assert "old_paused" not in target_ids
+    assert "old_paused" not in executor.calls
+
+
+def test_b1_missing_created_at_uses_updated_at_and_roles_are_case_insensitive(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    shared = tmp_path / "workspaces" / "shared-q2"
+    _, old = session_factory(
+        "s_old",
+        workspace_root=shared,
+        fixture="wire_quota_paused.jsonl",
+        git_remote=None,
+    )
+    _, new = session_factory(
+        "s_new",
+        workspace_root=shared,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        git_remote=None,
+    )
+    _write_roles(tmp_path / ".kimi-code", {"s_old": " lead ", "s_new": "Lead"})
+    scheduler = _make_scheduler(tmp_path)
+    old.role = " lead "
+    old.goal_state = "paused"
+    old.created_at = None
+    old.updated_at = "2026-12-17T09:00:00+00:00"
+    new.role = "Lead"
+    new.goal_state = "active"
+    new.created_at = None
+    new.updated_at = "2026-12-17T10:30:00+00:00"
+    registry = Registry(sessions={"s_old": old, "s_new": new})
+
+    superseder = scheduler._find_superseding_session(registry, old)
+    assert superseder is not None
+    assert superseder.session_id == "s_new"
+    assert scheduler._resolve_role("s_new") == "lead"
