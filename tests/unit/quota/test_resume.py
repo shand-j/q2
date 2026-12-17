@@ -510,6 +510,107 @@ for line in sys.stdin:
     assert not sigterm_file.exists(), "verified-active turn was SIGTERM'd"
 
 
+def test_pty_fast_settled_turn_sends_exit_without_waiting_settle_timeout(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """A turn that starts and completes within one poll batch must be
+    recognized as settled immediately and exited cleanly."""
+    session_dir, session = session_factory(fixture="wire_quota_paused.jsonl")
+    wire = session_dir / "agents" / "main" / "wire.jsonl"
+    fake = _make_script(
+        tmp_path / "fast-turn-kimi",
+        f"""
+import sys
+wire = {str(wire)!r}
+sys.stdout.write("\\nREADY\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    cmd = line.strip()
+    if cmd == "/goal resume":
+        with open(wire, "a") as fh:
+            fh.write(
+                '{{"type": "goal.update", "status": "active", '
+                '"time": 1797372000000}}\\n'
+            )
+            fh.write(
+                '{{"type": "turn.ended", "reason": "completed", '
+                '"time": 1797372001000}}\\n'
+            )
+            fh.flush()
+    elif cmd == "/exit":
+        sys.exit(0)
+""",
+    )
+    executor = ResumeExecutor(
+        fake,
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        timeout_seconds=3.0,
+        verify_timeout_seconds=1.0,
+        turn_settle_timeout_seconds=0.25,
+        poll_interval_seconds=0.05,
+    )
+    result = executor.run(session)
+    assert result["verified"] is True, result
+    assert result["returncode"] == 0, result
+    assert "left_running" not in result, result
+
+
+def test_pty_left_running_turn_is_reaped_after_natural_exit(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """When a verified turn outlives the settle budget, the TUI is left
+    running unharmed and reaped (no zombie / fd leak) once it exits."""
+    session_dir, session = session_factory(fixture="wire_quota_paused.jsonl")
+    wire = session_dir / "agents" / "main" / "wire.jsonl"
+    pid_file = tmp_path / "tui_pid.txt"
+    fake = _make_script(
+        tmp_path / "long-turn-kimi",
+        f"""
+import os, sys, time
+wire = {str(wire)!r}
+with open({str(pid_file)!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+sys.stdout.write("\\nREADY\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.strip() == "/goal resume":
+        with open(wire, "a") as fh:
+            fh.write(
+                '{{"type": "goal.update", "status": "active", '
+                '"time": 1797372000000}}\\n'
+            )
+            fh.flush()
+        time.sleep(0.6)
+        with open(wire, "a") as fh:
+            fh.write(
+                '{{"type": "turn.ended", "reason": "completed", '
+                '"time": 1797372001000}}\\n'
+            )
+            fh.flush()
+        sys.exit(0)
+""",
+    )
+    executor = ResumeExecutor(
+        fake,
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        timeout_seconds=2.0,
+        verify_timeout_seconds=1.0,
+        turn_settle_timeout_seconds=0.2,
+        poll_interval_seconds=0.02,
+    )
+    result = executor.run(session)
+    assert result["verified"] is True, result
+    assert result["left_running"] is True, result
+    assert result["returncode"] == 0, result
+    child_pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 2.0
+    while Path(f"/proc/{child_pid}").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not Path(f"/proc/{child_pid}").exists(), "left-running TUI was not reaped"
+
+
 def test_pty_redacts_secrets_in_child_output(
     tmp_path: Path, session_factory: Any
 ) -> None:

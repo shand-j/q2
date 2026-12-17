@@ -14,6 +14,7 @@ import signal
 import struct
 import subprocess
 import termios
+import threading
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -147,8 +148,10 @@ class ResumeExecutor:
     only after streaming settles, and gives the TUI ``exit_grace_seconds`` to
     exit before terminating the now-idle process group. If the turn is still
     active when the settle budget expires, the verified TUI is left running
-    (it holds its own single-writer session lock) and the result reports
-    ``left_running`` with ``verified`` success.
+    (it holds its own single-writer session lock, keeping its PTY master open
+    so it never receives SIGHUP) and the result reports ``left_running`` with
+    ``verified`` success; a background daemon thread reaps the child and
+    closes the master once the TUI exits naturally.
     """
 
     def __init__(
@@ -402,6 +405,14 @@ class ResumeExecutor:
             proc.kill()
             proc.wait()
 
+    @staticmethod
+    def _reap_detached(proc: subprocess.Popen[bytes], master_fd: int) -> None:
+        """Reap a left-running TUI after natural exit and close its PTY master."""
+        with contextlib.suppress(Exception):
+            proc.wait()
+        with contextlib.suppress(OSError):
+            os.close(master_fd)
+
     def _drain_available(
         self,
         selector: selectors.BaseSelector,
@@ -513,9 +524,7 @@ class ResumeExecutor:
                             settle_deadline = (
                                 time.monotonic() + self.turn_settle_timeout_seconds
                             )
-                        elif (
-                            verified and not settled and _is_turn_settled_record(record)
-                        ):
+                        if verified and not settled and _is_turn_settled_record(record):
                             settled = True
                     if settled and not exit_sent:
                         with contextlib.suppress(OSError):
@@ -562,7 +571,13 @@ class ResumeExecutor:
             self._drain_available(selector, master_fd, chunks, total)
         finally:
             selector.close()
-        if not left_running:
+        if left_running:
+            threading.Thread(
+                target=self._reap_detached,
+                args=(proc, master_fd),
+                daemon=True,
+            ).start()
+        else:
             with contextlib.suppress(OSError):
                 os.close(master_fd)
 
