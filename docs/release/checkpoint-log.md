@@ -1,7 +1,7 @@
 # Railway-First M0/M1 Checkpoint Log (`shand-j/q2`)
 
 Repository: `https://github.com/shand-j/q2`  
-Current `origin/main`: `7194721` (PR [#27](https://github.com/shand-j/q2/pull/27), PRD-002 Railway IaC merged 2026-12-16)  
+Current `origin/main`: `fda5c47` (PR [#32](https://github.com/shand-j/q2/pull/32) sandbox-broker CI tests and PR [#39](https://github.com/shand-j/q2/pull/39) deployment rollback flag-guard merged 2026-12-17, on top of PR #27 PRD-002 Railway IaC `7194721` merged 2026-12-16)  
 Integration branch: `delivery/m1-lead-integration`  
 Coordination issue: [#25 — Scale cloud delivery to parallel specialist agents](https://github.com/shand-j/q2/issues/25)  
 Completed M0 issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2) (`Done`)
@@ -102,7 +102,7 @@ Recorded by the Integration, Backlog & Release owner (branch `delivery/m1-lead-i
 
 Delivery tracking docs (`m1-readiness.md`, `prd-issue-map.json`, `backlog-validation.json`) drifted from verified reality after the 2026-12-16 merge wave. Recovered state:
 
-- **Merged on `main`:** PR #17 (backlog bootstrap), #19 (spike/railway-feasibility at `fb9c163`, head `341f99e` — R1–R4 remediation commits present; **no QA approval of the merged head recorded on GitHub**, retrospective QA in flight under #16), #20 (PRD-001 at `fa8c233`), #26 (delivery/m1-integration at `4ac4aad`), #27 (PRD-002 Railway IaC at `7194721`, head `e6e2325` — issue #3 intentionally left open pending live AT-002).
+- **Merged on `main`:** PR #17 (backlog bootstrap), #19 (spike/railway-feasibility at `fb9c163`, head `341f99e` — R1–R4 remediation commits present; **no QA approval of the merged head recorded as a PR review on GitHub**; retrospective QA of the spike head **landed on #19 at 2026-12-16T19:18:44Z with verdict PASS-WITH-GAPS** — tree unchanged on `main` @ `7194721` at review time, R1–R4 verified fixed with executed proofs, two non-blocking gaps: no committed unit regression test for the exit-21 protected-env path, and the single-active-`run-bounded.sh`-per-UID constraint the M1 broker must serialize or cgroup), #20 (PRD-001 at `fa8c233`), #26 (delivery/m1-integration at `4ac4aad`), #27 (PRD-002 Railway IaC at `7194721`, head `e6e2325` — merged with green CI, sole QA review REQUEST CHANGES at `e6e2325`; no QA approval of the merged head on record; issue #3 intentionally left open pending live AT-002; PR #39 merged 2026-12-17T12:16Z fixing part of HIGH-3).
 - **Map data fixes:** RAILWAY-SPIKE PR #19 recorded `OPEN` → `MERGED`; PRD-002 `development.pull_requests` populated with PR #27 `MERGED`; open PRs #28/#29 added to `coordination.open_pull_requests`.
 - **Validator:** `scripts/delivery/validate_backlog.py` now skips the two Project 5 live checks (with recorded reason) only when the GitHub token lacks the `read:project` scope — an auth capability gap in this sandbox, not data drift. With a scoped token they still run fully. Result: **12 passed, 0 failed, 2 skipped (exit 0)**.
 
@@ -123,17 +123,17 @@ Delivery tracking docs (`m1-readiness.md`, `prd-issue-map.json`, `backlog-valida
 | 2 | Integration, Backlog & Release owner | `delivery/m1-lead-integration` | This sync + checkpoint |
 | 3 | PRD-002 Railway IaC owner | #27 merged `7194721` | Code merged; AT-002 live gates blocked on `RAILWAY_TOKEN` |
 | 4 | PRD-003 Temporal + persistence owner | `feat/prd-003-temporal` | New implementation in flight; no PR yet |
-| 5 | PRD-004 Sandbox broker owner | #29 `17fe234` | Open, CI green, QA + Lead approved at `17fe234`; merge blocked on Copilot `ACTOR_INELIGIBLE`, PRD-003 implementation, and live spike #16 gates |
-| 6 | PRD-005 Evidence owner | #28 `460aeb7` | Open, CI green, QA + Lead approved (fix for pytest basename collision landed); merge blocked on Copilot `ACTOR_INELIGIBLE` |
-| 7 | Spike #16 remediation owner | #19 merged `fb9c163` | R1–R4 merged but QA approval of head `341f99e` unrecorded; retrospective QA in flight; live `SPIKE-01..12` blocked |
-| 8 | Quota-recovery owner | #24 `ff9dd56` | QA changes requested (B1 SIGHUP exit 129 et al.), fix in flight |
-| 9 | Lark collaboration owner | #18 `409d6f7` | QA-approved, Lead-reviewed; held for CI + Copilot |
-| 10 | Lark event-router owner | #23 `716a510` | QA-approved at `7779fe4e` and re-approved at `716a510` (2026-12-16T19:14Z, no blocking findings); merge blocked on live group scope + Copilot |
-| 11 | Independent QA/security reviewer | read-only reviews | Retrospective QA of spike head via #16; PR #33 review returned REQUEST CHANGES (fixed in this branch) |
+| 5 | PRD-004 Sandbox broker owner | #29 `17fe234` | Open, CI green, QA + Lead approved at `17fe234`; merge held on PRD-003 implementation, live spike #16 gates, and issue #40 peer review |
+| 6 | PRD-005 Evidence owner | #28 `460aeb7` | Open, CI green, QA + Lead approved (fix for pytest basename collision landed); merge held on PRD-003/live spike #16 gates and issue #40 peer review |
+| 7 | Spike #16 remediation owner | #19 merged `fb9c163` | R1–R4 merged; QA PR-review approval of head `341f99e` unrecorded (3× REQUEST CHANGES), but retrospective QA landed on #19 at 2026-12-16T19:18:44Z: **PASS-WITH-GAPS** (two non-blocking gaps); live `SPIKE-01..12` blocked |
+| 8 | Quota-recovery owner | #24 `7da8b2c` | CI green at `7da8b2c`; remediation pushed (disposition 2026-12-16T03:08Z) for QA REQUEST CHANGES at `4f85d47a` (F1 PTY-fallback SIGTERM + F2/F3 state defects); awaiting independent QA re-review |
+| 9 | Lark collaboration owner | #18 `0954deb` | CI green at `0954deb`; QA APPROVE (2026-12-17T12:13Z) + Lead APPROVE (2026-12-17T12:23Z) at `0954deb`; prior `409d6f7` approvals stale; held on issue #40 peer review + live Lark qualification |
+| 10 | Lark event-router owner | #23 `716a510` | QA-approved at `7779fe4e` and re-approved at `716a510` (2026-12-16T19:14Z, no blocking findings); merge blocked on live group scope + app publish; awaiting Lead exact-head review + issue #40 peer review |
+| 11 | Independent QA/security reviewer | read-only reviews | Retrospective QA of spike head landed on #19 at 2026-12-16T19:18:44Z (PASS-WITH-GAPS); PR #33 re-reviews returned REQUEST CHANGES (corrections landing in this branch) |
 | 12 | Acceptance harness + release manifest tooling owner | tooling branches | In flight under Lead orchestration |
 
 ### Current Release Blockers
 
 1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); AT-002/003/004/005 live gates, rehearsals, and M1 sign-off blocked. No live Railway evidence exists or is claimed. Protected `coglabs` website untouched.
-2. **Copilot `ACTOR_INELIGIBLE` seat blocker:** repo collaborators verified (`gh api repos/shand-j/q2/collaborators` — no Copilot reviewer seat); `reviewRequests` verified empty on #29. Merge gate blocked on every PR until the CTO/seat admin resolves it.
-3. **Open PRs needing fixes/QA:** #24 (QA changes requested, fix in flight), #23 (QA-approved at `7779fe4e` and re-approved at `716a510`; merge blocked on live group scope + Copilot), #18 (approved, held for CI + Copilot), #29 (CI green, QA + Lead approved at `17fe234`; held for Copilot + PRD-003 + live spike #16 gates), #28 (CI green at `460aeb7`, QA + Lead approved; held for Copilot).
+2. **Review gate set per issue #40** (Copilot retired 2026-12-17, never a blocker): every merge requires independent developer peer review + independent QA/security review + Technical Lead review of the exact head + green required checks + disposition of every finding.
+3. **Open PRs needing fixes/QA:** #24 (CI green at `7da8b2c`; remediation pushed, awaiting independent QA re-review), #23 (QA-approved at `7779fe4e` and re-approved at `716a510`; merge blocked on live group scope + app publish, then Lead + peer review per #40), #18 (CI green at `0954deb`; QA + Lead approved at `0954deb`; held on #40 peer review + live Lark qualification), #29 (CI green, QA + Lead approved at `17fe234`; held on PRD-003 + live spike #16 gates + #40 peer review), #28 (CI green at `460aeb7`, QA + Lead approved; held on PRD-003/live spike #16 gates + #40 peer review).
