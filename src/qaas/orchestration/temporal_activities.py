@@ -1,0 +1,1026 @@
+"""Policy-checked Temporal activities backed by the ledger (FR-003-03..08)."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+from qaas.contracts.adapter_spi import AdapterError, IdempotencyIdentity
+from qaas.contracts.canonical import (
+    canonical_sha256,
+    compute_shard_idempotency_key,
+    compute_shard_key,
+)
+from qaas.contracts.common import ErrorClass, RunState, ShardStatus
+from qaas.contracts.models import InstanceConfig, RunSpec
+from qaas.orchestration.budgets import BudgetEnforcer
+from qaas.orchestration.db import OrchestrationStore
+from qaas.orchestration.errors import (
+    BudgetExceededError,
+    FailClosedError,
+    OrchestrationError,
+    RepeatedFailureSignatureError,
+    UnknownOutcomeError,
+)
+from qaas.orchestration.ledger import SideEffectLedger
+from qaas.orchestration.models import (
+    BudgetUsage,
+    Clock,
+    CredentialRecord,
+    RunRecord,
+    ShardPhase,
+    ShardState,
+    SideEffectKind,
+    SideEffectRecord,
+    SideEffectState,
+    WaitKind,
+    WaitRecord,
+    WaitTimeoutAction,
+    deterministic_id,
+    shift_iso,
+)
+from qaas.orchestration.ports import EffectOutcome, EffectProvider
+from qaas.orchestration.reconcile import (
+    TERMINAL_STATES,
+    OrchestrationReconciler,
+    terminate_and_cleanup_shard,
+)
+from qaas.orchestration.retry import FailureSignatureGuard, RetryClassifier
+from qaas.orchestration.state import RunStateService
+from qaas.orchestration.telemetry import OrchestrationTelemetry
+
+_POLICY_VERSION = "1.1.0"
+
+
+@dataclass
+class ActivityDeps:
+    """Dependencies injected into the Temporal activity worker."""
+
+    instance_config: InstanceConfig
+    store: OrchestrationStore
+    state: RunStateService
+    ledger: SideEffectLedger
+    budgets: BudgetEnforcer
+    retry: RetryClassifier
+    signatures: FailureSignatureGuard
+    provider: EffectProvider
+    reconciler: OrchestrationReconciler
+    telemetry: OrchestrationTelemetry
+    clock: Clock
+
+
+def _heartbeat(*details: Any) -> None:
+    if activity.in_activity():
+        activity.heartbeat(*details)
+
+
+def _non_retryable(exc: OrchestrationError) -> ApplicationError:
+    return ApplicationError(str(exc), type=exc.code, non_retryable=True)
+
+
+class OrchestrationActivities:
+    """Temporal activity implementations; no test commands run in workers."""
+
+    def __init__(self, deps: ActivityDeps) -> None:
+        """Bind activities to the instance-scoped orchestration dependencies."""
+        self._deps = deps
+
+    @property
+    def instance_id(self) -> str:
+        """Return the engagement instance this worker serves."""
+        return self._deps.instance_config.instance_id
+
+    async def _load_run(self, run_id: str) -> RunRecord:
+        run = await self._deps.store.get_run(self.instance_id, run_id)
+        if run is None:
+            msg = f"unknown run {run_id}"
+            raise ApplicationError(msg, type="run_not_found", non_retryable=True)
+        return run
+
+    def _check_cancelled(self, run: RunRecord) -> None:
+        if run.cancel_requested or run.state == RunState.CANCELLED:
+            raise ApplicationError(
+                "run cancelled; no new external effects permitted",
+                type="cancelled",
+                non_retryable=True,
+            )
+        if run.dormant:
+            raise ApplicationError(
+                "run dormant; awaiting explicit replay",
+                type="run_dormant",
+                non_retryable=True,
+            )
+
+    async def _active_sandbox_count(self) -> int:
+        active = await self._deps.provider.list_active_resources(
+            instance_id=self.instance_id
+        )
+        return len(active.sandbox_vm_ids)
+
+    async def _active_shard_count(self, run_id: str) -> int:
+        shards = await self._deps.store.list_shards(self.instance_id, run_id)
+        return sum(
+            1
+            for s in shards
+            if s.phase in (ShardPhase.PROVISIONING, ShardPhase.RUNNING)
+        )
+
+    def _dispatch_error(
+        self,
+        outcome: EffectOutcome,
+        *,
+        attempt: int,
+        identity: IdempotencyIdentity,
+    ) -> ApplicationError:
+        error = outcome.error or AdapterError(
+            error_class=ErrorClass.UNKNOWN,
+            code="provider_error",
+            message="provider returned an unclassified failure",
+            retryable=False,
+            outcome_unknown=True,
+        )
+        decision = self._deps.retry.classify(
+            error_class=error.error_class,
+            attempt=attempt,
+            effect_dispatched=error.outcome_unknown,
+            agents_enabled=False,
+            identity=identity,
+        )
+        return ApplicationError(
+            error.message,
+            type=error.error_class.value,
+            non_retryable=not decision.retryable,
+        )
+
+    async def _run_effect(
+        self,
+        *,
+        run: RunRecord,
+        kind: SideEffectKind,
+        identity: IdempotencyIdentity,
+        request_digest: str,
+        previous_effect_id: str | None = None,
+        call: Any,
+    ) -> tuple[SideEffectRecord, EffectOutcome | None]:
+        """Reserve in ledger, dispatch once if needed, and record outcome."""
+        _heartbeat({"phase": "begin", "kind": kind.value, "run_id": run.run_id})
+        try:
+            record, dispatch = await self._deps.ledger.begin(
+                instance_id=self.instance_id,
+                run_id=run.run_id,
+                kind=kind,
+                identity=identity,
+                request_sha256=request_digest,
+                previous_effect_id=previous_effect_id,
+            )
+        except UnknownOutcomeError as exc:
+            raise _non_retryable(exc) from exc
+        except (FailClosedError, BudgetExceededError) as exc:
+            raise _non_retryable(exc) from exc
+
+        if not dispatch:
+            if record.state == SideEffectState.IN_FLIGHT:
+                reconciled = await self._deps.reconciler.reconcile_effect(
+                    instance_id=self.instance_id,
+                    effect_id=record.effect_id,
+                    reason="activity_reentry_after_worker_restart",
+                )
+                if reconciled.state == SideEffectState.RECONCILED:
+                    return reconciled, EffectOutcome(
+                        state="succeeded",
+                        provider_handle=reconciled.provider_handle,
+                        result=reconciled.result or {},
+                    )
+                raise ApplicationError(
+                    "effect in flight on another worker; retry after lease expiry",
+                    type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                )
+            if record.result and record.result.get("reconcile_applied") is False:
+                raise ApplicationError(
+                    "original request not applied; linked attempt required",
+                    type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                    non_retryable=True,
+                )
+            return record, None
+
+        outcome: EffectOutcome = await call()
+        if outcome.state == "succeeded":
+            saved = await self._deps.ledger.succeed(
+                instance_id=self.instance_id,
+                effect_id=record.effect_id,
+                provider_handle=outcome.provider_handle,
+                result=outcome.result,
+            )
+            return saved, outcome
+        if outcome.state == "unknown":
+            error = outcome.error or AdapterError(
+                error_class=ErrorClass.UNKNOWN,
+                code="provider_timeout",
+                message="provider timed out after possible application",
+                retryable=False,
+                outcome_unknown=True,
+            )
+            await self._deps.ledger.mark_unknown(
+                instance_id=self.instance_id,
+                effect_id=record.effect_id,
+                error=error,
+            )
+            raise ApplicationError(
+                error.message, type=ErrorClass.UNKNOWN.value, non_retryable=True
+            )
+        if outcome.error is not None:
+            await self._deps.ledger.fail(
+                instance_id=self.instance_id,
+                effect_id=record.effect_id,
+                error=outcome.error,
+            )
+        raise self._dispatch_error(outcome, attempt=identity.attempt, identity=identity)
+
+    @activity.defn(name="orchestration.policy_check")
+    async def policy_check(self, run_id: str) -> str:
+        """Validate deterministic M0/M1 policy and transition REQUESTED."""
+        run = await self._load_run(run_id)
+        if run.state != RunState.REQUESTED:
+            return run.state.value
+
+        spec = RunSpec.model_validate(run.run_spec)
+        cfg = self._deps.instance_config
+        denial: str | None = None
+        if cfg.feature_flags.agent_authoring or spec.authoring_profile is not None:
+            denial = "agent authoring is disabled in M0/M1"
+        elif not cfg.feature_flags.deterministic_execution:
+            denial = "deterministic_execution flag is disabled"
+        elif spec.resources.resolved_model_budget_usd > 0 and not (
+            cfg.inference_profile.enabled
+        ):
+            denial = "model budget requested while inference is disabled"
+        else:
+            policy_ids = {p.policy_id for p in cfg.network_policy.egress_policies}
+            if spec.environment.resolved_egress_policy_ref not in policy_ids:
+                denial = "unknown egress policy reference"
+
+        if denial is not None:
+            await self._deps.state.transition(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                to_state=RunState.REJECTED,
+                actor="policy_service",
+                causation_id=f"{run.causation_id}:policy_denied",
+                policy_version=run.policy_version,
+            )
+            await self._deps.store.append_audit(
+                instance_id=self.instance_id,
+                actor="policy_service",
+                roles=["policy_service"],
+                action="run.start_deterministic",
+                target_id=run_id,
+                outcome="denied",
+                reason=denial,
+                request_digest=run.input_digest,
+                occurred_at=self._deps.clock.now_iso(),
+            )
+            return RunState.REJECTED.value
+
+        record = await self._deps.state.transition(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            to_state=RunState.POLICY_CHECKED,
+            actor="policy_service",
+            causation_id=f"{run.causation_id}:policy_admitted",
+            policy_version=run.policy_version,
+        )
+        return record.to_state.value
+
+    @activity.defn(name="orchestration.check_capacity")
+    async def check_capacity(self, run_id: str, attempt: int) -> bool:
+        """Check sandbox/shard capacity before provisioning."""
+        run = await self._load_run(run_id)
+        if run.cancel_requested:
+            return False
+        if run.state != RunState.POLICY_CHECKED:
+            return run.state == RunState.PROVISIONING
+
+        spec = RunSpec.model_validate(run.run_spec)
+        limits = self._deps.budgets.limits_for_run(
+            run_spec=spec,
+            instance_config=self._deps.instance_config,
+            started_at=run.created_at,
+        )
+        usage = BudgetUsage(
+            active_instance_sandboxes=await self._active_sandbox_count(),
+            active_shards=await self._active_shard_count(run_id),
+            requested_concurrency=1,
+        )
+        decision = self._deps.budgets.check(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            limits=limits,
+            usage=usage,
+            kind=SideEffectKind.SANDBOX_CREATE,
+        )
+        if decision.allowed:
+            await self._deps.state.transition(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                to_state=RunState.PROVISIONING,
+                actor="temporal",
+                causation_id=f"{run.causation_id}:capacity_available:{attempt}",
+                policy_version=run.policy_version,
+            )
+            return True
+        if (
+            any(
+                dim in decision.exhausted
+                for dim in ("concurrency", "instance_sandbox_concurrency")
+            )
+            and "deadline" not in decision.exhausted
+        ):
+            await self._deps.state.transition(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                to_state=RunState.WAITING_CAPACITY,
+                actor="temporal",
+                causation_id=f"{run.causation_id}:capacity_exhausted:{attempt}",
+                policy_version=run.policy_version,
+            )
+            return False
+        await self._deps.state.transition(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            to_state=RunState.FAILED,
+            actor="temporal",
+            causation_id=f"{run.causation_id}:policy_prerequisite_failed:{attempt}",
+            policy_version=run.policy_version,
+        )
+        return False
+
+    @activity.defn(name="orchestration.open_wait")
+    async def open_wait(
+        self,
+        run_id: str,
+        kind: str,
+        timeout_seconds: int,
+        on_timeout: str,
+        resume_state: str,
+    ) -> str:
+        """Open a durable approval/capacity wait holding zero VM resources."""
+        run = await self._load_run(run_id)
+        wait_kind = WaitKind(kind)
+        now = self._deps.clock.now_iso()
+
+        # Release any pre-wait sandbox allocation so waits never hold VMs.
+        for shard in await self._deps.store.list_shards(self.instance_id, run_id):
+            if shard.sandbox_vm_id or shard.credential_id:
+                await terminate_and_cleanup_shard(
+                    store=self._deps.store,
+                    ledger=self._deps.ledger,
+                    provider=self._deps.provider,
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    attempt=shard.attempt,
+                    shard_id=shard.shard_id,
+                    reason="release_resources_for_durable_wait",
+                    term_grace_seconds=0,
+                    cancelled=False,
+                    now=now,
+                )
+
+        wait_id = deterministic_id(
+            "wait", self.instance_id, run_id, kind, str(run.version)
+        )
+        wait = WaitRecord(
+            wait_id=wait_id,
+            instance_id=self.instance_id,
+            run_id=run_id,
+            kind=wait_kind,
+            opened_at=now,
+            deadline_at=shift_iso(now, seconds=timeout_seconds),
+            on_timeout=WaitTimeoutAction(on_timeout),
+            resume_state=RunState(resume_state),
+            resources_released=True,
+        )
+        await self._deps.store.upsert_wait(wait)
+        await self._deps.store.append_audit(
+            instance_id=self.instance_id,
+            actor="temporal",
+            roles=["temporal_worker"],
+            action=f"wait.open.{kind}",
+            target_id=run_id,
+            outcome="succeeded",
+            reason=(
+                f"deadline={wait.deadline_at} "
+                f"on_timeout={on_timeout} state={run.state.value}"
+            ),
+            request_digest=run.input_digest,
+            occurred_at=now,
+        )
+        return wait_id
+
+    @activity.defn(name="orchestration.resolve_wait")
+    async def resolve_wait(
+        self,
+        run_id: str,
+        kind: str,
+        decision: str,
+        decided_by: str,
+        expired: bool,
+    ) -> str:
+        """Resolve a durable wait after signal or Temporal timer expiry."""
+        run = await self._load_run(run_id)
+        wait_kind = WaitKind(kind)
+        waits = await self._deps.store.list_waits(self.instance_id, run_id)
+        open_waits = [w for w in waits if w.kind == wait_kind and w.resolved_at is None]
+        wait = open_waits[-1] if open_waits else None
+        now = self._deps.clock.now_iso()
+        timeout_action = wait.on_timeout if wait else WaitTimeoutAction.REJECT
+
+        if run.cancel_requested:
+            return run.state.value
+
+        if wait_kind == WaitKind.CAPACITY and run.state == RunState.WAITING_CAPACITY:
+            if decision == "granted" and not expired:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.PROVISIONING,
+                    actor="temporal",
+                    causation_id=f"{run.causation_id}:capacity_granted",
+                    policy_version=run.policy_version,
+                )
+                resolution = "granted"
+            elif timeout_action == WaitTimeoutAction.REJECT:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.FAILED,
+                    actor="temporal",
+                    causation_id=f"{run.causation_id}:capacity_deadline_exceeded",
+                    policy_version=run.policy_version,
+                )
+                resolution = "expired_failed"
+            else:
+                await self._deps.state.mark_dormant(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    reason="capacity_deadline_exceeded",
+                    causation_id=f"{run.causation_id}:capacity_dormant",
+                    policy_version=run.policy_version,
+                )
+                resolution = "expired_dormant"
+        elif wait_kind == WaitKind.APPROVAL and run.state == RunState.WAITING_APPROVAL:
+            if decision == "approved" and not expired:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.PROVISIONING,
+                    actor="authenticated_approver",
+                    causation_id=f"{run.causation_id}:approved:{decided_by}",
+                    policy_version=run.policy_version,
+                )
+                resolution = "approved"
+            elif decision == "rejected" or (
+                expired and timeout_action == WaitTimeoutAction.REJECT
+            ):
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.REJECTED,
+                    actor="authenticated_approver",
+                    causation_id=f"{run.causation_id}:approval_denied_or_expired:{decided_by}",
+                    policy_version=run.policy_version,
+                )
+                resolution = (
+                    "rejected" if decision == "rejected" else "expired_rejected"
+                )
+            else:
+                await self._deps.state.mark_dormant(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    reason="approval_deadline_exceeded",
+                    causation_id=f"{run.causation_id}:approval_dormant",
+                    policy_version=run.policy_version,
+                )
+                resolution = "expired_dormant"
+        else:
+            resolution = "already_resolved"
+
+        if wait is not None:
+            await self._deps.store.upsert_wait(
+                wait.model_copy(
+                    update={
+                        "resolved_at": now,
+                        "resolution": resolution,
+                        "decided_by": decided_by,
+                    }
+                )
+            )
+        updated = await self._load_run(run_id)
+        return "DORMANT" if updated.dormant else updated.state.value
+
+    @activity.defn(name="orchestration.provision_shard")
+    async def provision_shard(
+        self, run_id: str, attempt: int, ordinal: int, total: int
+    ) -> dict[str, Any]:
+        """Provision one fresh sandbox VM and scoped credential via the ledger."""
+        run = await self._load_run(run_id)
+        self._check_cancelled(run)
+        spec = RunSpec.model_validate(run.run_spec)
+
+        profile_digest = spec.execution_profile.sha256 or spec.runner_image_digest
+        suite_digest = spec.source.suite_digest or run.input_digest
+        shard_key = compute_shard_key(
+            run_id, profile_digest, suite_digest, ordinal, total
+        )
+        idem_key = compute_shard_idempotency_key(
+            self.instance_id, run_id, attempt, shard_key
+        )
+        shard_id = f"shard-{ordinal + 1:03d}-{shard_key.removeprefix('sha256:')[:12]}"
+
+        existing = await self._deps.store.get_shard(
+            self.instance_id, run_id, attempt, shard_id
+        )
+        if existing is not None and existing.sandbox_vm_id and existing.credential_id:
+            return existing.model_dump(mode="json")
+
+        limits = self._deps.budgets.limits_for_run(
+            run_spec=spec,
+            instance_config=self._deps.instance_config,
+            started_at=run.created_at,
+        )
+        usage = BudgetUsage(
+            active_instance_sandboxes=await self._active_sandbox_count(),
+            active_shards=await self._active_shard_count(run_id),
+            requested_concurrency=1,
+        )
+        try:
+            self._deps.budgets.enforce(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                limits=limits,
+                usage=usage,
+                kind=SideEffectKind.SANDBOX_CREATE,
+            )
+        except (BudgetExceededError, FailClosedError) as exc:
+            raise _non_retryable(exc) from exc
+
+        identity = IdempotencyIdentity(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            attempt=attempt,
+            shard_id=shard_id,
+            idempotency_key=idem_key,
+            request_sha256=run.input_digest,
+        )
+        record, outcome = await self._run_effect(
+            run=run,
+            kind=SideEffectKind.SANDBOX_CREATE,
+            identity=identity,
+            request_digest=run.input_digest,
+            call=lambda: self._deps.provider.provision_sandbox(
+                identity=identity,
+                run_spec=run.run_spec,
+                shard_id=shard_id,
+            ),
+        )
+        vm_id = (
+            outcome.provider_handle if outcome is not None else record.provider_handle
+        )
+        if vm_id is None:
+            raise ApplicationError(
+                "sandbox provider returned no VM handle",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+            )
+
+        cred_identity = IdempotencyIdentity(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            attempt=attempt,
+            shard_id=shard_id,
+            idempotency_key=f"{idem_key}:cred",
+            request_sha256=canonical_sha256(
+                {"shard_key": shard_key, "audience": "artifact-upload"}
+            ),
+        )
+        cred_record, cred_outcome = await self._run_effect(
+            run=run,
+            kind=SideEffectKind.CREDENTIAL_ISSUE,
+            identity=cred_identity,
+            request_digest=cred_identity.request_sha256 or run.input_digest,
+            call=lambda: self._deps.provider.issue_credentials(
+                identity=cred_identity,
+                shard_id=shard_id,
+                audience="artifact-upload",
+                ttl_seconds=900,
+            ),
+        )
+        cred_id = (
+            cred_outcome.provider_handle
+            if cred_outcome is not None
+            else cred_record.provider_handle
+        )
+        if cred_id is None:
+            raise ApplicationError(
+                "credential provider returned no credential ID",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+            )
+
+        now = self._deps.clock.now_iso()
+        await self._deps.store.upsert_credential(
+            CredentialRecord(
+                credential_id=cred_id,
+                instance_id=self.instance_id,
+                run_id=run_id,
+                shard_id=shard_id,
+                audience="artifact-upload",
+                secret_ref=f"env-ref://QAAS_EPHEMERAL_{cred_id.upper()}",
+                issued_at=now,
+                expires_at=shift_iso(now, seconds=900),
+            )
+        )
+        shard = ShardState(
+            shard_id=shard_id,
+            instance_id=self.instance_id,
+            run_id=run_id,
+            attempt=attempt,
+            ordinal=ordinal,
+            total=total,
+            idempotency_key=idem_key,
+            phase=ShardPhase.RUNNING,
+            sandbox_vm_id=vm_id,
+            credential_id=cred_id,
+            updated_at=now,
+        )
+        await self._deps.store.upsert_shard(shard)
+        return shard.model_dump(mode="json")
+
+    async def _cleanup_one_shard(
+        self, run: RunRecord, shard: ShardState, reason: str
+    ) -> None:
+        await terminate_and_cleanup_shard(
+            store=self._deps.store,
+            ledger=self._deps.ledger,
+            provider=self._deps.provider,
+            instance_id=self.instance_id,
+            run_id=run.run_id,
+            attempt=shard.attempt,
+            shard_id=shard.shard_id,
+            reason=reason,
+            term_grace_seconds=self._deps.instance_config.execution_policy.cancellation.term_grace_seconds,
+            cancelled=True,
+            now=self._deps.clock.now_iso(),
+        )
+
+    @activity.defn(name="orchestration.execute_shard")
+    async def execute_shard(
+        self, run_id: str, attempt: int, shard_id: str
+    ) -> dict[str, Any]:
+        """Start and execute deterministic shard tests via the ledger."""
+        run = await self._load_run(run_id)
+        shard = await self._deps.store.get_shard(
+            self.instance_id, run_id, attempt, shard_id
+        )
+        if shard is None or shard.sandbox_vm_id is None:
+            raise ApplicationError(
+                f"shard {shard_id} is not provisioned",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=True,
+            )
+        if shard.phase == ShardPhase.COMPLETED:
+            return shard.model_dump(mode="json")
+        if run.cancel_requested or run.state == RunState.CANCELLED:
+            await self._cleanup_one_shard(run, shard, "cancel_requested")
+            raise ApplicationError(
+                "run cancelled", type="cancelled", non_retryable=True
+            )
+
+        identity = IdempotencyIdentity(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            attempt=attempt,
+            shard_id=shard_id,
+            idempotency_key=f"{shard.idempotency_key}:exec",
+            request_sha256=run.input_digest,
+        )
+        try:
+            _heartbeat({"phase": "command_start", "shard_id": shard_id})
+            cmd_record, cmd_outcome = await self._run_effect(
+                run=run,
+                kind=SideEffectKind.COMMAND_START,
+                identity=identity,
+                request_digest=run.input_digest,
+                call=lambda: self._deps.provider.start_command(
+                    identity=identity,
+                    sandbox_vm_id=shard.sandbox_vm_id or "",
+                    command="signed-runner-profile",
+                    term_grace_seconds=self._deps.instance_config.execution_policy.cancellation.term_grace_seconds,
+                ),
+            )
+            cmd_handle = (
+                cmd_outcome.provider_handle
+                if cmd_outcome is not None
+                else cmd_record.provider_handle
+            )
+            shard = await self._deps.store.upsert_shard(
+                shard.model_copy(
+                    update={
+                        "command_handle": cmd_handle,
+                        "updated_at": self._deps.clock.now_iso(),
+                    }
+                )
+            )
+
+            _heartbeat({"phase": "test_execute", "shard_id": shard_id})
+            test_identity = identity.model_copy(
+                update={"idempotency_key": f"{shard.idempotency_key}:test"}
+            )
+            _test_record, test_outcome = await self._run_effect(
+                run=run,
+                kind=SideEffectKind.TEST_EXECUTE,
+                identity=test_identity,
+                request_digest=run.input_digest,
+                call=lambda: self._deps.provider.execute_tests(
+                    identity=test_identity,
+                    sandbox_vm_id=shard.sandbox_vm_id or "",
+                    shard_id=shard_id,
+                ),
+            )
+        except asyncio.CancelledError:
+            await self._cleanup_one_shard(run, shard, "activity_cancelled_term_kill")
+            raise
+
+        if test_outcome is not None and test_outcome.state == "succeeded":
+            refs = list(test_outcome.result.get("evidence_refs", []))
+            completed = shard.model_copy(
+                update={
+                    "phase": ShardPhase.COMPLETED,
+                    "classification": ShardStatus.PASSED,
+                    "command_handle": None,
+                    "evidence_refs": refs,
+                    "updated_at": self._deps.clock.now_iso(),
+                }
+            )
+            await self._deps.store.upsert_shard(completed)
+            return completed.model_dump(mode="json")
+
+        error = (
+            test_outcome.error
+            if test_outcome is not None and test_outcome.error is not None
+            else AdapterError(
+                error_class=ErrorClass.UNKNOWN,
+                code="replayed_without_result",
+                message="test effect already recorded without result",
+                retryable=False,
+                outcome_unknown=False,
+            )
+        )
+        signature = self._deps.signatures.normalize_signature(
+            error_class=error.error_class,
+            code=error.code,
+            detail=error.message,
+        )
+        failed_shard = shard.model_copy(
+            update={
+                "phase": ShardPhase.COMPLETED,
+                "classification": (
+                    ShardStatus.FAILED
+                    if error.error_class
+                    in (ErrorClass.PRODUCT_FAILURE, ErrorClass.TEST_FAILURE)
+                    else ShardStatus.QUARANTINED
+                    if error.error_class == ErrorClass.SECURITY_SIGNAL
+                    else ShardStatus.INFRASTRUCTURE_FAILED
+                ),
+                "failure_signature": signature,
+                "command_handle": None,
+                "updated_at": self._deps.clock.now_iso(),
+            }
+        )
+        await self._deps.store.upsert_shard(failed_shard)
+        if error.error_class == ErrorClass.SECURITY_SIGNAL:
+            current = await self._load_run(run_id)
+            if current.state == RunState.EXECUTING:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.QUARANTINED,
+                    actor="security_policy",
+                    causation_id=f"{run.causation_id}:security_signal:{shard_id}",
+                    policy_version=run.policy_version,
+                )
+            await self._cleanup_one_shard(
+                run, failed_shard, "security_signal_quarantine"
+            )
+        elif error.error_class == ErrorClass.TEST_FAILURE:
+            try:
+                await self._deps.signatures.record_and_check(
+                    self._deps.store, shard=failed_shard, signature=signature
+                )
+            except RepeatedFailureSignatureError as exc:
+                current = await self._load_run(run_id)
+                if current.state == RunState.EXECUTING:
+                    await self._deps.state.transition(
+                        instance_id=self.instance_id,
+                        run_id=run_id,
+                        to_state=RunState.FAILED,
+                        actor="temporal",
+                        causation_id=f"{run.causation_id}:repeated_signature:{shard_id}",
+                        policy_version=run.policy_version,
+                    )
+                raise _non_retryable(exc) from exc
+        raise ApplicationError(
+            error.message,
+            type=error.error_class.value,
+            non_retryable=not self._deps.retry.classify(
+                error_class=error.error_class,
+                attempt=attempt,
+                identity=identity,
+            ).retryable,
+        )
+
+    @activity.defn(name="orchestration.mark_executing")
+    async def mark_executing(self, run_id: str, attempt: int) -> str:
+        """Transition PROVISIONING -> EXECUTING once shards are scheduled."""
+        run = await self._load_run(run_id)
+        if run.state == RunState.PROVISIONING:
+            record = await self._deps.state.transition(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                to_state=RunState.EXECUTING,
+                actor="temporal",
+                causation_id=f"{run.causation_id}:sandbox_ready:{attempt}",
+                policy_version=run.policy_version,
+            )
+            return record.to_state.value
+        return run.state.value
+
+    @activity.defn(name="orchestration.finalize_run")
+    async def finalize_run(self, run_id: str, attempt: int) -> dict[str, Any]:
+        """Finalize artifacts via the ledger and evaluate terminal gate state."""
+        run = await self._load_run(run_id)
+        if run.state in TERMINAL_STATES:
+            return {"state": run.state.value, "run_id": run_id}
+        if run.state == RunState.EXECUTING:
+            run = await self._load_run(run_id)
+            await self._deps.state.transition(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                to_state=RunState.EVALUATING,
+                actor="temporal",
+                causation_id=f"{run.causation_id}:shards_terminal:{attempt}",
+                policy_version=run.policy_version,
+            )
+        run = await self._load_run(run_id)
+        shards = await self._deps.store.list_shards(self.instance_id, run_id)
+        identity = IdempotencyIdentity(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            attempt=attempt,
+            idempotency_key=f"{run.idempotency_key}:finalize:{attempt}",
+            request_sha256=run.input_digest,
+        )
+        record, outcome = await self._run_effect(
+            run=run,
+            kind=SideEffectKind.ARTIFACT_FINALIZE,
+            identity=identity,
+            request_digest=run.input_digest,
+            call=lambda: self._deps.provider.finalize_artifacts(
+                identity=identity,
+                shards=[s.model_dump(mode="json") for s in shards],
+            ),
+        )
+        evidence_id = (
+            outcome.provider_handle if outcome is not None else record.provider_handle
+        )
+        all_passed = bool(shards) and all(
+            s.classification == ShardStatus.PASSED and s.phase == ShardPhase.COMPLETED
+            for s in shards
+        )
+        current = await self._load_run(run_id)
+        if current.state == RunState.EVALUATING:
+            if all_passed:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.PROPOSED,
+                    actor="proposal_publisher",
+                    causation_id=f"{run.causation_id}:all_gates_passed:{attempt}",
+                    policy_version=run.policy_version,
+                )
+            else:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.REJECTED,
+                    actor="acceptance_service",
+                    causation_id=f"{run.causation_id}:mandatory_gate_failed:{attempt}",
+                    policy_version=run.policy_version,
+                )
+        final = await self._load_run(run_id)
+        return {
+            "state": final.state.value,
+            "run_id": run_id,
+            "evidence_id": evidence_id,
+            "all_passed": all_passed,
+            "shards": [s.model_dump(mode="json") for s in shards],
+        }
+
+    @activity.defn(name="orchestration.cancel_run_work")
+    async def cancel_run_work(
+        self, run_id: str, reason: str, term_grace_seconds: int
+    ) -> dict[str, Any]:
+        """Stop queued shards, TERM/KILL active work, revoke creds, keep evidence."""
+        summary = await self._deps.reconciler.cancel_run(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            reason=reason,
+            term_grace_seconds=term_grace_seconds,
+        )
+        await self._deps.store.append_audit(
+            instance_id=self.instance_id,
+            actor="temporal",
+            roles=["temporal_worker"],
+            action="run.cancel.cleanup",
+            target_id=run_id,
+            outcome="succeeded",
+            reason=(
+                f"queued_stopped={summary.queued_shards_stopped} "
+                f"active_terminated={summary.active_shards_terminated} "
+                f"term={summary.term_signals} kill={summary.kill_signals} "
+                f"vms_destroyed={summary.vms_destroyed} "
+                f"creds_revoked={summary.credentials_revoked}"
+            ),
+            request_digest=canonical_sha256(
+                {"run_id": run_id, "reason": reason, "action": "cancel"}
+            ),
+            occurred_at=self._deps.clock.now_iso(),
+        )
+        return summary.model_dump(mode="json")
+
+    @activity.defn(name="orchestration.reconcile_orphans")
+    async def reconcile_orphans(
+        self, instance_id: str, ttl_seconds: int = 300
+    ) -> dict[str, Any]:
+        """Run one TTL-backed orphan and unknown-outcome reconciliation sweep."""
+        if instance_id != self.instance_id:
+            raise ApplicationError(
+                "cross-instance reconciliation denied",
+                type="cross_instance_access_denied",
+                non_retryable=True,
+            )
+        report = await self._deps.reconciler.sweep(
+            instance_id=instance_id, ttl_seconds=ttl_seconds
+        )
+        return report.model_dump(mode="json")
+
+    @activity.defn(name="orchestration.notify_run")
+    async def notify_run(self, run_id: str, event: str) -> None:
+        """Send an idempotent notification through the ledger."""
+        run = await self._load_run(run_id)
+        identity = IdempotencyIdentity(
+            instance_id=self.instance_id,
+            run_id=run_id,
+            attempt=1,
+            idempotency_key=f"{run.idempotency_key}:notify:{event}",
+            request_sha256=run.input_digest,
+        )
+        await self._run_effect(
+            run=run,
+            kind=SideEffectKind.NOTIFICATION,
+            identity=identity,
+            request_digest=run.input_digest,
+            call=lambda: self._deps.provider.notify(
+                identity=identity, event=event, summary=f"run {run_id} {event}"
+            ),
+        )
+
+    @activity.defn(name="orchestration.inference")
+    async def inference(self, run_id: str) -> None:
+        """Fail closed: inference is disabled in M0/M1 (FR-003-10)."""
+        try:
+            self._deps.ledger.assert_enabled(SideEffectKind.INFERENCE)
+        except FailClosedError as exc:
+            raise _non_retryable(exc) from exc
+        raise ApplicationError(
+            "inference disabled",
+            type="feature_disabled_fail_closed",
+            non_retryable=True,
+        )
+
+    @activity.defn(name="orchestration.proposal_write")
+    async def proposal_write(self, run_id: str) -> None:
+        """Fail closed: proposal writes are disabled in M0/M1 (FR-003-10)."""
+        try:
+            self._deps.ledger.assert_enabled(SideEffectKind.PROPOSAL_WRITE)
+        except FailClosedError as exc:
+            raise _non_retryable(exc) from exc
+        raise ApplicationError(
+            "proposal_write disabled",
+            type="feature_disabled_fail_closed",
+            non_retryable=True,
+        )
+
+
+__all__ = ["ActivityDeps", "OrchestrationActivities"]
