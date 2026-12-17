@@ -72,13 +72,21 @@ The supervisor distinguishes a **fresh service boot** from **in-process completi
   - `running`, `paused`, or `blocked`: resumed with `-S <sessionId>` (never a
     duplicate session, #25).
   - `failed` or absent: started as a new mission session.
+- **Pre-turn running heartbeat:** before every turn (including the initial
+  turn), the runner persists a `running` session record with the active `kimi`
+  child `pid`, the supervisor `bootId`, and `lastHeartbeatAt`, and refreshes the
+  heartbeat every 2 seconds during long turns. If a supervisor boots while a
+  prior boot's `kimi`/runner process is still alive (verified via PID liveness,
+  non-zombie state, and `/proc/<pid>/cmdline` on Linux), it does **not** spawn a
+  duplicate `kimi -S` against that in-flight session.
 - **Same-process completion:** once a role completes its delivery cycle during
   the current supervisor process, it is recorded in memory (and matched against
   the persisted heartbeat from this boot) and is **never relaunched** by the 10s
-  supervision tick. Completed roles remain healthy in `/status`; blocked roles
-  report `degraded` and are likewise not hot-looped. Roles that crash before
-  establishing a session retry with bounded exponential backoff (5s base, 60s
-  cap).
+  supervision tick. Prompts queued on role stdin during a turn are drained
+  before the runner exits on `[GOAL_COMPLETED]`. Completed roles remain healthy
+  in `/status`; blocked roles report `degraded` and are likewise not hot-looped.
+  Roles that exit abnormally (before or after establishing a session) retry with
+  bounded exponential backoff (5s base, 60s cap).
 
 ## Renewable GitHub App authentication (`git` and `gh`)
 
@@ -111,10 +119,20 @@ wrapper (`bin/gh`, on `PATH` via `/app/bin` in the image):
 On `SIGTERM`/`SIGINT`:
 
 1. Health endpoint returns `shutting-down`.
-2. Each child role process receives `SIGTERM` and has 10 seconds to exit.
-3. In-flight status ticks and Lark consumer callbacks are drained before the
-   state lock is released.
+2. Each child role process receives `SIGTERM` and has 10 seconds to exit. Role
+   runners install signal handlers before their initial turn, forward `SIGTERM`
+   to the active `kimi` process group (including tool subprocesses), escalate to
+   `SIGKILL` after a grace period (`KIMI_KILL_GRACE_MS`, default 3000ms), and
+   await child exit before exiting.
+3. The Lark consumer's stdin is closed and it receives `SIGTERM` (escalating to
+   `SIGKILL` after 3s); in-flight status ticks and Lark callbacks are drained
+   before the state lock is released.
 4. Health server closes and the state lock is released.
+
+All `state.json` writes use unique per-write temp files (`tmp.<pid>.<uuid>`)
+with atomic rename, and read-modify-write updates are serialized through an
+in-process `updateState` mutex so concurrent status ticks, Lark callbacks, and
+quota recovery never clobber each other or crash on `ENOENT`.
 
 ## Recovery procedures
 
@@ -147,19 +165,27 @@ not copy OAuth files from outside the service.
 
 ### Quota pause
 
-Quota exhaustion is detected only from structured CLI signals (the
-`quota.pause` meta event, structured CLI error payloads, or documented exit
-code 6) — assistant prose never triggers a pause. When a primary role pauses:
+Quota exhaustion is detected only from CLI-generated signals: the
+`quota.pause` meta event, structured CLI error payloads (including Kimi 2.10.0
+`turn.step.retrying` with `APIProviderQuotaExhaustedError` and top-level
+`type: "error"` messages), the CLI's own `error: failed to run prompt:
+provider.api_error: ...` quota diagnostic on stderr, or exit code 6 — assistant
+prose never triggers a pause. When a primary role pauses (even with no
+`session.resume_hint` on that turn):
 
-1. The supervisor latches `quotaPaused: true` with a `quotaResetAt` time parsed
-   from the CLI signal, or the default 5-hour Kimi window when no hint exists.
-2. Paused roles are not restarted while quota is paused.
-3. When the reset time passes, the quota monitor resumes exactly once: it
-   clears the pause flags and the paused session statuses, then the supervisor
-   restarts each role, which resumes its **persisted session** with
-   `kimi -S <sessionId>` — no duplicate session is created.
-4. If quota is still exhausted at resume, the CLI emits a fresh structured
-   pause and the cycle repeats with a new reset window.
+1. The runner checkpoints `status: "paused"` (retaining the prior known
+   `sessionId`) without carrying forward a stale `quotaResetAt`. The supervisor
+   latches `quotaPaused: true` with a strictly-future `quotaResetAt` parsed from
+   the CLI signal, or the default 5-hour Kimi window when no future hint exists.
+2. No new role turns are spawned while `quotaPaused` is true.
+3. When the reset time passes — including on boot when the persisted reset time
+   already expired while the service was down — the quota monitor reconciles
+   once: it clears the pause flags, stale reset hints, and paused session
+   statuses, then the supervisor restarts each role, which resumes its
+   **persisted session** with `kimi -S <sessionId>` — no duplicate session is
+   created.
+4. If quota is still exhausted at resume, the turn re-pauses with a fresh
+   future reset window instead of hot-looping on a past timestamp.
 
 No automatic paid overage is ever enabled. To hold the pause indefinitely,
 remove `quotaResetAt` from `/var/lib/q2/orchestrator/state.json`; to resume
@@ -167,12 +193,20 @@ immediately, set it to a past timestamp.
 
 ### Lark consumer startup failures
 
-The consumer surfaces the CLI's actual error (redacted) in `/status` as
-`lark_error` — for example `lark-cli error: config/not_configured` when the
+The consumer surfaces the CLI's actual error (redacted and compacted to a
+single line, including multi-line pretty-printed `lark-cli` JSON) in `/status`
+as `lark_error` — for example `lark-cli error: config/not_configured` when the
 Lark profile has not been initialized. Startup and mid-run failures retry
 automatically with bounded exponential backoff (base 2s, capped at 60s);
-readiness is reported only on the exact
-`[event] ready event_key=im.message.receive_v1` marker.
+`larkConsumerReady` is reset to `false` on every boot and readiness is reported
+only on the exact `[event] ready event_key=im.message.receive_v1` marker.
+
+Inbound messages are marked seen in `larkSeenMessageIds` **only after** a
+confirmed stdin handoff to every target role (or intentional ignore). When a
+target role is down or backing off, the prompt is persisted in
+`larkPendingPrompts` and retried until the role is live, so chat commands are
+never silently dropped during role downtime or redeploys. The service exposes
+only `/healthz` and `/status` on port `8080` (no inbound webhook listener).
 
 `lark-cli` needs an initialized profile; `LARK_APP_ID`/`LARK_APP_SECRET`
 environment variables alone are not sufficient. Initialize the profile
