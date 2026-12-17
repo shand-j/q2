@@ -68,6 +68,11 @@ RUN npm install --omit=dev
 
 COPY --chown=q2:q2 --from=builder /build/dist ./dist
 
+# Portable gh wrapper backed by the renewable GitHub App token broker.
+COPY --chown=q2:q2 bin ./bin
+RUN chmod 0755 /app/bin/gh
+ENV PATH=/app/bin:${PATH}
+
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

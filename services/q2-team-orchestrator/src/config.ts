@@ -133,8 +133,9 @@ export function missingCredentialNames(
 export function redactSecrets(text: string): string {
   return text
     .replace(/-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----/g, "[REDACTED-PRIVATE-KEY]")
-    .replace(/ghp_[A-Za-z0-9_]{36}/g, "[REDACTED-GH-PAT]")
-    .replace(/ghs_[A-Za-z0-9_]{36}/g, "[REDACTED-GH-INSTALLATION-TOKEN]")
+    .replace(/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED-GH-PAT]")
+    .replace(/ghp_[A-Za-z0-9_]{20,}/g, "[REDACTED-GH-PAT]")
+    .replace(/ghs_[A-Za-z0-9_]{20,}/g, "[REDACTED-GH-INSTALLATION-TOKEN]")
     .replace(/[A-Za-z0-9_]{32,64}/g, (match) => {
       // Heuristic: long base64-ish strings that often appear in keys.
       if (/^[A-Za-z0-9+/=_-]{32,}$/.test(match)) return "[REDACTED]";

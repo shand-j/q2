@@ -73,4 +73,10 @@ describe("config", () => {
     assert.ok(out.includes("[REDACTED-GH-PAT]"));
     assert.ok(out.includes("[REDACTED-PRIVATE-KEY]"));
   });
+
+  it("fully redacts variable-length installation tokens without leaving a suffix", () => {
+    const token = `ghs_6256177_${"a".repeat(80)}`;
+    const out = redactSecrets(`Authorization: token ${token}`);
+    assert.equal(out, "Authorization: token [REDACTED-GH-INSTALLATION-TOKEN]");
+  });
 });
