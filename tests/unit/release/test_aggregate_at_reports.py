@@ -62,11 +62,12 @@ def run_aggregator(
 
 def write_report(
     path: Path,
-    entries: dict[str, dict[str, str]],
+    entries: dict[str, dict[str, Any]],
     *,
     suite: str = "synthetic-full",
     status: str = "passed",
     exit_status: int = 0,
+    invalid_ids: list[str] | None = None,
 ) -> None:
     """Write a minimal synthetic plugin report mapping AT IDs to node outcomes."""
     acceptance = []
@@ -75,7 +76,7 @@ def write_report(
             {"nodeid": nodeid, "outcome": outcome}
             for nodeid, outcome in sorted(entries[at_id].items())
         ]
-        outcomes = [c["outcome"] for c in cases]
+        outcomes = [c["outcome"] for c in cases if isinstance(c["outcome"], str)]
         acceptance.append(
             {
                 "at_id": at_id,
@@ -101,7 +102,7 @@ def write_report(
                     "passed": sum(1 for e in acceptance if e["status"] == "passed"),
                     "failed": sum(1 for e in acceptance if e["status"] == "failed"),
                     "skipped": sum(1 for e in acceptance if e["status"] == "skipped"),
-                    "invalid_ids": [],
+                    "invalid_ids": sorted(invalid_ids or []),
                 },
                 "acceptance_tests": acceptance,
             },
@@ -111,6 +112,20 @@ def write_report(
         + "\n",
         encoding="utf-8",
     )
+
+
+def all_passed_entries() -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """Split the required IDs into two all-passed report entry maps."""
+    half = len(REQUIRED_IDS) // 2
+    first = {
+        at_id: {f"tests/synthetic/test_{at_id.lower()}.py::test_ok": "passed"}
+        for at_id in REQUIRED_IDS[:half]
+    }
+    second = {
+        at_id: {f"tests/synthetic/test_{at_id.lower()}.py::test_ok": "passed"}
+        for at_id in REQUIRED_IDS[half:]
+    }
+    return first, second
 
 
 def test_partial_run_records_missing_and_exits_nonzero(
@@ -350,12 +365,14 @@ def test_cli_missing_bundle_is_input_error(repo_root: Path, tmp_path: Path) -> N
     [
         pytest.param("error", id="error-outcome"),
         pytest.param(None, id="null-outcome"),
+        pytest.param(["passed"], id="list-outcome"),
+        pytest.param({"outcome": "passed"}, id="dict-outcome"),
     ],
 )
 def test_invalid_case_outcome_is_input_error(
     repo_root: Path, tmp_path: Path, bad_outcome: Any
 ) -> None:
-    """Unknown or null case outcomes must fail closed (exit 2), never be ignored."""
+    """Unknown, null, or non-string case outcomes must fail closed (exit 2)."""
     reports = tmp_path / "reports"
     reports.mkdir()
     write_report(
@@ -365,6 +382,7 @@ def test_invalid_case_outcome_is_input_error(
     proc = run_aggregator(repo_root, reports, tmp_path / "out.json")
     assert proc.returncode == 2
     assert "invalid outcome" in proc.stderr
+    assert "Traceback" not in proc.stderr
 
 
 def test_mixed_passed_unknown_outcome_fails_closed(
@@ -421,3 +439,226 @@ def test_all_required_skipped_exits_nonzero_without_allow_partial(
     assert proc2.returncode == 0, proc2.stderr
     combined_partial = json.loads(partial.read_text(encoding="utf-8"))
     assert combined_partial["status"] == "partial"
+
+
+def test_failed_source_session_fails_gate_even_when_all_required_pass(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (B3): an unhealthy source session fails the gate despite all
+    required ATs having passed cases."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(
+        reports_dir / "at-001-report.json",
+        first,
+        status="failed",
+        exit_status=1,
+        invalid_ids=["AT-001"],
+    )
+    write_report(reports_dir / "at-002-report.json", second)
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1, proc.stderr
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    assert combined["status"] == "failed"
+    assert combined["summary"]["passed"] == len(REQUIRED_IDS)
+    assert len(combined["unhealthy_sources"]) == 1
+    unhealthy = combined["unhealthy_sources"][0]
+    assert unhealthy["file"].endswith("at-001-report.json")
+    assert unhealthy["exit_status"] == 1
+    assert unhealthy["invalid_ids"] == ["AT-001"]
+    assert any("exit_status" in issue for issue in unhealthy["issues"])
+    assert any("invalid_ids" in issue for issue in unhealthy["issues"])
+    assert "Unhealthy source reports" in proc.stderr
+
+    partial = tmp_path / "partial.json"
+    proc2 = run_aggregator(repo_root, reports_dir, partial, "--allow-partial")
+    assert proc2.returncode == 0, proc2.stderr
+    combined_partial = json.loads(partial.read_text(encoding="utf-8"))
+    assert combined_partial["status"] == "failed"
+    assert len(combined_partial["unhealthy_sources"]) == 1
+
+
+def test_failed_source_status_field_alone_fails_gate(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """A source with status != "passed" (even with exit_status 0) is unhealthy."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(
+        reports_dir / "at-001-report.json", first, status="failed", exit_status=0
+    )
+    write_report(reports_dir / "at-002-report.json", second)
+
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 1, proc.stderr
+    combined = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert [s["file"] for s in combined["unhealthy_sources"]] == [
+        str(reports_dir / "at-001-report.json")
+    ]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda doc: doc.pop("exit_status"), id="missing-exit-status"),
+        pytest.param(lambda doc: doc.update(exit_status="1"), id="string-exit-status"),
+        pytest.param(lambda doc: doc.update(exit_status=None), id="null-exit-status"),
+        pytest.param(
+            lambda doc: doc.update(exit_status=True), id="boolean-exit-status"
+        ),
+        pytest.param(
+            lambda doc: doc["summary"].update(invalid_ids="AT-001-01"),
+            id="string-invalid-ids",
+        ),
+        pytest.param(
+            lambda doc: doc["summary"].update(invalid_ids=[123]),
+            id="non-string-invalid-ids",
+        ),
+        pytest.param(
+            lambda doc: doc.update(summary=["not-a-mapping"]),
+            id="list-summary",
+        ),
+    ],
+)
+def test_structurally_invalid_source_health_fields_are_input_error(
+    repo_root: Path, tmp_path: Path, mutate: Any
+) -> None:
+    """exit_status/summary.invalid_ids must be well-typed; anything else is exit 2."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(reports_dir / "at-001-report.json", first)
+    write_report(reports_dir / "at-002-report.json", second)
+    extra = reports_dir / "at-003-report.json"
+    write_report(extra, {})
+    doc = json.loads(extra.read_text(encoding="utf-8"))
+    mutate(doc)
+    extra.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2, proc.stderr
+
+
+def test_deeply_nested_report_json_is_input_error(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L1): RecursionError on hostile JSON must be a clean exit 2."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    (reports_dir / "at-001-report.json").write_text(
+        "[" * 2000 + "]" * 2000, encoding="utf-8"
+    )
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "invalid JSON" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_failed_outcome_dominates_later_passed_conflict(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L3): an earlier failed nodeid must not be overwritten by a
+    later passed one on the same nodeid."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    dup_node = "tests/synthetic/test_shared.py::test_shared"
+    first[REQUIRED_IDS[0]] = {dup_node: "failed"}
+    second[REQUIRED_IDS[0]] = {dup_node: "passed"}
+    write_report(reports_dir / "at-001-report.json", first)
+    write_report(reports_dir / "at-002-report.json", second)
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1, proc.stderr
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    by_id = {e["at_id"]: e for e in combined["acceptance_tests"]}
+    entry = by_id[REQUIRED_IDS[0]]
+    assert entry["status"] == "failed"
+    assert entry["cases"] == [
+        {
+            "nodeid": dup_node,
+            "outcome": "failed",
+            "source": str(reports_dir / "at-001-report.json"),
+        }
+    ]
+    assert len(combined["conflicts"]) == 1
+    conflict = combined["conflicts"][0]
+    assert conflict["nodeid"] == dup_node
+    assert conflict["kept"]["outcome"] == "failed"
+    assert conflict["kept"]["source"].endswith("at-001-report.json")
+    assert conflict["discarded"]["outcome"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "bundle_data",
+    [
+        pytest.param(
+            {
+                "prds": [{"id": "PRD-001", "acceptance_tests": [{"id": "AT-001-01"}]}],
+                "milestones": [{"id": "M1", "prds": ["PRD-001"]}],
+            },
+            id="missing-M0-milestone",
+        ),
+        pytest.param(
+            {
+                "prds": [{"id": "PRD-001", "acceptance_tests": [{"id": "AT-001-01"}]}],
+                "milestones": [
+                    {"id": "M0", "prds": []},
+                    {"id": "M1", "prds": ["PRD-001"]},
+                ],
+            },
+            id="empty-M0-prds",
+        ),
+        pytest.param(
+            {
+                "prds": [{"id": "PRD-001", "acceptance_tests": [{"id": "AT-001-01"}]}],
+                "milestones": [
+                    {"id": "M0", "prds": ["PRD-001"]},
+                    {"id": "M1", "prds": []},
+                ],
+            },
+            id="empty-M1-prds",
+        ),
+    ],
+)
+def test_required_at_ids_require_all_release_milestones(
+    tmp_path: Path, bundle_data: dict[str, Any]
+) -> None:
+    """Regression (L4): every RELEASE_MILESTONES entry must exist with prds."""
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_text(yaml.safe_dump(bundle_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="milestone"):
+        AGG.load_required_at_ids(bundle)
+
+
+def test_empty_cases_entry_is_missing_and_listed(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L5): a required AT with cases: [] counts as missing and is
+    listed in missing_required_at_ids."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    write_report(reports_dir / "at-001-report.json", {"AT-001-01": {}})
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    assert combined["missing_required_at_ids"] == REQUIRED_IDS
+    assert combined["summary"]["missing"] == len(REQUIRED_IDS)
+    assert "AT-001-01" in proc.stderr
+
+
+def test_empty_nodeid_is_input_error(repo_root: Path, tmp_path: Path) -> None:
+    """Regression (L5): an empty case nodeid is structurally invalid (exit 2)."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    write_report(reports_dir / "at-001-report.json", {"AT-001-01": {"": "passed"}})
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "empty nodeid" in proc.stderr

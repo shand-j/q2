@@ -7,13 +7,17 @@ Reads every ``docs/release/at-*-report.json`` file produced by the pytest
 ``at-all-report.json``. The required M1 acceptance IDs are derived at runtime
 from the PRD bundle (``prd/Agentic-QE-PRDs.yaml`` — the single source of
 truth): every ``acceptance_tests[].id`` of the PRDs in milestones M0 and M1.
-All required IDs must be present and passed for a passing exit status;
-missing or failed required IDs are recorded in the report (never fabricated)
-and cause a nonzero exit unless ``--allow-partial`` is given.
+All required IDs must be present and passed, and every contributing pytest
+session must be healthy (``exit_status == 0``, ``status == "passed"``, and no
+``summary.invalid_ids``), for a passing exit status. Missing, failed, or
+skipped required IDs and unhealthy source sessions are recorded in the report
+(never fabricated) and cause a nonzero exit unless ``--allow-partial`` is given.
 
 The combined report is deterministic: sources are processed in sorted
-filename order, cases are keyed by nodeid, and the lexicographically later
-source wins nodeid-level conflicts (each conflict is recorded).
+filename order, cases are keyed by nodeid, and nodeid-level conflicts keep
+the highest-severity outcome (``failed`` > ``passed`` > ``skipped``) so a
+later ``passed`` can never overwrite an earlier ``failed`` (each conflict is
+recorded).
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ RELEASE_MILESTONES = ("M0", "M1")
 REPORT_NAME_RE = re.compile(r"^at-.+-report\.json$")
 AT_ID_PATTERN = re.compile(r"^AT-[0-9]{3}-[0-9]{2}$")
 VALID_OUTCOMES = {"passed", "failed", "skipped"}
+OUTCOME_PRIORITY = {"skipped": 0, "passed": 1, "failed": 2}
 
 EXIT_OK = 0
 EXIT_ACCEPTANCE_UNMET = 1
@@ -57,7 +62,7 @@ def load_required_at_ids(bundle_path: Path) -> list[str]:
     """
     try:
         data = yaml.safe_load(bundle_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"unable to load PRD bundle {bundle_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{bundle_path}: PRD bundle must be a mapping")
@@ -71,19 +76,29 @@ def load_required_at_ids(bundle_path: Path) -> list[str]:
         if isinstance(prd, dict) and isinstance(prd.get("id"), str):
             prd_by_id[prd["id"]] = prd
 
-    release_prd_ids: list[str] = []
+    milestone_by_id: dict[str, dict[str, Any]] = {}
     for milestone in milestones:
         if not isinstance(milestone, dict):
             raise ValueError(f"{bundle_path}: malformed milestone entry")
-        if milestone.get("id") not in RELEASE_MILESTONES:
-            continue
+        if milestone.get("id") in RELEASE_MILESTONES:
+            milestone_by_id[milestone["id"]] = milestone
+
+    release_prd_ids: list[str] = []
+    for milestone_id in RELEASE_MILESTONES:
+        milestone = milestone_by_id.get(milestone_id)
+        if milestone is None:
+            raise ValueError(
+                f"{bundle_path}: missing required release milestone {milestone_id!r}"
+            )
         members = milestone.get("prds")
-        if not isinstance(members, list) or any(
-            not isinstance(pid, str) for pid in members
+        if (
+            not isinstance(members, list)
+            or not members
+            or any(not isinstance(pid, str) or not pid for pid in members)
         ):
             raise ValueError(
-                f"{bundle_path}: malformed prds list for milestone "
-                f"{milestone.get('id')!r}"
+                f"{bundle_path}: milestone {milestone_id!r} must declare a "
+                "non-empty prds list of PRD IDs"
             )
         release_prd_ids.extend(members)
 
@@ -134,7 +149,7 @@ def load_report(path: Path) -> dict[str, Any]:
     """Load and structurally validate one AT report file."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"{path.name}: invalid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{path.name}: report must be a JSON object")
@@ -150,13 +165,43 @@ def load_report(path: Path) -> dict[str, Any]:
         for case in cases:
             if not isinstance(case, dict) or not isinstance(case.get("nodeid"), str):
                 raise ValueError(f"{path.name}: {entry['at_id']} has malformed cases")
+            if not case["nodeid"]:
+                raise ValueError(f"{path.name}: {entry['at_id']} has empty nodeid")
             outcome = case.get("outcome")
-            if outcome not in VALID_OUTCOMES:
+            if not isinstance(outcome, str) or outcome not in VALID_OUTCOMES:
                 raise ValueError(
                     f"{path.name}: {entry['at_id']} case has invalid outcome "
                     f"{outcome!r}"
                 )
+    if type(data.get("exit_status")) is not int:
+        raise ValueError(
+            f"{path.name}: exit_status must be an integer, got "
+            f"{data.get('exit_status')!r}"
+        )
+    summary = data.get("summary", {})
+    if not isinstance(summary, dict):
+        raise ValueError(f"{path.name}: summary must be a JSON object")
+    invalid_ids = summary.get("invalid_ids", [])
+    if not isinstance(invalid_ids, list) or any(
+        not isinstance(item, str) for item in invalid_ids
+    ):
+        raise ValueError(f"{path.name}: summary.invalid_ids must be a list of strings")
     return data
+
+
+def source_health_issues(report: dict[str, Any]) -> list[str]:
+    """Return session-health problems for a validated source report."""
+    issues: list[str] = []
+    exit_status = report["exit_status"]
+    status = report.get("status")
+    invalid_ids = report.get("summary", {}).get("invalid_ids", [])
+    if exit_status != 0:
+        issues.append(f"exit_status={exit_status} (expected 0)")
+    if status != "passed":
+        issues.append(f"status={status!r} (expected 'passed')")
+    if invalid_ids:
+        issues.append(f"invalid_ids={invalid_ids!r} (malformed AT markers)")
+    return issues
 
 
 def merge_cases(
@@ -166,8 +211,9 @@ def merge_cases(
 
     Returns ``(cases_by_at, conflicts)`` where ``cases_by_at`` maps an AT ID to
     ``{nodeid: {"outcome": ..., "source": ...}}``. Sources are applied in the
-    given (sorted) order, so the lexicographically later source overwrites a
-    nodeid-level conflict; every conflict is recorded with both outcomes.
+    given (sorted) order, and on a nodeid-level conflict the higher-severity
+    outcome (``failed`` > ``passed`` > ``skipped``) wins regardless of filename
+    order; every conflict is recorded with both outcomes.
     """
     cases_by_at: dict[str, dict[str, dict[str, str]]] = {}
     conflicts: list[dict[str, Any]] = []
@@ -181,15 +227,25 @@ def merge_cases(
                 outcome = str(case["outcome"])
                 previous = bucket.get(nodeid)
                 if previous is not None and previous["outcome"] != outcome:
+                    candidate = {"outcome": outcome, "source": source}
+                    if (
+                        OUTCOME_PRIORITY[outcome]
+                        > OUTCOME_PRIORITY[previous["outcome"]]
+                    ):
+                        kept, discarded = candidate, previous
+                        bucket[nodeid] = candidate
+                    else:
+                        kept, discarded = previous, candidate
                     conflicts.append(
                         {
                             "at_id": at_id,
                             "nodeid": nodeid,
-                            "kept": {"outcome": outcome, "source": source},
-                            "discarded": previous,
+                            "kept": kept,
+                            "discarded": discarded,
                         }
                     )
-                bucket[nodeid] = {"outcome": outcome, "source": source}
+                else:
+                    bucket[nodeid] = {"outcome": outcome, "source": source}
     conflicts.sort(key=lambda c: (c["at_id"], c["nodeid"]))
     return cases_by_at, conflicts
 
@@ -240,10 +296,11 @@ def aggregate(
     cases_by_at, conflicts = merge_cases(sources, reports)
 
     required = list(required_ids)
-    missing_required = [at_id for at_id in required if at_id not in cases_by_at]
-
     acceptance_tests = [
         build_entry(at_id, cases_by_at.get(at_id, {})) for at_id in required
+    ]
+    missing_required = [
+        e["at_id"] for e in acceptance_tests if e["status"] == "missing"
     ]
     extra_ids = sorted(at for at in cases_by_at if at not in set(required))
     extra_tests = [build_entry(at_id, cases_by_at[at_id]) for at_id in extra_ids]
@@ -263,8 +320,19 @@ def aggregate(
         }
         for path, report in zip(sources, reports, strict=True)
     ]
+    unhealthy_sources = [
+        {
+            "file": display_path(path),
+            "status": report.get("status"),
+            "exit_status": report["exit_status"],
+            "invalid_ids": list(report.get("summary", {}).get("invalid_ids", [])),
+            "issues": issues,
+        }
+        for path, report in zip(sources, reports, strict=True)
+        if (issues := source_health_issues(report))
+    ]
 
-    if status_counts["failed"] or status_counts["missing"]:
+    if status_counts["failed"] or status_counts["missing"] or unhealthy_sources:
         overall = "failed"
     elif status_counts["skipped"]:
         overall = "partial"
@@ -276,6 +344,7 @@ def aggregate(
         "generated_by": "scripts/release/aggregate_at_reports.py",
         "status": overall,
         "sources": source_entries,
+        "unhealthy_sources": unhealthy_sources,
         "required_at_ids": required,
         "missing_required_at_ids": missing_required,
         "summary": {
@@ -286,6 +355,7 @@ def aggregate(
             "missing": status_counts["missing"],
             "extra": len(extra_tests),
             "conflicts": len(conflicts),
+            "unhealthy_sources": len(unhealthy_sources),
         },
         "acceptance_tests": acceptance_tests,
         "extra_acceptance_tests": extra_tests,
@@ -330,7 +400,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "Exit 0 while recording 'partial'/'failed' status when required "
-            "ATs are missing, failed, or skipped"
+            "ATs are missing, failed, or skipped, or a source session is unhealthy"
         ),
     )
     return parser.parse_args(argv)
@@ -358,17 +428,31 @@ def main(argv: list[str] | None = None) -> int:
         "{missing} missing of {required_total}".format(**summary)
     )
     if combined["conflicts"]:
-        print(f"Conflicts (later source won): {len(combined['conflicts'])}")
+        print(
+            f"Conflicts (highest-severity outcome kept): {len(combined['conflicts'])}"
+        )
     print(f"Overall status: {combined['status']}")
 
-    unmet = summary["failed"] > 0 or summary["missing"] > 0 or summary["skipped"] > 0
+    unmet = (
+        summary["failed"] > 0
+        or summary["missing"] > 0
+        or summary["skipped"] > 0
+        or bool(combined["unhealthy_sources"])
+    )
+    if unmet:
+        for unhealthy in combined["unhealthy_sources"]:
+            print(
+                f"Unhealthy source reports: {unhealthy['file']}: "
+                + "; ".join(unhealthy["issues"]),
+                file=sys.stderr,
+            )
+        if combined["missing_required_at_ids"]:
+            missing = ", ".join(combined["missing_required_at_ids"])
+            print(f"Missing required ATs: {missing}", file=sys.stderr)
     if unmet and args.allow_partial:
         print("Acceptance unmet but --allow-partial given; exiting 0")
         return EXIT_OK
     if unmet:
-        if summary["missing"]:
-            missing = ", ".join(combined["missing_required_at_ids"])
-            print(f"Missing required ATs: {missing}", file=sys.stderr)
         return EXIT_ACCEPTANCE_UNMET
     return EXIT_OK
 
