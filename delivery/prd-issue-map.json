@@ -425,7 +425,7 @@
             "title": "feat(deployment): PRD-002 independent Railway instance deployment and lifecycle"
           }
         ],
-        "note": "PRD-002 code merged via PR #27 (merge commit 7194721, head e6e2325) on 2026-12-16T09:32:43Z after independent QA approval and green CI. Issue #3 intentionally stays OPEN / In progress: AT-002-01..04 require live Railway qualification, which remains BLOCKED on a scoped RAILWAY_TOKEN (no live deployments performed; coglabs website untouched). Completion also awaits Lead re-verification on the integrated head and Copilot disposition."
+        "note": "PRD-002 code merged via PR #27 (merge commit 7194721, head e6e2325) on 2026-12-16T09:32:43Z with green CI, but no QA approval of the merged head is recorded on GitHub (sole QA review is REQUEST CHANGES at e6e2325, 2026-12-16T02:56Z); PR #39 merged 2026-12-17T12:16Z (main fda5c47) fixing part of that QA review's HIGH-3. Issue #3 intentionally stays OPEN / In progress: AT-002-01..04 require live Railway qualification, which remains BLOCKED on a scoped RAILWAY_TOKEN (no live deployments performed; coglabs website untouched). Completion also awaits the issue #40 gate set (independent developer peer review + independent QA/security review + Lead exact-head review + green required checks + dispositioned findings) on the integrated head."
       }
     },
     {
@@ -508,7 +508,7 @@
         "worktree": "/root/worktrees/m1-prd-003-temporal",
         "authorized_by": "Technical Lead",
         "pull_requests": [],
-        "note": "Wave 3 contract-backed preparation authorized by Technical Lead in parallel with PRD-002 (roster on #25). Completion remains gated on PRD-002, AT-003-01..05, live Railway Temporal/PostgreSQL qualification, independent QA, Lead review, and Copilot disposition."
+        "note": "Wave 3 contract-backed preparation authorized by Technical Lead in parallel with PRD-002 (roster on #25). Completion remains gated on PRD-002, AT-003-01..05, live Railway Temporal/PostgreSQL qualification, and the issue #40 gate set (independent developer peer review + independent QA/security review + Lead exact-head review + green required checks + dispositioned findings)."
       }
     },
     {
@@ -678,7 +678,7 @@
         "worktree": "/root/worktrees/m1-prd-005-evidence",
         "authorized_by": "Technical Lead",
         "pull_requests": [],
-        "note": "Wave 4 evidence/storage preparation authorized by Technical Lead (roster on #25), gated on PRD-003 DB patterns for persistence integration. Completion requires PRD-001..004, AT-005-01..05, export/restore rehearsal, independent QA, Lead review, and Copilot disposition."
+        "note": "Wave 4 evidence/storage preparation authorized by Technical Lead (roster on #25), gated on PRD-003 DB patterns for persistence integration. Completion requires PRD-001..004, AT-005-01..05, export/restore rehearsal, and the issue #40 gate set (independent developer peer review + independent QA/security review + Lead exact-head review + green required checks + dispositioned findings)."
       }
     },
     {
@@ -1383,7 +1383,7 @@
             "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
           }
         ],
-        "note": "PR #19 merged 2026-12-16T09:31:28Z (merge commit fb9c163, head 341f99e). R1-R4 remediation commits are present on the merged head (c9e6b42 setsid reaping + LOCAL-06 regression, dbccac3 SPIKE-10 byte counting, f151688 x32 seccomp kills, 341f99e R4 readiness disposition) and local proofs LOCAL-01..09 are claimed passing with committed evidence, but independent QA approval of the exact merged head was never recorded on GitHub (all 3 PR reviews are REQUEST CHANGES; latest at dfd846e). A Lead-filed retrospective QA of main's spikes/railway-feasibility head is in flight under issue #16; do not treat the spike as QA-approved until that review lands. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched); issue #16 intentionally stays OPEN until live gates run. PRD-004 unreviewed execution remains blocked."
+        "note": "PR #19 merged 2026-12-16T09:31:28Z (merge commit fb9c163, head 341f99e). R1-R4 remediation commits are present on the merged head (c9e6b42 setsid reaping + LOCAL-06 regression, dbccac3 SPIKE-10 byte counting, f151688 x32 seccomp kills, 341f99e R4 readiness disposition) and local proofs LOCAL-01..09 are claimed passing with committed evidence. Independent QA approval of the exact merged head was never recorded as a PR review on GitHub (all 3 PR reviews are REQUEST CHANGES; latest at dfd846e). The Lead-filed retrospective QA of main's spikes/railway-feasibility head landed on PR #19 at 2026-12-16T19:18:44Z with verdict PASS-WITH-GAPS: tree verified unchanged on main @7194721 at review time, R1-R4 verified fixed with executed proofs (9/9 local checks, 138/138 assertions), two non-blocking gaps: (1) no committed unit regression test for the exit-21 protected-environment path; (2) the single-active-run-bounded.sh-per-UID constraint the M1 broker must serialize or cgroup. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched); issue #16 intentionally stays OPEN until live gates run. PRD-004 unreviewed execution remains blocked."
       }
     }
   ],
@@ -1401,10 +1401,10 @@
         "url": "https://github.com/shand-j/q2/pull/18",
         "state": "OPEN",
         "head_ref": "ops/lark-collaboration",
-        "head_sha": "409d6f752afcdef546227d1ae184f028d144c9a1",
+        "head_sha": "0954debc61bf6efe1111d41f1e104984017c6051",
         "related_issue": null,
         "scope": "Coglabs Lark collaboration contract and routing configuration",
-        "gate_status": "QA APPROVE at 409d6f7; Lead review recorded (merge held for CI + Copilot ACTOR_INELIGIBLE)"
+        "gate_status": "CI green at 0954deb; QA APPROVE (2026-12-17T12:13Z) and Lead APPROVE (2026-12-17T12:23Z) at exact head 0954deb; prior 409d6f7-era approvals stale; merge held on independent developer peer review per issue #40 plus live Lark group scope + app publish qualification"
       },
       {
         "number": 23,
@@ -1414,17 +1414,17 @@
         "head_sha": "716a51065b09c43229159f10bbd6f0fb069e5e07",
         "related_issue": 21,
         "scope": "Lark incoming-message router",
-        "gate_status": "QA APPROVED at 7779fe4e (2026-12-16T02:48Z) and re-approved at 716a510 (2026-12-16T19:14Z, no blocking findings); merge blocked on live Lark group-message scope round trip + app version publish + Copilot ACTOR_INELIGIBLE"
+        "gate_status": "QA APPROVED at 7779fe4e (2026-12-16T02:48Z) and re-approved at 716a510 (2026-12-16T19:14Z, no blocking findings); merge blocked on live Lark group-message scope round trip + app version publish; awaiting Lead exact-head review and independent developer peer review per issue #40"
       },
       {
         "number": 24,
         "url": "https://github.com/shand-j/q2/pull/24",
         "state": "OPEN",
         "head_ref": "delivery/quota-recovery",
-        "head_sha": "ff9dd56363d8971931b2fbdb542cae901f231091",
+        "head_sha": "7da8b2cd62aabb080406f0c727fb0c9e1bda9611",
         "related_issue": 22,
         "scope": "Cloud quota monitoring and reset-aware resume scheduler",
-        "gate_status": "QA REQUEST CHANGES at ff9dd56 (B1 SIGHUP exit 129 at t+6s; missed real quota pauses; false-positive resume on live Lead; uncapped 60s retry); fix in flight; Copilot ACTOR_INELIGIBLE"
+        "gate_status": "CI green at 7da8b2c; QA verdict REQUEST CHANGES at 4f85d47a (2026-12-16T02:55Z; remaining blocking findings F1 PTY-fallback SIGTERM of active continuation turns plus F2/F3 monitor/scheduler state defects); remediation pushed at 7da8b2c with disposition posted 2026-12-16T03:08Z; awaiting independent QA re-review at 7da8b2c"
       },
       {
         "number": 28,
@@ -1434,7 +1434,7 @@
         "head_sha": "460aeb7146476ce8187c565c7b2492ebcf958b09",
         "related_issue": 6,
         "scope": "PRD-005 evidence bundles, artifact storage, and run history preparation",
-        "gate_status": "CI green at 460aeb7; QA + Lead approved at 460aeb7 (approval extended after pytest basename-collision fix landed); merge blocked on Copilot ACTOR_INELIGIBLE disposition"
+        "gate_status": "CI green at 460aeb7; QA + Lead approved at 460aeb7 (approval extended after pytest basename-collision fix landed); merge held on independent developer peer review per issue #40 and PRD-003 implementation/live spike #16 gates"
       },
       {
         "number": 29,
@@ -1444,7 +1444,7 @@
         "head_sha": "17fe2345d4b22d4aee6c90e8fa9410d6a44252fc",
         "related_issue": 5,
         "scope": "PRD-004 Railway Sandbox broker with fail-closed trust and durable state",
-        "gate_status": "CI green; QA + Lead approved at 17fe234 (2026-12-16T18:45Z/18:47Z); merge blocked on Copilot ACTOR_INELIGIBLE, PRD-003 implementation, and live spike #16 gates (SPIKE-01..12 blocked on RAILWAY_TOKEN)"
+        "gate_status": "CI green; QA + Lead approved at 17fe234 (2026-12-16T18:45Z/18:47Z); merge blocked on PRD-003 implementation and live spike #16 gates (SPIKE-01..12 blocked on RAILWAY_TOKEN); independent developer peer review per issue #40 also required"
       }
     ]
   },

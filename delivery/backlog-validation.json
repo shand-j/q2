@@ -1,7 +1,7 @@
 {
-  "validated_at": "2026-12-16T23:15:21+00:00",
+  "validated_at": "2026-12-17T12:34:09+00:00",
   "validator": "scripts/delivery/validate_backlog.py",
-  "python_version": "3.11.18",
+  "python_version": "3.11.2",
   "repository": "shand-j/q2",
   "project": {
     "owner": "shand-j",
@@ -15,9 +15,9 @@
   },
   "summary": {
     "total_checks": 14,
-    "passed": 12,
+    "passed": 9,
     "failed": 0,
-    "skipped": 2,
+    "skipped": 5,
     "status": "PASS"
   },
   "checks": [
@@ -124,45 +124,26 @@
     },
     {
       "name": "github_milestones",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "live_titles": [
-          "M0 \u2014 Blueprint and contracts",
-          "M1 \u2014 Deterministic instance MVP",
-          "M2 \u2014 Event activation and knowledge",
-          "M3 \u2014 Proposal-only agent factories",
-          "M4 \u2014 Engagement qualification and lifecycle"
-        ]
+        "reason": "--offline specified"
       }
     },
     {
       "name": "github_labels",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "required_labels": [
-          "m0",
-          "m1",
-          "m2",
-          "m3",
-          "m4",
-          "needs-independent-qa",
-          "prd",
-          "priority:p0",
-          "priority:p1",
-          "priority:p2",
-          "railway-spike",
-          "security"
-        ]
+        "reason": "--offline specified"
       }
     },
     {
       "name": "github_issues_live",
-      "status": "pass",
+      "status": "skip",
       "errors": [],
       "details": {
-        "verified_issues": 15
+        "reason": "--offline specified"
       }
     },
     {
@@ -170,7 +151,7 @@
       "status": "skip",
       "errors": [],
       "details": {
-        "reason": "GitHub token lacks project scope: gh project field-list 5 --owner shand-j --format json failed (1): error: your authentication token is missing required scopes [read:project]\nTo request it, run:  gh auth refresh -s read:project"
+        "reason": "--offline specified"
       }
     },
     {
@@ -178,7 +159,7 @@
       "status": "skip",
       "errors": [],
       "details": {
-        "reason": "GitHub token lacks project scope: gh project item-list 5 --owner shand-j --format json --limit 200 failed (1): error: your authentication token is missing required scopes [read:project]\nTo request it, run:  gh auth refresh -s read:project"
+        "reason": "--offline specified"
       }
     }
   ]
