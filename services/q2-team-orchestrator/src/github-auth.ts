@@ -12,6 +12,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, chmod, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -82,7 +83,7 @@ export function createGitHubTokenBroker(opts: GitHubTokenBrokerOptions): GitHubT
 
   const writeDiskCache = async (entry: CachedGitHubToken): Promise<void> => {
     await mkdir(path.dirname(cachePath), { recursive: true });
-    const tempFile = `${cachePath}.tmp.${process.pid}`;
+    const tempFile = `${cachePath}.tmp.${process.pid}.${randomUUID()}`;
     await writeFile(tempFile, JSON.stringify(entry), { mode: 0o600 });
     await chmod(tempFile, 0o600);
     await rename(tempFile, cachePath);
