@@ -88,9 +88,9 @@ Two supported flows:
 | `source_identity.prd_bundle.version` | string \| null | PRD bundle version (e.g. `1.1.0`). |
 | `source_identity.contracts.schemas_sha256` | object | SHA-256 of every top-level `contracts/v1/*.json` schema, keyed by repo-relative path. |
 | `source_identity.contracts.runspec_vector_sha256` | string | SHA-256 of `contracts/v1/test-vectors/runspec-v1-vector.json` (RunSpec canonicalization/HMAC vector). |
-| `source_identity.ofs.provenance_path` / `provenance_sha256` | string | OFS v0.2.0 upstream provenance file and digest. |
+| `source_identity.ofs.provenance_path` / `provenance_sha256` | string | OFS v0.2.0 upstream provenance file and digest. `provenance_path` is pinned to `templates/ofs/v0.2.0/upstream/PROVENANCE.json`; `--check` rejects any other path and always hashes that pinned file. |
 | `acceptance_evidence` | object | See below. |
-| `quality_gates` | object | Map of gate name → `{exit_code, status}` from `--gate name=exitcode`. |
+| `quality_gates` | object | Non-empty map of gate name → `{exit_code, status}` from `--gate name=exitcode`. `--check` requires at least one gate and an integer `exit_code` of `0` for every gate (booleans such as `false` are rejected). |
 | `live_qualification` | object | See below. |
 | `safety_attestations` | object | Map from `--attest key=value`, plus the signature attestation below. |
 | `review_provenance` | object | See below. |
@@ -99,7 +99,9 @@ Two supported flows:
 ### `acceptance_evidence`
 
 - `--at-all-report PATH` attached: `{"status": "attached",
-  "aggregated_report": {"path", "sha256"}}`.
+  "aggregated_report": {"path", "sha256"}}`. `--check` requires a non-null
+  `aggregated_report` with a non-empty string `path` whenever `status` is
+  `"attached"`.
 - Not attached: `{"status": "blocked", "aggregated_report": null, "reason": ...}`.
   Blocked means the input does not exist yet; it is never fabricated.
 
@@ -135,8 +137,21 @@ Release owners also attest, per m1-readiness §6.5: `agents_models_disabled`,
 
 Signing key material is not provisioned. The manifest is emitted unsigned with
 a `blocked: no release key provisioned` attestation in `safety_attestations`.
-The signature hook for release time (choose one and record it in
-`governance/` before signing):
+
+**Fail-closed until offline verification exists:** offline signature
+verification is not yet implemented in `build_release_manifest.py`. Until it
+is, `--check` fails closed (exit `1`) if **any** of `algorithm`,
+`detached_signature`, `public_key_ref`, or `transparency_log_entry` is
+non-null (`[FAIL] non-null signature block present (...) but no release
+verification key is provisioned`). The `Signature:` line printed by `--check`
+is derived from the manifest itself: `unsigned (blocked: no release key
+provisioned)` only when all four fields are null (and the blocked attestation
+is verified), or `unverified (non-null ...)` when any signature field is
+populated. Never treat a manifest carrying unverified signature fields as
+signed.
+
+The signature hook for release time (choose one, implement offline
+verification in `--check`, and record it in `governance/` before signing):
 
 - **Sigstore/cosign (recommended):** `cosign sign-blob
   docs/release/m1-release-manifest.json --bundle m1-release-manifest.cosign.bundle`,
@@ -155,32 +170,50 @@ The signature hook for release time (choose one and record it in
 (excluding the combined `at-all-report.json`), validates the plugin report
 shape, and merges all `cases` keyed by nodeid across reports in sorted
 filename order. When the same nodeid appears with different outcomes, the
-lexicographically later source wins and the conflict is recorded in
-`conflicts` (both outcomes kept). Per-AT status is recomputed from merged
-cases: `failed` if any case failed, else `passed` if any passed, else
-`skipped`; a required AT with no cases is `missing`.
+highest-severity outcome wins regardless of filename order (`failed` >
+`passed` > `skipped`), so a later `passed` can never mask an earlier `failed`;
+every conflict is recorded in `conflicts` (`kept` and `discarded` outcomes and
+sources). Per-AT status is recomputed from merged cases: `failed` if any case
+failed, else `passed` if any passed, else `skipped`; a required AT with no
+cases (absent or `cases: []`) is `missing` and listed in
+`missing_required_at_ids`. Case `nodeid` values must be non-empty strings and
+case `outcome` values must be strings in `{passed, failed, skipped}`.
+
+Source session health is gated in addition to per-case outcomes. A source
+report is recorded in `unhealthy_sources` (with `exit_status`, `status`,
+`invalid_ids`, and `issues`) and forces `status: "failed"` (exit `1` unless
+`--allow-partial`) when `exit_status != 0`, `status != "passed"`, or
+`summary.invalid_ids` is non-empty — even if all 24 required ATs have passed
+cases.
 
 The required M1 IDs are derived at runtime from
 `prd/Agentic-QE-PRDs.yaml` — every `acceptance_tests[].id` of the PRDs in
 milestones M0 and M1 (currently `AT-001-01..AT-001-05`,
 `AT-002-01..AT-002-04`, `AT-003-01..AT-003-05`, `AT-004-01..AT-004-05`,
-`AT-005-01..AT-005-05`, 24 total) — and are always listed in
-`acceptance_tests`; AT IDs outside the derived set are reported under
-`extra_acceptance_tests`.
+`AT-005-01..AT-005-05`, 24 total). Both `M0` and `M1` must be present in
+`milestones` with non-empty `prds` lists; a bundle missing either milestone
+fails closed. Required IDs are always listed in `acceptance_tests`; AT IDs
+outside the derived set are reported under `extra_acceptance_tests`.
 
 Exit codes:
 
-- `0` — every required AT is present and passed.
-- `1` — at least one required AT is `missing` or `failed` (the combined
-  report is still written). **Partial runs** (e.g. only the at-001 and at-002
+- `0` — every required AT is present and passed, and every source session is
+  healthy.
+- `1` — at least one required AT is `missing`, `failed`, or `skipped`, or at
+  least one source session is unhealthy (`exit_status != 0`,
+  `status != "passed"`, or non-empty `summary.invalid_ids`); the combined
+  report is still written. **Partial runs** (e.g. only the at-001 and at-002
   reports present while at-003..at-005 reports are produced by other
   workstreams) exit `1` with the absent ATs recorded as `missing` in
   `missing_required_at_ids`. Use `--allow-partial` to write the same report
   and exit `0` for release-prep scripting; the recorded `status` stays
   `failed`/`partial` so unmet acceptance is visible in the artifact itself.
 - `2` — input error: unreadable/missing/malformed PRD bundle (required IDs
-  are derived from it and fail closed), no reports found, unreadable JSON, or
-  malformed report structure.
+  are derived from it and fail closed, including missing/empty M0 or M1
+  milestones), no reports found, unreadable or excessively nested JSON, or
+  malformed report structure (including non-integer `exit_status`,
+  non-string-list `summary.invalid_ids`, empty `nodeid`, or unknown/non-string
+  `outcome`).
 
 ## Offline verification (`--check`)
 
@@ -190,11 +223,18 @@ uv run python scripts/release/build_release_manifest.py \
 ```
 
 Recomputes every recorded SHA-256 (PRD bundle, contracts schemas, RunSpec
-vector, OFS provenance, attached AT report, live evidence, review provenance)
-against the current worktree, verifies `git commit` / `tree` /
-`tree_clean` match the current repository state, requires canonical JSON form
-and schema version, and fails if any recorded gate has `exit_code != 0`.
-A null signature is accepted only when the blocked attestation is present.
+vector, pinned OFS v0.2.0 provenance, attached AT report, live evidence,
+review provenance) against the current worktree, verifies `git commit` /
+`tree` / `tree_clean` match the current repository state, requires canonical
+JSON form and schema version, requires at least one recorded quality gate with
+an integer `exit_code` of `0` on every gate, requires a non-null
+`acceptance_evidence.aggregated_report` when `acceptance_evidence.status` is
+`"attached"`, and type-checks manifest objects and paths with clean `[FAIL]`
+diagnostics instead of tracebacks. `source_identity.ofs.provenance_path` must
+equal `templates/ofs/v0.2.0/upstream/PROVENANCE.json`.
+A null signature is accepted only when the blocked attestation is present;
+any non-null signature field fails closed until offline signature verification
+is implemented (see [`signature`](#signature) above).
 Because `tree_clean` is verified, `--check` only passes when the manifest
 lives in a tree as clean as the one it was built in — build outside the repo
 for pre-commit verification, or commit the in-repo default output before
