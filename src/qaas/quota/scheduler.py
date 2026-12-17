@@ -243,9 +243,9 @@ class QuotaScheduler:
         """Return a bounded ``(created_at, updated_at, session_id)`` recency key.
 
         Implausible future timestamps (beyond ``FUTURE_SKEW_TOLERANCE_SECONDS``)
-        are discarded so a clock-stepped ``created_at`` cannot make a stale
-        session permanently supersede real newer sessions. Ties break
-        deterministically by ``session_id``.
+        are discarded (falling back to a plausible ``updated_at``) so a
+        clock-stepped ``created_at`` cannot distort ordering in either
+        direction. Ties break deterministically by ``session_id``.
         """
         min_dt = datetime.min.replace(tzinfo=UTC)
         max_plausible = self._utc_now() + timedelta(
@@ -257,7 +257,7 @@ class QuotaScheduler:
         updated = parse_timestamp(session.updated_at)
         if updated is not None and updated > max_plausible:
             updated = None
-        return created or min_dt, updated or min_dt, session.session_id
+        return created or updated or min_dt, updated or min_dt, session.session_id
 
     def _find_superseding_session(
         self, registry: Registry, session: SessionState
