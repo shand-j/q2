@@ -9,8 +9,10 @@ detached signature block.
 
 Signing key material does not exist yet, so the signature block is emitted
 with null fields plus a ``blocked: no release key provisioned`` attestation.
-Missing inputs (aggregated AT report, live qualification reports, review
-provenance) are recorded as blocked, never fabricated.
+Until offline signature verification is implemented, ``--check`` fails closed
+on any non-null signature field. Missing inputs (aggregated AT report, live
+qualification reports, review provenance) are recorded as blocked, never
+fabricated.
 
 Output is canonical JSON (sorted keys, 2-space indent, trailing newline).
 ``--check`` re-verifies a manifest's digest chain offline against the current
@@ -37,6 +39,12 @@ PRD_JSON = Path("prd/Agentic-QE-PRDs.json")
 CONTRACTS_DIR = Path("contracts/v1")
 RUNSPEC_VECTOR = Path("contracts/v1/test-vectors/runspec-v1-vector.json")
 OFS_PROVENANCE = Path("templates/ofs/v0.2.0/upstream/PROVENANCE.json")
+SIGNATURE_FIELDS = (
+    "algorithm",
+    "detached_signature",
+    "public_key_ref",
+    "transparency_log_entry",
+)
 
 BLOCKED_SIGNATURE_ATTESTATION = "blocked: no release key provisioned"
 BLOCKED_LIVE_QUALIFICATION = (
@@ -117,7 +125,7 @@ def source_identity(repo_root: Path) -> dict[str, Any]:
     try:
         bundle = json.loads(prd_json.read_text(encoding="utf-8"))
         bundle_version = str(bundle.get("bundle", {}).get("version"))
-    except (OSError, json.JSONDecodeError, AttributeError):
+    except (OSError, json.JSONDecodeError, AttributeError, RecursionError):
         bundle_version = None
     return {
         "git": git_identity(repo_root),
@@ -234,7 +242,7 @@ def review_provenance_section(path: Path | None, repo_root: Path) -> dict[str, A
         raise ValueError(f"--review-provenance file not found: {full}")
     try:
         data = json.loads(full.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (OSError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"--review-provenance file is not valid JSON: {exc}") from exc
     return {
         "status": "attached",
@@ -285,6 +293,16 @@ def _expect_dict(value: Any, path: str, problems: list[str]) -> dict[str, Any] |
     return None
 
 
+def _resolve_recorded_path(
+    raw_path: Any, label: str, repo_root: Path, problems: list[str]
+) -> Path | None:
+    """Validate a manifest-recorded path before joining it to repo_root."""
+    if not isinstance(raw_path, str) or not raw_path:
+        problems.append(f"{label}: expected a non-empty string path, got {raw_path!r}")
+        return None
+    return repo_root / raw_path
+
+
 def verify_source_identity(
     manifest: dict[str, Any], repo_root: Path, problems: list[str]
 ) -> None:
@@ -326,10 +344,14 @@ def verify_source_identity(
         identity.get("contracts", {}), "source_identity.contracts", problems
     )
     if contracts is not None:
-        recorded_schemas = contracts.get("schemas_sha256", {})
+        recorded_schemas = _expect_dict(
+            contracts.get("schemas_sha256", {}),
+            "source_identity.contracts.schemas_sha256",
+            problems,
+        )
         try:
             actual_schemas = contract_schema_digests(repo_root)
-            if recorded_schemas != actual_schemas:
+            if recorded_schemas is not None and recorded_schemas != actual_schemas:
                 changed = sorted(
                     k
                     for k in set(recorded_schemas) | set(actual_schemas)
@@ -347,7 +369,13 @@ def verify_source_identity(
 
     ofs = _expect_dict(identity.get("ofs", {}), "source_identity.ofs", problems)
     if ofs is not None:
-        provenance = repo_root / ofs.get("provenance_path", OFS_PROVENANCE)
+        recorded_path = ofs.get("provenance_path")
+        if recorded_path != str(OFS_PROVENANCE):
+            problems.append(
+                f"source_identity.ofs.provenance_path: recorded {recorded_path!r} "
+                f"!= expected {str(OFS_PROVENANCE)!r}"
+            )
+        provenance = repo_root / OFS_PROVENANCE
         if provenance.is_file() and ofs.get("provenance_sha256") != sha256_file(
             provenance
         ):
@@ -365,19 +393,29 @@ def verify_attached_digests(
     )
     if acceptance is not None:
         attached = acceptance.get("aggregated_report")
-        if attached:
-            if not isinstance(attached, dict):
-                problems.append(
-                    "acceptance_evidence.aggregated_report must be a JSON object"
+        if acceptance.get("status") == "attached" and attached is None:
+            problems.append(
+                "acceptance_evidence.aggregated_report must be non-null when "
+                "acceptance_evidence.status is 'attached'"
+            )
+        if attached is not None:
+            attached_obj = _expect_dict(
+                attached, "acceptance_evidence.aggregated_report", problems
+            )
+            if attached_obj is not None:
+                path = _resolve_recorded_path(
+                    attached_obj.get("path"),
+                    "acceptance_evidence.aggregated_report.path",
+                    repo_root,
+                    problems,
                 )
-            else:
-                path = repo_root / attached.get("path", "")
-                if not path.is_file():
-                    problems.append(
-                        f"aggregated AT report missing during check: {path}"
-                    )
-                elif attached.get("sha256") != sha256_file(path):
-                    problems.append(f"aggregated AT report digest mismatch: {path}")
+                if path is not None:
+                    if not path.is_file():
+                        problems.append(
+                            f"aggregated AT report missing during check: {path}"
+                        )
+                    elif attached_obj.get("sha256") != sha256_file(path):
+                        problems.append(f"aggregated AT report digest mismatch: {path}")
 
     live = _expect_dict(
         manifest.get("live_qualification", {}), "live_qualification", problems
@@ -388,26 +426,65 @@ def verify_attached_digests(
             problems.append("live_qualification.reports must be a JSON object")
         else:
             for name, report in reports.items():
-                if not isinstance(report, dict):
-                    problems.append(f"live evidence {name!r} must be a JSON object")
+                report_obj = _expect_dict(report, f"live evidence {name!r}", problems)
+                if report_obj is None:
                     continue
-                path = repo_root / report.get("path", "")
-                if not path.is_file():
-                    problems.append(
-                        f"live evidence {name!r} missing during check: {path}"
-                    )
-                elif report.get("sha256") != sha256_file(path):
-                    problems.append(f"live evidence {name!r} digest mismatch")
+                path = _resolve_recorded_path(
+                    report_obj.get("path"),
+                    f"live evidence {name!r} path",
+                    repo_root,
+                    problems,
+                )
+                if path is not None:
+                    if not path.is_file():
+                        problems.append(
+                            f"live evidence {name!r} missing during check: {path}"
+                        )
+                    elif report_obj.get("sha256") != sha256_file(path):
+                        problems.append(f"live evidence {name!r} digest mismatch")
 
     provenance = _expect_dict(
         manifest.get("review_provenance", {}), "review_provenance", problems
     )
     if provenance is not None and provenance.get("status") == "attached":
-        path = repo_root / provenance.get("path", "")
-        if not path.is_file():
-            problems.append(f"review provenance missing during check: {path}")
-        elif provenance.get("sha256") != sha256_file(path):
-            problems.append("review provenance digest mismatch")
+        path = _resolve_recorded_path(
+            provenance.get("path"),
+            "review_provenance.path",
+            repo_root,
+            problems,
+        )
+        if path is not None:
+            if not path.is_file():
+                problems.append(f"review provenance missing during check: {path}")
+            elif provenance.get("sha256") != sha256_file(path):
+                problems.append("review provenance digest mismatch")
+
+
+def non_null_signature_fields(manifest: Any) -> list[str]:
+    """Return signature field names holding a non-null value."""
+    if not isinstance(manifest, dict):
+        return []
+    signature = manifest.get("signature")
+    if not isinstance(signature, dict):
+        return []
+    return [key for key in SIGNATURE_FIELDS if signature.get(key) is not None]
+
+
+def describe_signature(manifest: Any) -> str:
+    """Derive the printed Signature status from the manifest itself."""
+    if manifest is None:
+        return "unknown (manifest unreadable)"
+    if not isinstance(manifest, dict) or not isinstance(
+        manifest.get("signature"), dict
+    ):
+        return "invalid (signature block is not a JSON object)"
+    non_null = non_null_signature_fields(manifest)
+    if non_null:
+        return (
+            f"unverified (non-null {', '.join(non_null)}; "
+            "no release verification key is provisioned)"
+        )
+    return "unsigned (blocked: no release key provisioned)"
 
 
 def check_manifest(path: Path, repo_root: Path) -> list[str]:
@@ -416,7 +493,7 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
     try:
         raw = path.read_text(encoding="utf-8")
         manifest = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, RecursionError) as exc:
         return [f"unable to load manifest: {exc}"]
     if not isinstance(manifest, dict):
         return ["manifest must be a JSON object"]
@@ -434,27 +511,38 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
 
     gates = _expect_dict(manifest.get("quality_gates", {}), "quality_gates", problems)
     if gates is not None:
+        if not gates:
+            problems.append("quality_gates must record at least one gate")
         for name, gate in sorted(gates.items()):
-            if not isinstance(gate, dict):
-                problems.append(f"quality gate {name!r} must be a JSON object")
-            elif gate.get("exit_code") != 0:
-                problems.append(f"quality gate {name!r} recorded exit_code != 0")
+            gate_obj = _expect_dict(gate, f"quality gate {name!r}", problems)
+            if gate_obj is None:
+                continue
+            code = gate_obj.get("exit_code")
+            if not (type(code) is int and code == 0):
+                problems.append(
+                    f"quality gate {name!r} recorded exit_code != 0 "
+                    f"(expected integer 0, got {code!r})"
+                )
 
     signature = _expect_dict(manifest.get("signature", {}), "signature", problems)
-    if signature is None:
-        signature = {}
+    non_null = non_null_signature_fields(manifest)
+    if non_null:
+        problems.append(
+            f"non-null signature block present ({', '.join(non_null)}) but "
+            "no release verification key is provisioned"
+        )
     attestations = _expect_dict(
         manifest.get("safety_attestations", {}), "safety_attestations", problems
     )
-    if attestations is None:
-        attestations = {}
     if (
-        signature.get("detached_signature") is None
+        signature is not None
+        and not non_null
+        and attestations is not None
         and attestations.get("release_signature") != BLOCKED_SIGNATURE_ATTESTATION
     ):
         problems.append(
             "signature is null but the 'blocked: no release key provisioned' "
-            "attestation is missing"
+            "attestation is missing or invalid"
         )
     return problems
 
@@ -524,9 +612,12 @@ def main(argv: list[str] | None = None) -> int:
         problems = check_manifest(args.check, args.repo_root)
         for problem in problems:
             print(f"[FAIL] {problem}", file=sys.stderr)
-        signature = "unsigned (blocked: no release key provisioned)"
+        try:
+            checked_manifest: Any = json.loads(args.check.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, RecursionError):
+            checked_manifest = None
         print(f"Manifest: {args.check}")
-        print(f"Signature: {signature}")
+        print(f"Signature: {describe_signature(checked_manifest)}")
         if problems:
             print(f"CHECK FAILED ({len(problems)} problem(s))")
             return EXIT_CHECK_FAILED

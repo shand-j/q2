@@ -295,3 +295,162 @@ def test_check_reports_clean_problem_for_non_object_section(
     assert proc.returncode == 1, proc.stderr
     assert "must be a JSON object" in proc.stderr
     assert "AttributeError" not in proc.stderr
+
+
+def test_check_fails_when_ofs_provenance_path_is_repinned(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (B4): --check must pin ofs.provenance_path to OFS_PROVENANCE,
+    not trust whatever path (and matching digest) the manifest records."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["source_identity"]["ofs"]["provenance_path"] = "README.md"
+    manifest["source_identity"]["ofs"]["provenance_sha256"] = sha256(
+        repo_root / "README.md"
+    )
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "provenance_path" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        pytest.param("algorithm", id="non-null-algorithm"),
+        pytest.param("detached_signature", id="non-null-detached-signature"),
+        pytest.param("public_key_ref", id="non-null-public-key-ref"),
+        pytest.param("transparency_log_entry", id="non-null-transparency-log-entry"),
+    ],
+)
+def test_check_fails_closed_on_non_null_signature_field(
+    repo_root: Path, tmp_path: Path, field: str
+) -> None:
+    """Regression (B5): any non-null signature field fails --check (no offline
+    signature verification exists yet), and the printed Signature status is
+    derived from the verified manifest."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["signature"][field] = "none" if field == "algorithm" else "Zm9yZ2Vk"
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "no release verification key is provisioned" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+    assert "Signature: unsigned" not in proc.stdout
+
+
+def test_check_rejects_boolean_gate_exit_code(repo_root: Path, tmp_path: Path) -> None:
+    """Regression (L2): JSON false must not satisfy the exit_code == 0 gate."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    for gate in manifest["quality_gates"].values():
+        gate["exit_code"] = False
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "exit_code" in proc.stderr
+
+
+def test_check_requires_aggregated_report_when_status_attached(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L2): status "attached" requires a non-null aggregated_report."""
+    at_report = tmp_path / "at-all-report.json"
+    at_report.write_text('{"schema_version": "1.0.0"}\n', encoding="utf-8")
+    out = build(tmp_path, repo_root, "--at-all-report", str(at_report))
+    manifest = load_manifest(out)
+    manifest["acceptance_evidence"]["aggregated_report"] = None
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "aggregated_report" in proc.stderr
+
+
+def test_check_requires_at_least_one_quality_gate(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L2): a manifest recording zero quality gates fails --check."""
+    out = tmp_path / "m1-release-manifest.json"
+    proc = run_manifest(repo_root, "--output", str(out))
+    assert proc.returncode == 0, proc.stderr
+    proc2 = run_manifest(repo_root, "--check", str(out))
+    assert proc2.returncode == 1
+    assert "at least one gate" in proc2.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        pytest.param(None, id="null-schemas-sha256"),
+        pytest.param([], id="list-schemas-sha256"),
+    ],
+)
+def test_check_reports_clean_problem_for_bad_schemas_map(
+    repo_root: Path, tmp_path: Path, bad_value: Any
+) -> None:
+    """Regression (L1): schemas_sha256 null/[] must be a clean [FAIL], no traceback."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["source_identity"]["contracts"]["schemas_sha256"] = bad_value
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "must be a JSON object" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_check_reports_clean_problem_for_non_string_evidence_paths(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L1): non-string/null evidence paths must be a clean [FAIL]."""
+    at_report = tmp_path / "at-all-report.json"
+    at_report.write_text('{"schema_version": "1.0.0"}\n', encoding="utf-8")
+    live = tmp_path / "spike-live.json"
+    live.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
+    provenance = tmp_path / "provenance.json"
+    provenance.write_text('{"pull_requests": []}\n', encoding="utf-8")
+    base = load_manifest(
+        build(
+            tmp_path,
+            repo_root,
+            "--at-all-report",
+            str(at_report),
+            "--live-evidence",
+            f"spike-live={live}",
+            "--review-provenance",
+            str(provenance),
+        )
+    )
+
+    variants: list[tuple[dict[str, Any], str]] = []
+    corrupted = json.loads(json.dumps(base))
+    corrupted["acceptance_evidence"]["aggregated_report"]["path"] = 123
+    variants.append((corrupted, "acceptance_evidence.aggregated_report.path"))
+    corrupted = json.loads(json.dumps(base))
+    corrupted["live_qualification"]["reports"]["spike-live"]["path"] = []
+    variants.append((corrupted, "live evidence path"))
+    corrupted = json.loads(json.dumps(base))
+    corrupted["review_provenance"]["path"] = None
+    variants.append((corrupted, "review_provenance.path"))
+
+    for index, (manifest, label) in enumerate(variants):
+        target = tmp_path / f"variant-{index}.json"
+        write_canonical(target, manifest)
+        proc = run_manifest(repo_root, "--check", str(target))
+        assert proc.returncode == 1, label
+        assert "non-empty string path" in proc.stderr, label
+        assert "Traceback" not in proc.stderr, label
+
+
+def test_check_fails_clean_on_deeply_nested_manifest_json(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (L1): RecursionError on hostile JSON must be a clean [FAIL]."""
+    target = tmp_path / "nested.json"
+    target.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
+    proc = run_manifest(repo_root, "--check", str(target))
+    assert proc.returncode == 1
+    assert "unable to load manifest" in proc.stderr
+    assert "Traceback" not in proc.stderr
