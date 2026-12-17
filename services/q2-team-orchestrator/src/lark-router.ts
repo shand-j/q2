@@ -21,6 +21,10 @@ import type { LarkMessageEvent } from "./lark-consumer.js";
 
 export type RoleTarget = "technical-lead" | "delivery-manager";
 
+export type LarkRouteDecision =
+  | { action: "route"; targets: RoleTarget[] }
+  | { action: "ignore"; reason: string };
+
 export interface LarkRouterCallbacks {
   onRoute(event: LarkMessageEvent, target: RoleTarget): void;
   onIgnored(event: LarkMessageEvent, reason: string): void;
@@ -47,59 +51,57 @@ export function createLarkRouter(opts: LarkRouterOptions) {
     return false;
   }
 
-  function routeDeliveryGroup(event: LarkMessageEvent): void {
-    const content = event.content.trim();
-    if (content.startsWith("DM:")) {
-      opts.callbacks.onRoute(event, "delivery-manager");
-      return;
-    }
-    if (content.startsWith("BOTH:")) {
-      opts.callbacks.onRoute(event, "technical-lead");
-      opts.callbacks.onRoute(event, "delivery-manager");
-      return;
-    }
-    // TDM: prefix or no recognised prefix defaults to Lead.
-    opts.callbacks.onRoute(event, "technical-lead");
-  }
-
-  function handle(event: LarkMessageEvent): void {
+  function decide(event: LarkMessageEvent): LarkRouteDecision {
     if (event.sender_type === "bot") {
-      opts.callbacks.onIgnored(event, "sender is bot (self)");
-      return;
+      return { action: "ignore", reason: "sender is bot (self)" };
     }
     if (!configured) {
-      opts.callbacks.onIgnored(event, "no Lark allowlist configured");
-      return;
+      return { action: "ignore", reason: "no Lark allowlist configured" };
     }
     if (!isAuthorized(event)) {
-      opts.callbacks.onIgnored(event, `sender/chat not in allowlist`);
-      return;
+      return { action: "ignore", reason: "sender/chat not in allowlist" };
     }
 
     if (event.sender_id === CTO_USER_ID) {
-      opts.callbacks.onRoute(event, "technical-lead");
-      return;
+      return { action: "route", targets: ["technical-lead"] };
     }
 
     if (event.chat_id === Q2_DELIVERY_CHAT_ID) {
-      routeDeliveryGroup(event);
-      return;
+      const content = event.content.trim();
+      if (content.startsWith("DM:")) {
+        return { action: "route", targets: ["delivery-manager"] };
+      }
+      if (content.startsWith("BOTH:")) {
+        return { action: "route", targets: ["technical-lead", "delivery-manager"] };
+      }
+      // TDM: prefix or no recognised prefix defaults to Lead.
+      return { action: "route", targets: ["technical-lead"] };
     }
 
     if (event.chat_id === Q2_DEV_UPDATES_CHAT_ID) {
-      opts.callbacks.onRoute(event, "delivery-manager");
-      return;
+      return { action: "route", targets: ["delivery-manager"] };
     }
 
     if (event.chat_type === "p2p") {
-      opts.callbacks.onRoute(event, "technical-lead");
-      return;
+      return { action: "route", targets: ["technical-lead"] };
     }
 
-    opts.callbacks.onRoute(event, "delivery-manager");
+    return { action: "route", targets: ["delivery-manager"] };
+  }
+
+  function handle(event: LarkMessageEvent): void {
+    const decision = decide(event);
+    if (decision.action === "ignore") {
+      opts.callbacks.onIgnored(event, decision.reason);
+      return;
+    }
+    for (const target of decision.targets) {
+      opts.callbacks.onRoute(event, target);
+    }
   }
 
   return {
+    decide,
     handle,
     get isConfigured() {
       return configured;

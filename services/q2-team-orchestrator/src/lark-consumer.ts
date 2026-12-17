@@ -15,6 +15,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { redactSecrets } from "./config.js";
 
 export interface LarkMessageEvent {
   type: string;
@@ -39,15 +40,18 @@ export interface LarkConsumerOptions {
   appId: string;
   appSecret: string;
   callbacks: LarkConsumerCallbacks;
+  /** Grace period before escalating stop() SIGTERM to SIGKILL (default 3000ms). */
+  killGraceMs?: number;
 }
 
 export interface LarkConsumer {
   child: ChildProcess;
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 const READY_MARKER = "[event] ready event_key=im.message.receive_v1";
-const MAX_ERROR_LINES = 20;
+const MAX_ERROR_LINES = 40;
+const DEFAULT_STOP_GRACE_MS = 3000;
 
 function isLarkMessageEvent(value: unknown): value is LarkMessageEvent {
   if (typeof value !== "object" || value === null) return false;
@@ -60,50 +64,117 @@ function isLarkMessageEvent(value: unknown): value is LarkMessageEvent {
   );
 }
 
+function oneLine(value: string): string {
+  return redactSecrets(value).replace(/\s*\n\s*/g, " ").trim();
+}
+
+function summarizeParsedJson(parsed: unknown): string | null {
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const rec = parsed as Record<string, unknown>;
+  const error = rec["error"];
+  if (typeof error === "object" && error !== null) {
+    const e = error as Record<string, unknown>;
+    const parts = [
+      typeof e["type"] === "string" ? e["type"] : null,
+      typeof e["subtype"] === "string" ? e["subtype"] : null,
+    ].filter((p): p is string => p !== null);
+    const hint = typeof e["hint"] === "string" ? oneLine(e["hint"]) : null;
+    const message = typeof e["message"] === "string" ? oneLine(e["message"]) : null;
+    if (parts.length > 0) {
+      const head = `lark-cli error: ${parts.join("/")}${hint ? ` (${hint})` : ""}`;
+      return message ? `${head}: ${message}` : head;
+    }
+    if (hint) return message ? `lark-cli error: ${hint}: ${message}` : `lark-cli error: ${hint}`;
+    if (message) return `lark-cli error: ${message}`;
+    return null;
+  }
+  if (rec["ok"] === false && typeof error === "string") {
+    return `lark-cli error: ${oneLine(error)}`;
+  }
+  if (typeof rec["message"] === "string" && (rec["ok"] === false || rec["level"] === "error")) {
+    return `lark-cli error: ${oneLine(rec["message"])}`;
+  }
+  return null;
+}
+
 /**
- * Render the CLI's stderr output into a compact, actionable summary. JSON
- * error payloads are reduced to type/subtype/hint so secrets and noise never
- * propagate; plain lines are kept verbatim (callers redact before persisting).
+ * Extract candidate JSON documents from stderr: the whole tail at once (real
+ * `lark-cli` pretty-prints one multi-line JSON object), any balanced top-level
+ * `{...}` blocks mixed with plain lines, and individual lines.
+ */
+function extractJsonCandidates(lines: string[]): Array<{ parsed: unknown; raw: string }> {
+  const candidates: Array<{ parsed: unknown; raw: string }> = [];
+  const tryParse = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return false;
+    try {
+      candidates.push({ parsed: JSON.parse(trimmed) as unknown, raw: trimmed });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const joined = lines.join("\n");
+  if (tryParse(joined)) return candidates;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  const consumed = new Set<number>();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    for (let j = 0; j < line.length; j++) {
+      const ch = line[j]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        if (depth === 0) start = i;
+        depth += 1;
+      } else if (ch === "}" && depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start >= 0) {
+          if (tryParse(lines.slice(start, i + 1).join("\n"))) {
+            for (let k = start; k <= i; k++) consumed.add(k);
+          }
+          start = -1;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (!consumed.has(i)) tryParse(lines[i]!);
+  }
+  return candidates;
+}
+
+/**
+ * Render the CLI's stderr output into a compact, actionable single-line
+ * summary. Multi-line pretty-printed JSON error payloads are parsed as whole
+ * documents and reduced to type/subtype/hint/message (redacted) so secrets and
+ * raw JSON punctuation never propagate to /status.
  */
 export function summarizeLarkError(lines: string[]): string {
+  const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return "";
+
+  const candidates = extractJsonCandidates(nonEmpty);
   const summaries: string[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed) as unknown;
-    } catch {
-      summaries.push(trimmed);
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null) {
-      summaries.push(trimmed);
-      continue;
-    }
-    const rec = parsed as Record<string, unknown>;
-    const error = rec["error"];
-    if (typeof error === "object" && error !== null) {
-      const e = error as Record<string, unknown>;
-      const parts = [
-        typeof e["type"] === "string" ? e["type"] : null,
-        typeof e["subtype"] === "string" ? e["subtype"] : null,
-      ].filter(Boolean);
-      const hint = typeof e["hint"] === "string" ? e["hint"] : null;
-      summaries.push(
-        parts.length > 0
-          ? `lark-cli error: ${parts.join("/")}${hint ? ` (${hint})` : ""}`
-          : hint ?? trimmed,
-      );
-      continue;
-    }
-    if (rec["ok"] === false && typeof rec["error"] === "string") {
-      summaries.push(`lark-cli error: ${rec["error"]}`);
-      continue;
-    }
-    summaries.push(trimmed);
+  for (const candidate of candidates) {
+    const summary = summarizeParsedJson(candidate.parsed);
+    if (summary) summaries.push(summary);
   }
-  return summaries.slice(-MAX_ERROR_LINES).join(" | ");
+  if (summaries.length > 0) {
+    return Array.from(new Set(summaries)).slice(-MAX_ERROR_LINES).join(" | ");
+  }
+  return nonEmpty.map(oneLine).filter(Boolean).slice(-MAX_ERROR_LINES).join(" | ");
 }
 
 export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
@@ -193,10 +264,33 @@ export function createLarkConsumer(opts: LarkConsumerOptions): LarkConsumer {
 
   return {
     child,
-    stop() {
+    async stop(): Promise<void> {
       stopped = true;
-      child.stdin?.end();
-      child.kill("SIGTERM");
+      if (child.exitCode !== null || child.signalCode !== null) {
+        child.stdin?.end();
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }, opts.killGraceMs ?? DEFAULT_STOP_GRACE_MS);
+        const done = (): void => {
+          clearTimeout(timer);
+          resolve();
+        };
+        child.once("exit", done);
+        child.once("error", done);
+        child.stdin?.end();
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          done();
+        }
+      });
     },
   };
 }

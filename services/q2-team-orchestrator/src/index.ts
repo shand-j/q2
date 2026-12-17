@@ -52,6 +52,7 @@ async function main(): Promise<void> {
             session.status = "running";
             session.quotaResetAt = null;
             session.pid = null;
+            session.bootId = null;
             session.lastHeartbeatAt = new Date().toISOString();
             await stateManager.saveSession(session);
           }
