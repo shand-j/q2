@@ -43,6 +43,16 @@ NEW_WORKER_IMAGE = (
     "ghcr.io/shand-j/q2/workflow-worker@sha256:"
     "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 )
+DISABLED_ENV_FLAGS = {
+    "AGENT_AUTHORING": "false",
+    "EVENT_ACTIVATION": "false",
+    "INGESTION": "false",
+}
+
+
+def _environment_state(backend: InMemoryRailwayBackend, rendered: Any) -> Any:
+    state = backend.state.projects[f"{rendered.workspace}/{rendered.project}"]
+    return state.environments[rendered.environment]
 
 
 @pytest.mark.at("AT-002-04")
@@ -352,3 +362,133 @@ def test_deployment_polling_timeout_and_flag_guard(
     )
     with pytest.raises(FeatureFlagEscalationError, match="deterministic_execution"):
         assert_no_feature_broadening(None, weakened)
+
+
+@pytest.mark.at("AT-002-04")
+def test_rollback_allows_target_with_equal_or_narrower_recorded_flags(
+    consultancy_config: dict[str, Any],
+    backend: InMemoryRailwayBackend,
+    signing: SigningContext,
+) -> None:
+    installed = install_instance(
+        consultancy_config, backend, reviewer_id="rev-consultant-1", signing=signing
+    )
+    for dep in installed.deployments:
+        assert dep.env_flags == DISABLED_ENV_FLAGS
+
+    upgraded = upgrade_instance(
+        consultancy_config,
+        consultancy_config,
+        backend,
+        reviewer_id="rev-consultant-1",
+        signing=signing,
+        options=RenderOptions(
+            image_overrides={"workflowWorkerImage": NEW_WORKER_IMAGE}
+        ),
+    )
+    worker_v1 = next(d for d in installed.deployments if d.service == "workflow-worker")
+    worker_v2 = next(d for d in upgraded.deployments if d.service == "workflow-worker")
+    assert worker_v1.env_flags == DISABLED_ENV_FLAGS
+    assert worker_v2.env_flags == DISABLED_ENV_FLAGS
+
+    rolled_back = rollback_instance(
+        consultancy_config,
+        worker_v1.deployment_id,
+        backend,
+        reviewer_id="rev-consultant-1",
+        signing=signing,
+    )
+    assert rolled_back.operation == "rollback"
+    assert rolled_back.history_preserved is True
+
+    # A target record created before env-flag recording (empty env_flags)
+    # defaults every flag to "false" and must not block rollback.
+    rendered = render_instance(consultancy_config)
+    env_state = _environment_state(backend, rendered)
+    legacy_target = worker_v2.model_copy(
+        update={"deployment_id": "dep-legacy-no-flags", "env_flags": {}}
+    )
+    env_state.deployments[legacy_target.deployment_id] = legacy_target
+    legacy_rollback = rollback_instance(
+        consultancy_config,
+        legacy_target.deployment_id,
+        backend,
+        reviewer_id="rev-consultant-1",
+        signing=signing,
+    )
+    assert legacy_rollback.operation == "rollback"
+
+
+@pytest.mark.at("AT-002-04")
+@pytest.mark.parametrize(
+    "broadened_flag", ["AGENT_AUTHORING", "EVENT_ACTIVATION", "INGESTION"]
+)
+def test_rollback_blocks_target_with_broadened_recorded_flags(
+    consultancy_config: dict[str, Any],
+    backend: InMemoryRailwayBackend,
+    signing: SigningContext,
+    broadened_flag: str,
+) -> None:
+    installed = install_instance(
+        consultancy_config, backend, reviewer_id="rev-consultant-1", signing=signing
+    )
+    worker_dep = next(
+        d for d in installed.deployments if d.service == "workflow-worker"
+    )
+    rendered = render_instance(consultancy_config)
+    env_state = _environment_state(backend, rendered)
+    broadened_target = worker_dep.model_copy(
+        update={
+            "deployment_id": f"dep-broadened-{broadened_flag.lower()}",
+            "env_flags": {**DISABLED_ENV_FLAGS, broadened_flag: "true"},
+        }
+    )
+    env_state.deployments[broadened_target.deployment_id] = broadened_target
+
+    with pytest.raises(
+        FeatureFlagEscalationError,
+        match=f"rollback cannot broaden disabled flag {broadened_flag}",
+    ):
+        rollback_instance(
+            consultancy_config,
+            broadened_target.deployment_id,
+            backend,
+            reviewer_id="rev-consultant-1",
+            signing=signing,
+        )
+
+
+@pytest.mark.at("AT-002-04")
+def test_rollback_guard_uses_target_recorded_flags_not_current(
+    consultancy_config: dict[str, Any],
+    backend: InMemoryRailwayBackend,
+    signing: SigningContext,
+) -> None:
+    installed = install_instance(
+        consultancy_config, backend, reviewer_id="rev-consultant-1", signing=signing
+    )
+    rendered = render_instance(consultancy_config)
+    env_state = _environment_state(backend, rendered)
+
+    # Drift the live service env so the CURRENT flags look broadened; the
+    # guard must decide from the TARGET record's flags, not the current env.
+    svc = env_state.resources["service.workflow-worker"]
+    drifted_env = {**svc.config["env"], "EVENT_ACTIVATION": "true"}
+    env_state.resources["service.workflow-worker"] = svc.model_copy(
+        update={"config": {**svc.config, "env": drifted_env}}
+    )
+    worker_dep = next(
+        d for d in installed.deployments if d.service == "workflow-worker"
+    )
+    narrow_target = worker_dep.model_copy(update={"deployment_id": "dep-narrow-flags"})
+    env_state.deployments[narrow_target.deployment_id] = narrow_target
+
+    rolled_back = rollback_instance(
+        consultancy_config,
+        narrow_target.deployment_id,
+        backend,
+        reviewer_id="rev-consultant-1",
+        signing=signing,
+    )
+    assert rolled_back.operation == "rollback"
+    assert rolled_back.history_preserved is True

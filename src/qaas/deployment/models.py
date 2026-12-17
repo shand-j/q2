@@ -264,6 +264,7 @@ class DeploymentRecord(BaseModel):
     image: str
     plan_digest: str
     previous_deployment_id: str | None = None
+    env_flags: dict[str, str] = Field(default_factory=dict)
 
 
 class InventoryResource(BaseModel):
