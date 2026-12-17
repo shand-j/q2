@@ -611,6 +611,139 @@ for line in sys.stdin:
     assert not Path(f"/proc/{child_pid}").exists(), "left-running TUI was not reaped"
 
 
+def test_pty_left_running_flood_is_drained_and_reaches_turn_ended(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """P2/B-2 regression: a left-running TUI emitting >256 KiB after the
+    settle budget must keep draining so it never blocks in write()."""
+    session_dir, session = session_factory(fixture="wire_quota_paused.jsonl")
+    wire = session_dir / "agents" / "main" / "wire.jsonl"
+    done_file = tmp_path / "done.txt"
+    pid_file = tmp_path / "pid.txt"
+    fake = _make_script(
+        tmp_path / "flood-kimi",
+        f"""
+import os, sys, time
+wire = {str(wire)!r}
+done = {str(done_file)!r}
+with open({str(pid_file)!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+sys.stdout.write("\\nREADY\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    if line.strip() == "/goal resume":
+        with open(wire, "a") as fh:
+            fh.write('{{"type": "goal.update", "status": "active"}}\\n')
+            fh.flush()
+        time.sleep(0.4)
+        chunk = b"X" * 65536
+        for _ in range(4):
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+        with open(wire, "a") as fh:
+            fh.write('{{"type": "turn.ended", "reason": "completed"}}\\n')
+            fh.flush()
+        with open(done, "w") as fh:
+            fh.write("finished")
+        sys.exit(0)
+""",
+    )
+    executor = ResumeExecutor(
+        fake,
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        timeout_seconds=3.0,
+        verify_timeout_seconds=1.0,
+        turn_settle_timeout_seconds=0.2,
+        poll_interval_seconds=0.02,
+    )
+    result = executor.run(session)
+    assert result["verified"] is True, result
+    assert result.get("left_running") is True, result
+    child_pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 3.0
+    while not done_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done_file.exists(), "left-running TUI deadlocked during >256 KiB flood"
+    assert '"turn.ended"' in wire.read_text()
+    deadline = time.monotonic() + 2.0
+    while Path(f"/proc/{child_pid}").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not Path(f"/proc/{child_pid}").exists(), "flooded TUI was not reaped"
+
+
+def test_pty_master_fd_closed_on_drain_exception(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """N1 regression: an exception inside the PTY loop must terminate the
+    child and close master_fd exactly once."""
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    fake = _make_script(
+        tmp_path / "sleepy-kimi",
+        """
+import sys, time
+sys.stdout.write("READY\\n")
+sys.stdout.flush()
+time.sleep(30)
+""",
+    )
+    executor = ResumeExecutor(
+        fake,
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        timeout_seconds=2.0,
+        poll_interval_seconds=0.02,
+    )
+    calls = {"n": 0}
+    original = executor._drain_available
+
+    def _failing_drain(*args: Any, **kwargs: Any) -> bool:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("injected drain failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(executor, "_drain_available", _failing_drain)
+    before_fds = len(list(Path("/proc/self/fd").iterdir()))
+    with pytest.raises(RuntimeError, match="injected drain failure"):
+        executor.run(session)
+    time.sleep(0.05)
+    after_fds = len(list(Path("/proc/self/fd").iterdir()))
+    assert after_fds <= before_fds, f"PTY master fd leaked: {before_fds} -> {after_fds}"
+
+
+def test_pty_early_slave_close_before_resume_write_is_handled(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """N1: if the child closes the slave right after READY, the /goal resume
+    write fails cleanly without leaking master_fd or raising raw OSError."""
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    fake = _make_script(
+        tmp_path / "early-close-kimi",
+        """
+import os, time
+os.write(1, b"READY\\n")
+os.close(0)
+os.close(1)
+os.close(2)
+time.sleep(0.5)
+""",
+    )
+    executor = ResumeExecutor(
+        fake,
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        timeout_seconds=2.0,
+        poll_interval_seconds=0.02,
+    )
+    before_fds = len(list(Path("/proc/self/fd").iterdir()))
+    result = executor.run(session)
+    assert result["verified"] is False
+    assert result["returncode"] != 0
+    after_fds = len(list(Path("/proc/self/fd").iterdir()))
+    assert after_fds <= before_fds
+
+
 def test_pty_redacts_secrets_in_child_output(
     tmp_path: Path, session_factory: Any
 ) -> None:

@@ -6,6 +6,7 @@ import contextlib
 import errno
 import fcntl
 import json
+import logging
 import os
 import pty
 import re
@@ -45,6 +46,8 @@ _DIALOG_PATTERN: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 _MAX_CAPTURE_BYTES: Final[int] = 65_536
+
+logger = logging.getLogger(__name__)
 
 
 class ResumeError(Exception):
@@ -150,8 +153,9 @@ class ResumeExecutor:
     active when the settle budget expires, the verified TUI is left running
     (it holds its own single-writer session lock, keeping its PTY master open
     so it never receives SIGHUP) and the result reports ``left_running`` with
-    ``verified`` success; a background daemon thread reaps the child and
-    closes the master once the TUI exits naturally.
+    ``verified`` success; a background daemon thread keeps draining the PTY
+    master (so heavy output never blocks the turn), reaps the child on
+    natural exit, and closes the master.
     """
 
     def __init__(
@@ -407,11 +411,37 @@ class ResumeExecutor:
 
     @staticmethod
     def _reap_detached(proc: subprocess.Popen[bytes], master_fd: int) -> None:
-        """Reap a left-running TUI after natural exit and close its PTY master."""
-        with contextlib.suppress(Exception):
+        """Drain a left-running TUI's PTY until exit, then reap and close it.
+
+        Continuously discarding PTY output prevents the child from blocking
+        in ``write()`` once the kernel PTY buffer (~64 KiB) fills during a
+        long continuation turn.
+        """
+        selector = selectors.DefaultSelector()
+        try:
+            os.set_blocking(master_fd, False)
+            selector.register(master_fd, selectors.EVENT_READ)
+            eof = False
+            while proc.poll() is None and not eof:
+                for _key, _mask in selector.select(timeout=0.1):
+                    try:
+                        if not os.read(master_fd, 65536):
+                            eof = True
+                            break
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        eof = True
+                        break
             proc.wait()
-        with contextlib.suppress(OSError):
-            os.close(master_fd)
+        except Exception:
+            logger.debug("detached PTY drain interrupted", exc_info=True)
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=5.0)
+        finally:
+            selector.close()
+            with contextlib.suppress(OSError):
+                os.close(master_fd)
 
     def _drain_available(
         self,
@@ -495,113 +525,130 @@ class ResumeExecutor:
         exit_sent = False
         dialog_detected = False
 
+        detached = False
         try:
-            while True:
-                if self._drain_available(selector, master_fd, chunks, total):
-                    last_output = time.monotonic()
+            try:
+                while True:
+                    if self._drain_available(selector, master_fd, chunks, total):
+                        last_output = time.monotonic()
 
-                if not resume_sent:
-                    if total[0] > 0 and (
-                        time.monotonic() - last_output >= 0.2
-                        or _READY_PATTERN.search(
-                            b"".join(chunks).decode("utf-8", errors="replace")
-                        )
-                    ):
-                        text_so_far = b"".join(chunks).decode("utf-8", errors="replace")
-                        if _DIALOG_PATTERN.search(text_so_far):
-                            dialog_detected = True
-                            break
-                        os.write(master_fd, b"/goal resume\r")
-                        resume_sent = True
-                        verify_deadline = min(
-                            deadline, time.monotonic() + self.verify_timeout_seconds
-                        )
-                else:
-                    records, offset = _read_wire_since(wire, offset)
-                    for record in records:
-                        if not verified and _is_recovery_record(record):
-                            verified = True
-                            settle_deadline = (
-                                time.monotonic() + self.turn_settle_timeout_seconds
+                    if not resume_sent:
+                        if total[0] > 0 and (
+                            time.monotonic() - last_output >= 0.2
+                            or _READY_PATTERN.search(
+                                b"".join(chunks).decode("utf-8", errors="replace")
                             )
-                        if verified and not settled and _is_turn_settled_record(record):
-                            settled = True
-                    if settled and not exit_sent:
-                        with contextlib.suppress(OSError):
-                            os.write(master_fd, b"/exit\r")
-                        exit_sent = True
-                        exit_deadline = time.monotonic() + self.exit_grace_seconds
+                        ):
+                            text_so_far = b"".join(chunks).decode(
+                                "utf-8", errors="replace"
+                            )
+                            if _DIALOG_PATTERN.search(text_so_far):
+                                dialog_detected = True
+                                break
+                            try:
+                                os.write(master_fd, b"/goal resume\r")
+                            except OSError:
+                                # Child closed the PTY slave before accepting input.
+                                if not verified:
+                                    timed_out = True
+                                break
+                            resume_sent = True
+                            verify_deadline = min(
+                                deadline,
+                                time.monotonic() + self.verify_timeout_seconds,
+                            )
+                    else:
+                        records, offset = _read_wire_since(wire, offset)
+                        for record in records:
+                            if not verified and _is_recovery_record(record):
+                                verified = True
+                                settle_deadline = (
+                                    time.monotonic() + self.turn_settle_timeout_seconds
+                                )
+                            if (
+                                verified
+                                and not settled
+                                and _is_turn_settled_record(record)
+                            ):
+                                settled = True
+                        if settled and not exit_sent:
+                            with contextlib.suppress(OSError):
+                                os.write(master_fd, b"/exit\r")
+                            exit_sent = True
+                            exit_deadline = time.monotonic() + self.exit_grace_seconds
 
-                if proc.poll() is not None:
-                    self._drain_available(selector, master_fd, chunks, total)
-                    break
-
-                now = time.monotonic()
-                if not verified:
-                    # Startup phase: killing is safe because recovery was
-                    # never verified in wire.jsonl.
-                    if now >= verify_deadline or now >= deadline:
-                        timed_out = True
+                    if proc.poll() is not None:
+                        self._drain_available(selector, master_fd, chunks, total)
                         break
-                elif exit_sent and now >= (exit_deadline or now):
-                    # /exit went out only after the turn settled, so the goal
-                    # state is durable; termination cannot lose in-flight work.
-                    break
-                elif not settled and now >= (settle_deadline or now):
-                    # The turn is verified active but still streaming: never
-                    # SIGTERM it. Leave the healthy TUI running; its session
-                    # lock keeps the scheduler away until the turn ends.
-                    left_running = True
-                    break
-                time.sleep(self.poll_interval_seconds)
-        except BaseException:
-            self._terminate_group(proc)
-            selector.close()
-            raise
 
-        if proc.poll() is None:
-            if not left_running:
-                if not timed_out and not verified:
-                    timed_out = True
+                    now = time.monotonic()
+                    if not verified:
+                        # Startup phase: killing is safe because recovery was
+                        # never verified in wire.jsonl.
+                        if now >= verify_deadline or now >= deadline:
+                            timed_out = True
+                            break
+                    elif exit_sent and now >= (exit_deadline or now):
+                        # /exit went out only after the turn settled, so the goal
+                        # state is durable; termination cannot lose in-flight work.
+                        break
+                    elif not settled and now >= (settle_deadline or now):
+                        # The turn is verified active but still streaming: never
+                        # SIGTERM it. Leave the healthy TUI running; its session
+                        # lock keeps the scheduler away until the turn ends.
+                        left_running = True
+                        break
+                    time.sleep(self.poll_interval_seconds)
+            except BaseException:
                 self._terminate_group(proc)
-        else:
-            proc.wait()
+                raise
 
-        try:
-            self._drain_available(selector, master_fd, chunks, total)
+            if proc.poll() is None:
+                if not left_running:
+                    if not timed_out and not verified:
+                        timed_out = True
+                    self._terminate_group(proc)
+            else:
+                proc.wait()
+
+            try:
+                self._drain_available(selector, master_fd, chunks, total)
+            finally:
+                selector.close()
+            if left_running:
+                threading.Thread(
+                    target=self._reap_detached,
+                    args=(proc, master_fd),
+                    daemon=True,
+                ).start()
+                detached = True
+
+            output = self._redact(b"".join(chunks).decode("utf-8", errors="replace"))
+            child_code = proc.returncode if proc.returncode is not None else -1
+            success = verified and not timed_out and not dialog_detected
+            result_code = 0 if success else (child_code if child_code != 0 else -1)
+            result: dict[str, Any] = {
+                "session_id": session.session_id,
+                "returncode": result_code,
+                "verified": verified and not dialog_detected,
+                "timed_out": timed_out,
+                "method": "pty",
+                "started_at": started_at,
+                "stdout": output,
+                "stderr": "",
+            }
+            if left_running:
+                result["left_running"] = True
+            if dialog_detected:
+                result["skipped"] = True
+                result["retryable"] = False
+                result["reason"] = "session_occupied_dialog"
+            elif not verified:
+                result["retryable"] = True
+                result["error"] = "goal recovery not verified in wire.jsonl"
+            return result
         finally:
             selector.close()
-        if left_running:
-            threading.Thread(
-                target=self._reap_detached,
-                args=(proc, master_fd),
-                daemon=True,
-            ).start()
-        else:
-            with contextlib.suppress(OSError):
-                os.close(master_fd)
-
-        output = self._redact(b"".join(chunks).decode("utf-8", errors="replace"))
-        child_code = proc.returncode if proc.returncode is not None else -1
-        success = verified and not timed_out and not dialog_detected
-        result_code = 0 if success else (child_code if child_code != 0 else -1)
-        result: dict[str, Any] = {
-            "session_id": session.session_id,
-            "returncode": result_code,
-            "verified": verified and not dialog_detected,
-            "timed_out": timed_out,
-            "method": "pty",
-            "started_at": started_at,
-            "stdout": output,
-            "stderr": "",
-        }
-        if left_running:
-            result["left_running"] = True
-        if dialog_detected:
-            result["skipped"] = True
-            result["retryable"] = False
-            result["reason"] = "session_occupied_dialog"
-        elif not verified:
-            result["retryable"] = True
-            result["error"] = "goal recovery not verified in wire.jsonl"
-        return result
+            if not detached:
+                with contextlib.suppress(OSError):
+                    os.close(master_fd)
