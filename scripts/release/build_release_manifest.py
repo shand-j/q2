@@ -14,9 +14,13 @@ on any non-null signature field. Missing inputs (aggregated AT report, live
 qualification reports, review provenance) are recorded as blocked, never
 fabricated.
 
-Output is canonical JSON (sorted keys, 2-space indent, trailing newline).
-``--check`` re-verifies a manifest's digest chain offline against the current
-worktree and git state.
+Output is canonical RFC 8259 JSON (sorted keys, 2-space indent, LF newlines,
+trailing newline, no non-finite numbers). ``--check`` re-verifies a manifest's
+digest chain offline against the current worktree and git state. Attached
+evidence inputs (``--at-all-report``, ``--live-evidence``,
+``--review-provenance``) must live inside ``--repo-root`` and are recorded as
+repo-relative POSIX paths so ``--check`` stays bound to the verified tree;
+operator output paths (``--output``, ``--check``) may live outside it.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +50,7 @@ SIGNATURE_FIELDS = (
     "public_key_ref",
     "transparency_log_entry",
 )
+SECTION_STATUSES = {"attached", "blocked"}
 
 BLOCKED_SIGNATURE_ATTESTATION = "blocked: no release key provisioned"
 BLOCKED_LIVE_QUALIFICATION = (
@@ -76,6 +82,73 @@ def display_path(path: Path) -> str:
 def sha256_file(path: Path) -> str:
     """Compute the SHA-256 hex digest of a file."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _reject_constant(token: str) -> Any:
+    """Reject NaN/Infinity tokens, which are not valid RFC 8259 JSON."""
+    raise ValueError(f"non-standard JSON constant {token!r} is not allowed")
+
+
+def _reject_non_finite(value: Any) -> Any:
+    """Reject floats overflowed to inf (e.g. 1e400) anywhere in the tree."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite JSON number is not allowed")
+    if isinstance(value, dict):
+        for item in value.values():
+            _reject_non_finite(item)
+    elif isinstance(value, list):
+        for item in value:
+            _reject_non_finite(item)
+    return value
+
+
+def _reject_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build an object dict, rejecting duplicate JSON keys instead of last-win."""
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        obj[key] = val
+    return obj
+
+
+def load_strict_json(text: str) -> Any:
+    """Parse strict RFC 8259 JSON (no NaN/Infinity/overflow, no duplicate keys)."""
+    return _reject_non_finite(
+        json.loads(
+            text,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_reject_duplicate_pairs,
+        )
+    )
+
+
+def load_json_file(path: Path, label: str | None = None) -> Any:
+    """Read and strictly parse a UTF-8 JSON file."""
+    prefix = f"{label} ({path})" if label else str(path)
+    try:
+        return load_strict_json(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{prefix}: invalid JSON: {exc}") from exc
+
+
+def resolve_evidence_input(raw: Path, flag: str, repo_root: Path) -> tuple[Path, str]:
+    """Resolve a build-time evidence input confined to repo_root.
+
+    Returns ``(resolved_path, repo_relative_posix_path)`` and raises
+    ``ValueError`` if the input (or its symlink target) escapes ``repo_root``.
+    """
+    root = repo_root.resolve()
+    candidate = raw if raw.is_absolute() else root / raw
+    resolved = candidate.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(
+            f"{flag} evidence path must be inside the repository root "
+            f"({root}), got {str(raw)!r}"
+        )
+    if not resolved.is_file():
+        raise ValueError(f"{flag} file not found: {resolved}")
+    return resolved, resolved.relative_to(root).as_posix()
 
 
 def run_git(repo_root: Path, args: list[str]) -> str:
@@ -128,9 +201,9 @@ def source_identity(repo_root: Path) -> dict[str, Any]:
             raise ValueError(f"required source file missing: {display_path(path)}")
     bundle_version: str | None = None
     try:
-        bundle = json.loads(prd_json.read_text(encoding="utf-8"))
+        bundle = load_json_file(prd_json)
         bundle_version = str(bundle.get("bundle", {}).get("version"))
-    except (OSError, json.JSONDecodeError, AttributeError, RecursionError):
+    except (ValueError, AttributeError):
         bundle_version = None
     return {
         "git": git_identity(repo_root),
@@ -187,6 +260,50 @@ def collect_attestations(attest_flags: list[str]) -> dict[str, str]:
     return attestations
 
 
+def aggregated_at_report_problems(data: Any, label: str) -> list[str]:
+    """Validate that an attached aggregated AT report proves full acceptance."""
+    if not isinstance(data, dict):
+        return [f"{label} must be a JSON object"]
+    problems: list[str] = []
+    if data.get("status") != "passed":
+        problems.append(f"{label} status must be 'passed', got {data.get('status')!r}")
+    if data.get("missing_required_at_ids") != []:
+        problems.append(f"{label} missing_required_at_ids must be []")
+    if data.get("unhealthy_sources") != []:
+        problems.append(f"{label} unhealthy_sources must be []")
+    summary = data.get("summary")
+    if not isinstance(summary, dict):
+        problems.append(f"{label}.summary must be a JSON object")
+    else:
+        required_total = summary.get("required_total")
+        passed = summary.get("passed")
+        if not (type(required_total) is int and required_total > 0):
+            problems.append(
+                f"{label}.summary.required_total must be a positive integer"
+            )
+        elif not (type(passed) is int and passed == required_total):
+            problems.append(f"{label}.summary.passed must equal required_total")
+        for key in ("failed", "skipped", "missing", "unhealthy_sources"):
+            count = summary.get(key)
+            if not (type(count) is int and count == 0):
+                problems.append(
+                    f"{label}.summary.{key} must be integer 0, got {count!r}"
+                )
+    return problems
+
+
+def review_provenance_problems(data: Any, label: str) -> list[str]:
+    """Validate attached review provenance carries non-empty PR entry objects."""
+    if not isinstance(data, dict):
+        return [f"{label} must be a JSON object"]
+    entries = data.get("pull_requests")
+    if not isinstance(entries, list) or not entries:
+        return [f"{label}.pull_requests must be a non-empty list of PR objects"]
+    if any(not isinstance(entry, dict) or not entry for entry in entries):
+        return [f"{label}.pull_requests entries must be non-empty JSON objects"]
+    return []
+
+
 def acceptance_section(at_all_report: Path | None, repo_root: Path) -> dict[str, Any]:
     """Attach the aggregated AT report digest, or record blocked."""
     if at_all_report is None:
@@ -196,14 +313,17 @@ def acceptance_section(at_all_report: Path | None, repo_root: Path) -> dict[str,
             "reason": "blocked: no aggregated AT report provided "
             "(run scripts/release/aggregate_at_reports.py first)",
         }
-    path = at_all_report if at_all_report.is_absolute() else repo_root / at_all_report
-    if not path.is_file():
-        raise ValueError(f"--at-all-report file not found: {path}")
+    full, rel = resolve_evidence_input(at_all_report, "--at-all-report", repo_root)
+    issues = aggregated_at_report_problems(
+        load_json_file(full, "--at-all-report"), "--at-all-report"
+    )
+    if issues:
+        raise ValueError("; ".join(issues))
     return {
         "status": "attached",
         "aggregated_report": {
-            "path": display_path(path),
-            "sha256": sha256_file(path),
+            "path": rel,
+            "sha256": sha256_file(full),
         },
     }
 
@@ -217,12 +337,11 @@ def live_qualification_section(
         name, value = parse_key_value(raw, "--live-evidence")
         if name in reports:
             raise ValueError(f"duplicate --live-evidence name {name!r}")
-        path = Path(value)
-        full = path if path.is_absolute() else repo_root / path
-        if not full.is_file():
-            raise ValueError(f"--live-evidence file not found: {full}")
+        full, rel = resolve_evidence_input(
+            Path(value), f"--live-evidence {name!r}", repo_root
+        )
         reports[name] = {
-            "path": display_path(full),
+            "path": rel,
             "sha256": sha256_file(full),
         }
     if not reports:
@@ -242,18 +361,14 @@ def review_provenance_section(path: Path | None, repo_root: Path) -> dict[str, A
             "pull_requests": None,
             "reason": BLOCKED_REVIEW_PROVENANCE,
         }
-    full = path if path.is_absolute() else repo_root / path
-    if not full.is_file():
-        raise ValueError(f"--review-provenance file not found: {full}")
-    try:
-        data = json.loads(full.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, RecursionError) as exc:
-        raise ValueError(f"--review-provenance file is not valid JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ValueError("--review-provenance file must contain a JSON object")
+    full, rel = resolve_evidence_input(path, "--review-provenance", repo_root)
+    data = load_json_file(full, "--review-provenance")
+    issues = review_provenance_problems(data, "--review-provenance")
+    if issues:
+        raise ValueError("; ".join(issues))
     return {
         "status": "attached",
-        "path": display_path(full),
+        "path": rel,
         "sha256": sha256_file(full),
         "pull_requests": data,
     }
@@ -289,7 +404,12 @@ def build_manifest(args: argparse.Namespace) -> dict[str, Any]:
 
 def render(manifest: dict[str, Any]) -> str:
     """Render the manifest deterministically with a trailing newline."""
-    return json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    return (
+        json.dumps(
+            manifest, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False
+        )
+        + "\n"
+    )
 
 
 def _expect_dict(value: Any, path: str, problems: list[str]) -> dict[str, Any] | None:
@@ -303,11 +423,23 @@ def _expect_dict(value: Any, path: str, problems: list[str]) -> dict[str, Any] |
 def _resolve_recorded_path(
     raw_path: Any, label: str, repo_root: Path, problems: list[str]
 ) -> Path | None:
-    """Validate a manifest-recorded path before joining it to repo_root."""
+    """Validate a manifest-recorded path is repo-relative and confined to root."""
     if not isinstance(raw_path, str) or not raw_path:
         problems.append(f"{label}: expected a non-empty string path, got {raw_path!r}")
         return None
-    return repo_root / raw_path
+    rel = Path(raw_path)
+    if rel.is_absolute() or ".." in rel.parts or "\\" in raw_path:
+        problems.append(
+            f"{label}: expected a repository-relative POSIX path without '..', "
+            f"got {raw_path!r}"
+        )
+        return None
+    root = repo_root.resolve()
+    resolved = (root / rel).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        problems.append(f"{label}: path escapes repository root: {raw_path!r}")
+        return None
+    return resolved
 
 
 def verify_source_identity(
@@ -391,21 +523,42 @@ def verify_source_identity(
             problems.append(f"{OFS_PROVENANCE}: file missing during check")
 
 
+def _verify_confined_file_digest(
+    path: Path | None, expected_sha: Any, label: str, problems: list[str]
+) -> bool:
+    """Check existence and SHA-256 of a confined evidence file."""
+    if path is None:
+        return False
+    if not path.is_file():
+        problems.append(f"{label} missing during check: {path}")
+        return False
+    if expected_sha != sha256_file(path):
+        problems.append(f"{label} digest mismatch: {path}")
+        return False
+    return True
+
+
 def verify_attached_digests(
     manifest: dict[str, Any], repo_root: Path, problems: list[str]
 ) -> None:
-    """Re-verify digests of attached evidence files (AT report, live reports)."""
+    """Verify section status invariants, confined digests, and payload contents."""
     acceptance = _expect_dict(
         manifest.get("acceptance_evidence", {}), "acceptance_evidence", problems
     )
     if acceptance is not None:
+        acc_status = acceptance.get("status")
         attached = acceptance.get("aggregated_report")
-        if acceptance.get("status") == "attached" and attached is None:
+        if acc_status not in SECTION_STATUSES:
             problems.append(
-                "acceptance_evidence.aggregated_report must be non-null when "
-                "acceptance_evidence.status is 'attached'"
+                "acceptance_evidence.status must be 'attached' or 'blocked', "
+                f"got {acc_status!r}"
             )
-        if attached is not None:
+        elif acc_status == "blocked" and attached is not None:
+            problems.append(
+                "acceptance_evidence.aggregated_report must be null when "
+                "acceptance_evidence.status is 'blocked'"
+            )
+        elif acc_status == "attached":
             attached_obj = _expect_dict(
                 attached, "acceptance_evidence.aggregated_report", problems
             )
@@ -416,26 +569,47 @@ def verify_attached_digests(
                     repo_root,
                     problems,
                 )
-                if path is not None:
-                    if not path.is_file():
-                        problems.append(
-                            f"aggregated AT report missing during check: {path}"
+                if _verify_confined_file_digest(
+                    path,
+                    attached_obj.get("sha256"),
+                    "aggregated AT report",
+                    problems,
+                ):
+                    assert path is not None
+                    try:
+                        report_data = load_json_file(path)
+                    except ValueError as exc:
+                        problems.append(str(exc))
+                    else:
+                        problems.extend(
+                            aggregated_at_report_problems(
+                                report_data, "aggregated AT report"
+                            )
                         )
-                    elif attached_obj.get("sha256") != sha256_file(path):
-                        problems.append(f"aggregated AT report digest mismatch: {path}")
 
     live = _expect_dict(
         manifest.get("live_qualification", {}), "live_qualification", problems
     )
     if live is not None:
+        live_status = live.get("status")
         reports = live.get("reports", {})
+        if live_status not in SECTION_STATUSES:
+            problems.append(
+                "live_qualification.status must be 'attached' or 'blocked', "
+                f"got {live_status!r}"
+            )
         if not isinstance(reports, dict):
             problems.append("live_qualification.reports must be a JSON object")
         else:
-            if live.get("status") == "attached" and not reports:
+            if live_status == "attached" and not reports:
                 problems.append(
                     "live_qualification.reports must be non-empty when "
                     "live_qualification.status is 'attached'"
+                )
+            elif live_status == "blocked" and reports:
+                problems.append(
+                    "live_qualification.reports must be empty when "
+                    "live_qualification.status is 'blocked'"
                 )
             for name, report in reports.items():
                 report_obj = _expect_dict(report, f"live evidence {name!r}", problems)
@@ -447,34 +621,65 @@ def verify_attached_digests(
                     repo_root,
                     problems,
                 )
-                if path is not None:
-                    if not path.is_file():
-                        problems.append(
-                            f"live evidence {name!r} missing during check: {path}"
-                        )
-                    elif report_obj.get("sha256") != sha256_file(path):
-                        problems.append(f"live evidence {name!r} digest mismatch")
+                _verify_confined_file_digest(
+                    path,
+                    report_obj.get("sha256"),
+                    f"live evidence {name!r}",
+                    problems,
+                )
 
     provenance = _expect_dict(
         manifest.get("review_provenance", {}), "review_provenance", problems
     )
-    if provenance is not None and provenance.get("status") == "attached":
-        if not isinstance(provenance.get("pull_requests"), dict):
+    if provenance is not None:
+        prov_status = provenance.get("status")
+        embedded = provenance.get("pull_requests")
+        if prov_status not in SECTION_STATUSES:
             problems.append(
-                "review_provenance.pull_requests must be a JSON object when "
-                "review_provenance.status is 'attached'"
+                "review_provenance.status must be 'attached' or 'blocked', "
+                f"got {prov_status!r}"
             )
-        path = _resolve_recorded_path(
-            provenance.get("path"),
-            "review_provenance.path",
-            repo_root,
-            problems,
-        )
-        if path is not None:
-            if not path.is_file():
-                problems.append(f"review provenance missing during check: {path}")
-            elif provenance.get("sha256") != sha256_file(path):
-                problems.append("review provenance digest mismatch")
+        elif prov_status == "blocked":
+            if embedded is not None:
+                problems.append(
+                    "review_provenance.pull_requests must be null when "
+                    "review_provenance.status is 'blocked'"
+                )
+            if (
+                provenance.get("path") is not None
+                or provenance.get("sha256") is not None
+            ):
+                problems.append(
+                    "review_provenance.path and sha256 must be absent when "
+                    "review_provenance.status is 'blocked'"
+                )
+        elif prov_status == "attached":
+            problems.extend(
+                review_provenance_problems(embedded, "review_provenance.pull_requests")
+            )
+            path = _resolve_recorded_path(
+                provenance.get("path"),
+                "review_provenance.path",
+                repo_root,
+                problems,
+            )
+            if _verify_confined_file_digest(
+                path, provenance.get("sha256"), "review provenance", problems
+            ):
+                assert path is not None
+                try:
+                    file_data = load_json_file(path)
+                except ValueError as exc:
+                    problems.append(str(exc))
+                else:
+                    if file_data != embedded:
+                        problems.append(
+                            "review_provenance.pull_requests does not match the "
+                            "digested file content"
+                        )
+                    problems.extend(
+                        review_provenance_problems(file_data, "review provenance file")
+                    )
 
 
 def non_null_signature_fields(manifest: Any) -> list[str]:
@@ -495,6 +700,13 @@ def describe_signature(manifest: Any) -> str:
         manifest.get("signature"), dict
     ):
         return "invalid (signature block is not a JSON object)"
+    signature = manifest["signature"]
+    missing = [key for key in SIGNATURE_FIELDS if key not in signature]
+    if missing:
+        return f"invalid (missing required fields: {', '.join(missing)})"
+    extra = sorted(set(signature) - set(SIGNATURE_FIELDS))
+    if extra:
+        return f"invalid (unrecognized fields: {', '.join(extra)})"
     non_null = non_null_signature_fields(manifest)
     if non_null:
         return (
@@ -508,15 +720,17 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
     """Verify a manifest offline; return a list of problems (empty = OK)."""
     problems: list[str] = []
     try:
-        raw = path.read_text(encoding="utf-8")
-        manifest = json.loads(raw)
-    except (OSError, json.JSONDecodeError, RecursionError) as exc:
+        raw_bytes = path.read_bytes()
+        manifest = load_strict_json(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         return [f"unable to load manifest: {exc}"]
     if not isinstance(manifest, dict):
         return ["manifest must be a JSON object"]
 
-    if raw != render(manifest):
-        problems.append("manifest is not in canonical form (sorted keys, indent=2)")
+    if raw_bytes != render(manifest).encode("utf-8"):
+        problems.append(
+            "manifest is not in canonical form (sorted keys, indent=2, LF newlines)"
+        )
     if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
         problems.append(
             f"schema_version: expected {MANIFEST_SCHEMA_VERSION}, "
@@ -545,12 +759,20 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
                     f"quality gate {name!r} recorded exit_code != 0 "
                     f"(expected integer 0, got {code!r})"
                 )
+            elif gate_obj.get("status") != "passed":
+                problems.append(
+                    f"quality gate {name!r} status must be 'passed' when "
+                    f"exit_code is 0, got {gate_obj.get('status')!r}"
+                )
 
     signature = _expect_dict(manifest.get("signature", {}), "signature", problems)
     if signature is not None:
         missing_keys = [key for key in SIGNATURE_FIELDS if key not in signature]
         if missing_keys:
             problems.append(f"signature block missing required fields: {missing_keys}")
+        extra_keys = sorted(set(signature) - set(SIGNATURE_FIELDS))
+        if extra_keys:
+            problems.append(f"signature block has unrecognized fields: {extra_keys}")
     non_null = non_null_signature_fields(manifest)
     if non_null:
         problems.append(
@@ -634,13 +856,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Build the manifest, or verify one with --check, and return the exit code."""
     args = parse_args(argv)
+    args.repo_root = args.repo_root.resolve()
     if args.check is not None:
         problems = check_manifest(args.check, args.repo_root)
         for problem in problems:
             print(f"[FAIL] {problem}", file=sys.stderr)
         try:
-            checked_manifest: Any = json.loads(args.check.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, RecursionError):
+            checked_manifest: Any = load_json_file(args.check)
+        except ValueError:
             checked_manifest = None
         print(f"Manifest: {args.check}")
         print(f"Signature: {describe_signature(checked_manifest)}")
@@ -652,12 +875,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         manifest = build_manifest(args)
-    except (ValueError, RuntimeError) as exc:
+        rendered = render(manifest)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered, encoding="utf-8")
+    except (ValueError, RuntimeError, OSError) as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(render(manifest), encoding="utf-8")
     identity = manifest["source_identity"]["git"]
     print(f"Manifest: {display_path(args.output)}")
     print(f"Release: {manifest['release']} (status={manifest['status']})")

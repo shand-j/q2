@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,15 +18,104 @@ SCRIPT = Path("scripts/release/build_release_manifest.py")
 REPO_ROOT_FROM_FILE = Path(__file__).resolve().parents[3]
 
 
-def run_manifest(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run_manifest(
+    repo_root: Path, *args: str, script_root: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run the manifest builder script."""
+    root = script_root if script_root is not None else repo_root
+    extra = list(args)
+    if script_root is not None and "--repo-root" not in extra:
+        extra = ["--repo-root", str(repo_root), *extra]
     return subprocess.run(
-        [sys.executable, str(repo_root / SCRIPT), *args],
+        [sys.executable, str(root / SCRIPT), *extra],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
+
+
+def passing_at_report() -> dict[str, Any]:
+    """Return a minimal passing aggregated AT report payload."""
+    return {
+        "schema_version": "1.0.0",
+        "status": "passed",
+        "required_at_ids": ["AT-001-01"],
+        "missing_required_at_ids": [],
+        "unhealthy_sources": [],
+        "summary": {
+            "required_total": 1,
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "missing": 0,
+            "unhealthy_sources": 0,
+        },
+        "acceptance_tests": [
+            {
+                "at_id": "AT-001-01",
+                "status": "passed",
+                "cases": [
+                    {
+                        "nodeid": "tests/synthetic/test_a.py::test_a",
+                        "outcome": "passed",
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def valid_provenance() -> dict[str, Any]:
+    """Return a non-empty synthetic review provenance payload."""
+    return {
+        "pull_requests": [
+            {
+                "number": 38,
+                "head_sha": "a" * 40,
+                "peer_review": "approved",
+                "qa_security_review": "approved",
+                "lead_review": "approved",
+                "required_checks": "passed",
+            }
+        ]
+    }
+
+
+def make_synthetic_repo(tmp_path: Path, repo_root: Path) -> Path:
+    """Create a committed synthetic git repo holding the digest-pinned inputs."""
+    synth = tmp_path / "synthetic-repo"
+    synth.mkdir()
+    for rel in (
+        Path("prd/Agentic-QE-PRDs.yaml"),
+        Path("prd/Agentic-QE-PRDs.json"),
+        Path("contracts/v1/test-vectors/runspec-v1-vector.json"),
+        Path("templates/ofs/v0.2.0/upstream/PROVENANCE.json"),
+    ):
+        dest = synth / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo_root / rel, dest)
+    schemas_dest = synth / "contracts/v1"
+    schemas_dest.mkdir(parents=True, exist_ok=True)
+    for schema in (repo_root / "contracts/v1").glob("*.json"):
+        shutil.copyfile(schema, schemas_dest / schema.name)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=synth, check=True)
+    subprocess.run(["git", "add", "."], cwd=synth, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=synthetic@example.invalid",
+            "commit",
+            "-qm",
+            "init",
+        ],
+        cwd=synth,
+        check=True,
+    )
+    return synth
 
 
 def sha256(path: Path) -> str:
@@ -173,36 +264,48 @@ def test_blocked_review_provenance_matches_issue_40_policy(
 def test_attach_at_report_live_evidence_and_provenance_then_check(
     repo_root: Path, tmp_path: Path
 ) -> None:
-    at_report = tmp_path / "at-all-report.json"
-    at_report.write_text('{"schema_version": "1.0.0"}\n', encoding="utf-8")
-    live = tmp_path / "spike-live.json"
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    at_report = synth / "docs/release/at-all-report.json"
+    at_report.parent.mkdir(parents=True)
+    at_report.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+    live = synth / "docs/release/spike-live.json"
     live.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
-    provenance = tmp_path / "provenance.json"
-    provenance.write_text('{"pull_requests": []}\n', encoding="utf-8")
+    provenance = synth / "docs/release/provenance.json"
+    provenance.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
 
     out = build(
         tmp_path,
         repo_root,
+        "--repo-root",
+        str(synth),
         "--at-all-report",
-        str(at_report),
+        "docs/release/at-all-report.json",
         "--live-evidence",
-        f"spike-live={live}",
+        "spike-live=docs/release/spike-live.json",
         "--review-provenance",
-        str(provenance),
+        "docs/release/provenance.json",
     )
     manifest = load_manifest(out)
     assert manifest["acceptance_evidence"]["status"] == "attached"
-    assert manifest["acceptance_evidence"]["aggregated_report"]["sha256"] == sha256(
-        at_report
-    )
+    assert manifest["acceptance_evidence"]["aggregated_report"] == {
+        "path": "docs/release/at-all-report.json",
+        "sha256": sha256(at_report),
+    }
     assert manifest["live_qualification"]["status"] == "attached"
-    assert manifest["live_qualification"]["reports"]["spike-live"]["sha256"] == (
-        sha256(live)
-    )
+    assert manifest["live_qualification"]["reports"]["spike-live"] == {
+        "path": "docs/release/spike-live.json",
+        "sha256": sha256(live),
+    }
     assert manifest["review_provenance"]["status"] == "attached"
-    assert manifest["review_provenance"]["pull_requests"] == {"pull_requests": []}
+    assert manifest["review_provenance"]["path"] == "docs/release/provenance.json"
+    assert manifest["review_provenance"]["pull_requests"] == valid_provenance()
 
-    proc = run_manifest(repo_root, "--check", str(out))
+    proc = run_manifest(
+        synth,
+        "--check",
+        str(out),
+        script_root=repo_root,
+    )
     assert proc.returncode == 0, proc.stderr
 
 
@@ -381,13 +484,22 @@ def test_check_requires_aggregated_report_when_status_attached(
     repo_root: Path, tmp_path: Path
 ) -> None:
     """Regression (L2): status "attached" requires a non-null aggregated_report."""
-    at_report = tmp_path / "at-all-report.json"
-    at_report.write_text('{"schema_version": "1.0.0"}\n', encoding="utf-8")
-    out = build(tmp_path, repo_root, "--at-all-report", str(at_report))
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    at_report = synth / "docs/release/at-all-report.json"
+    at_report.parent.mkdir(parents=True)
+    at_report.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--at-all-report",
+        "docs/release/at-all-report.json",
+    )
     manifest = load_manifest(out)
     manifest["acceptance_evidence"]["aggregated_report"] = None
     write_canonical(out, manifest)
-    proc = run_manifest(repo_root, "--check", str(out))
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
     assert proc.returncode == 1
     assert "aggregated_report" in proc.stderr
 
@@ -429,22 +541,26 @@ def test_check_reports_clean_problem_for_non_string_evidence_paths(
     repo_root: Path, tmp_path: Path
 ) -> None:
     """Regression (L1): non-string/null evidence paths must be a clean [FAIL]."""
-    at_report = tmp_path / "at-all-report.json"
-    at_report.write_text('{"schema_version": "1.0.0"}\n', encoding="utf-8")
-    live = tmp_path / "spike-live.json"
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    at_report = synth / "docs/release/at-all-report.json"
+    at_report.parent.mkdir(parents=True)
+    at_report.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+    live = synth / "docs/release/spike-live.json"
     live.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
-    provenance = tmp_path / "provenance.json"
-    provenance.write_text('{"pull_requests": []}\n', encoding="utf-8")
+    provenance = synth / "docs/release/provenance.json"
+    provenance.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
     base = load_manifest(
         build(
             tmp_path,
             repo_root,
+            "--repo-root",
+            str(synth),
             "--at-all-report",
-            str(at_report),
+            "docs/release/at-all-report.json",
             "--live-evidence",
-            f"spike-live={live}",
+            "spike-live=docs/release/spike-live.json",
             "--review-provenance",
-            str(provenance),
+            "docs/release/provenance.json",
         )
     )
 
@@ -462,7 +578,7 @@ def test_check_reports_clean_problem_for_non_string_evidence_paths(
     for index, (manifest, label) in enumerate(variants):
         target = tmp_path / f"variant-{index}.json"
         write_canonical(target, manifest)
-        proc = run_manifest(repo_root, "--check", str(target))
+        proc = run_manifest(synth, "--check", str(target), script_root=repo_root)
         assert proc.returncode == 1, label
         assert "non-empty string path" in proc.stderr, label
         assert "Traceback" not in proc.stderr, label
@@ -494,14 +610,17 @@ def test_review_provenance_rejects_non_object_json(
     repo_root: Path, tmp_path: Path, payload: str
 ) -> None:
     """Review provenance must be a JSON object (exit 2, never attached null/list)."""
-    bad = tmp_path / "bad-provenance.json"
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    bad = synth / "docs/release/bad-provenance.json"
+    bad.parent.mkdir(parents=True)
     bad.write_text(payload, encoding="utf-8")
     proc = run_manifest(
-        repo_root,
+        synth,
         "--review-provenance",
-        str(bad),
+        "docs/release/bad-provenance.json",
         "--output",
         str(tmp_path / "m.json"),
+        script_root=repo_root,
     )
     assert proc.returncode == 2
     assert "review-provenance" in proc.stderr
@@ -512,13 +631,22 @@ def test_check_rejects_attached_empty_live_reports(
     repo_root: Path, tmp_path: Path
 ) -> None:
     """live_qualification.status 'attached' requires a non-empty reports map."""
-    live = tmp_path / "spike-live.json"
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    live = synth / "docs/release/spike-live.json"
+    live.parent.mkdir(parents=True)
     live.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
-    out = build(tmp_path, repo_root, "--live-evidence", f"spike-live={live}")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--live-evidence",
+        "spike-live=docs/release/spike-live.json",
+    )
     manifest = load_manifest(out)
     manifest["live_qualification"] = {"status": "attached", "reports": {}}
     write_canonical(out, manifest)
-    proc = run_manifest(repo_root, "--check", str(out))
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
     assert proc.returncode == 1
     assert "live_qualification.reports must be non-empty" in proc.stderr
     assert "CHECK OK" not in proc.stdout
@@ -528,13 +656,22 @@ def test_check_rejects_attached_non_object_pull_requests(
     repo_root: Path, tmp_path: Path
 ) -> None:
     """review_provenance.status 'attached' requires object pull_requests."""
-    provenance = tmp_path / "provenance.json"
-    provenance.write_text('{"pull_requests": []}\n', encoding="utf-8")
-    out = build(tmp_path, repo_root, "--review-provenance", str(provenance))
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    provenance = synth / "docs/release/provenance.json"
+    provenance.parent.mkdir(parents=True)
+    provenance.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--review-provenance",
+        "docs/release/provenance.json",
+    )
     manifest = load_manifest(out)
     manifest["review_provenance"]["pull_requests"] = None
     write_canonical(out, manifest)
-    proc = run_manifest(repo_root, "--check", str(out))
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
     assert proc.returncode == 1
     assert "review_provenance.pull_requests must be a JSON object" in proc.stderr
     assert "CHECK OK" not in proc.stdout
@@ -625,3 +762,465 @@ def test_run_git_wraps_spawn_and_timeout_errors(
     monkeypatch.setattr(module.subprocess, "run", raise_timeout)
     with pytest.raises(RuntimeError, match="unable to run git"):
         module.run_git(tmp_path, ["rev-parse", "HEAD"])
+
+
+def test_check_rejects_crlf_manifest_bytes(repo_root: Path, tmp_path: Path) -> None:
+    """Regression (N1): universal-newline translation must not mask CRLF bytes."""
+    out = build(tmp_path, repo_root)
+    raw = out.read_bytes()
+    assert b"\r\n" not in raw
+    out.write_bytes(raw.replace(b"\n", b"\r\n"))
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "canonical form" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param("NaN", id="nan"),
+        pytest.param("Infinity", id="infinity"),
+        pytest.param("-Infinity", id="negative-infinity"),
+        pytest.param("1e400", id="float-overflow"),
+    ],
+)
+def test_review_provenance_rejects_non_finite_numbers(
+    repo_root: Path, tmp_path: Path, token: str
+) -> None:
+    """Regression (N2): NaN/Infinity/1e400 must be rejected at build (exit 2)."""
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    provenance = synth / "docs/release/provenance.json"
+    provenance.parent.mkdir(parents=True)
+    provenance.write_text(
+        '{"pull_requests": [{"number": 38, "metric": ' + token + "}]}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "m.json"
+    proc = run_manifest(
+        synth,
+        "--repo-root",
+        str(synth),
+        "--review-provenance",
+        "docs/release/provenance.json",
+        "--output",
+        str(out),
+        script_root=repo_root,
+    )
+    assert proc.returncode == 2
+    assert "FATAL:" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param("NaN", id="nan"),
+        pytest.param("Infinity", id="infinity"),
+        pytest.param("-Infinity", id="negative-infinity"),
+        pytest.param("1e400", id="float-overflow"),
+    ],
+)
+def test_check_rejects_non_finite_manifest_json(
+    repo_root: Path, tmp_path: Path, token: str
+) -> None:
+    """Regression (N2): --check must reject non-RFC 8259 numbers (exit 1)."""
+    out = build(tmp_path, repo_root)
+    raw = out.read_text(encoding="utf-8")
+    out.write_text(raw.replace('"M1"', token), encoding="utf-8")
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "CHECK OK" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+def test_check_rejects_duplicate_json_keys_in_manifest(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (N6c): duplicate JSON keys in a manifest fail cleanly (exit 1)."""
+    out = build(tmp_path, repo_root)
+    raw = out.read_text(encoding="utf-8")
+    out.write_text(
+        raw.replace('"release": "M1"', '"release": "M1", "release": "M1"'),
+        encoding="utf-8",
+    )
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "CHECK OK" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("acceptance_evidence", id="acceptance-evidence"),
+        pytest.param("live_qualification", id="live-qualification"),
+        pytest.param("review_provenance", id="review-provenance"),
+    ],
+)
+@pytest.mark.parametrize(
+    "bad_status",
+    [
+        pytest.param("bogus", id="bogus-status"),
+        pytest.param(None, id="missing-status"),
+    ],
+)
+def test_check_rejects_unknown_or_missing_section_status(
+    repo_root: Path, tmp_path: Path, section: str, bad_status: Any
+) -> None:
+    """Regression (N3/NB-3): section status must be 'attached' or 'blocked'."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    if bad_status is None:
+        manifest[section].pop("status", None)
+    else:
+        manifest[section]["status"] = bad_status
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "status" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "section,mutation",
+    [
+        pytest.param(
+            "review_provenance",
+            lambda m: m.update(
+                {
+                    "status": "blocked",
+                    "pull_requests": {"approved": True},
+                    "path": "does-not-exist.json",
+                    "sha256": "0" * 64,
+                }
+            ),
+            id="blocked-provenance-with-claims",
+        ),
+        pytest.param(
+            "acceptance_evidence",
+            lambda m: m.update(
+                {
+                    "status": "blocked",
+                    "aggregated_report": {
+                        "path": "does-not-exist.json",
+                        "sha256": "0" * 64,
+                    },
+                }
+            ),
+            id="blocked-acceptance-with-report",
+        ),
+        pytest.param(
+            "live_qualification",
+            lambda m: m.update(
+                {
+                    "status": "blocked",
+                    "reports": {
+                        "spike": {"path": "does-not-exist.json", "sha256": "0" * 64}
+                    },
+                }
+            ),
+            id="blocked-live-with-reports",
+        ),
+    ],
+)
+def test_check_rejects_blocked_sections_with_attached_payloads(
+    repo_root: Path, tmp_path: Path, section: str, mutation: Any
+) -> None:
+    """Regression (N3): 'blocked' sections must carry null/empty attachments."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    mutation(manifest[section])
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({}, id="empty-object"),
+        pytest.param(
+            {
+                "schema_version": "1.0.0",
+                "status": "failed",
+                "required_at_ids": ["AT-001-01"],
+                "missing_required_at_ids": ["AT-001-01"],
+                "unhealthy_sources": [],
+                "summary": {
+                    "required_total": 1,
+                    "passed": 0,
+                    "failed": 1,
+                    "skipped": 0,
+                    "missing": 1,
+                    "unhealthy_sources": 0,
+                },
+                "acceptance_tests": [],
+            },
+            id="failed-status",
+        ),
+    ],
+)
+def test_attach_rejects_failed_or_hollow_at_report_at_build_and_check(
+    repo_root: Path, tmp_path: Path, payload: dict[str, Any]
+) -> None:
+    """Regression (N3): attached AT reports must have passing acceptance status."""
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    at_report = synth / "docs/release/at-all-report.json"
+    at_report.parent.mkdir(parents=True)
+    at_report.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    build_proc = run_manifest(
+        synth,
+        "--repo-root",
+        str(synth),
+        "--at-all-report",
+        "docs/release/at-all-report.json",
+        "--output",
+        str(tmp_path / "m.json"),
+        script_root=repo_root,
+    )
+    assert build_proc.returncode == 2
+    assert "FATAL:" in build_proc.stderr
+    assert "Traceback" not in build_proc.stderr
+
+    at_report.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--at-all-report",
+        "docs/release/at-all-report.json",
+    )
+    manifest = load_manifest(out)
+    at_report.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    manifest["acceptance_evidence"]["aggregated_report"]["sha256"] = sha256(at_report)
+    write_canonical(out, manifest)
+    check_proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert check_proc.returncode == 1
+    assert "CHECK OK" not in check_proc.stdout
+
+
+def test_check_rejects_tampered_embedded_pull_requests(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (N3/NB-2): embedded pull_requests must equal the digested file."""
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    provenance = synth / "docs/release/provenance.json"
+    provenance.parent.mkdir(parents=True)
+    provenance.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--review-provenance",
+        "docs/release/provenance.json",
+    )
+    manifest = load_manifest(out)
+    manifest["review_provenance"]["pull_requests"]["pull_requests"][0][
+        "peer_review"
+    ] = "TAMPERED"
+    write_canonical(out, manifest)
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert proc.returncode == 1
+    assert "pull_requests" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({}, id="empty-object"),
+        pytest.param({"pull_requests": []}, id="empty-pr-list"),
+        pytest.param({"pull_requests": ["not-an-object"]}, id="non-object-entry"),
+    ],
+)
+def test_review_provenance_requires_non_empty_pr_entries(
+    repo_root: Path, tmp_path: Path, payload: dict[str, Any]
+) -> None:
+    """Regression (N3): attached provenance must carry non-empty PR entries."""
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    provenance = synth / "docs/release/provenance.json"
+    provenance.parent.mkdir(parents=True)
+    provenance.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    build_proc = run_manifest(
+        synth,
+        "--repo-root",
+        str(synth),
+        "--review-provenance",
+        "docs/release/provenance.json",
+        "--output",
+        str(tmp_path / "m.json"),
+        script_root=repo_root,
+    )
+    assert build_proc.returncode == 2
+    assert "FATAL:" in build_proc.stderr
+
+    provenance.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--review-provenance",
+        "docs/release/provenance.json",
+    )
+    manifest = load_manifest(out)
+    provenance.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    manifest["review_provenance"]["pull_requests"] = payload
+    manifest["review_provenance"]["sha256"] = sha256(provenance)
+    write_canonical(out, manifest)
+    check_proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert check_proc.returncode == 1
+    assert "CHECK OK" not in check_proc.stdout
+
+
+def test_check_rejects_inconsistent_gate_status(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (NB-3): exit_code 0 with status 'failed' is inconsistent."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["quality_gates"]["ruff-check"]["status"] = "failed"
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "ruff-check" in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("acceptance_evidence", id="acceptance-evidence"),
+        pytest.param("live_qualification", id="live-qualification"),
+        pytest.param("review_provenance", id="review-provenance"),
+    ],
+)
+@pytest.mark.parametrize(
+    "escape_kind",
+    [
+        pytest.param("absolute", id="absolute-path"),
+        pytest.param("traversal", id="dot-dot-traversal"),
+        pytest.param("symlink", id="symlink-escape"),
+    ],
+)
+def test_evidence_paths_confined_to_repo_root(
+    repo_root: Path, tmp_path: Path, section: str, escape_kind: str
+) -> None:
+    """Regression (N4): build and --check reject out-of-repo recorded paths."""
+    synth = _make_nested_synth(tmp_path, repo_root)
+    outside = tmp_path / "outside-evidence.json"
+    if section == "acceptance_evidence":
+        outside.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+    elif section == "live_qualification":
+        outside.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
+    else:
+        outside.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
+
+    in_repo = synth / "docs/release/evidence.json"
+    in_repo.parent.mkdir(parents=True)
+    shutil.copyfile(outside, in_repo)
+
+    if escape_kind == "absolute":
+        recorded = str(outside)
+    elif escape_kind == "traversal":
+        recorded = os.path.relpath(outside, synth)
+    else:
+        link = synth / "docs/release/link.json"
+        link.symlink_to(outside)
+        recorded = "docs/release/link.json"
+
+    flag = {
+        "acceptance_evidence": ["--at-all-report", recorded],
+        "live_qualification": ["--live-evidence", f"spike={recorded}"],
+        "review_provenance": ["--review-provenance", recorded],
+    }[section]
+    build_proc = run_manifest(
+        synth,
+        "--repo-root",
+        str(synth),
+        *flag,
+        "--output",
+        str(tmp_path / "m.json"),
+        script_root=repo_root,
+    )
+    assert build_proc.returncode == 2, (section, escape_kind, build_proc.stderr)
+    assert "FATAL:" in build_proc.stderr
+    assert "Traceback" not in build_proc.stderr
+
+    valid_flag = {
+        "acceptance_evidence": [
+            "--at-all-report",
+            "docs/release/evidence.json",
+        ],
+        "live_qualification": [
+            "--live-evidence",
+            "spike=docs/release/evidence.json",
+        ],
+        "review_provenance": ["--review-provenance", "docs/release/evidence.json"],
+    }[section]
+    out = build(tmp_path, repo_root, "--repo-root", str(synth), *valid_flag)
+    manifest = load_manifest(out)
+    if section == "acceptance_evidence":
+        manifest["acceptance_evidence"]["aggregated_report"]["path"] = recorded
+    elif section == "live_qualification":
+        manifest["live_qualification"]["reports"]["spike"]["path"] = recorded
+    else:
+        manifest["review_provenance"]["path"] = recorded
+    write_canonical(out, manifest)
+    check_proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert check_proc.returncode == 1, (section, escape_kind, check_proc.stdout)
+    assert "CHECK OK" not in check_proc.stdout
+    assert "Traceback" not in check_proc.stderr
+
+
+def _make_nested_synth(tmp_path: Path, repo_root: Path) -> Path:
+    """Create synth one level below tmp_path so ../ traversal can reach outside."""
+    nested_parent = tmp_path / "nested"
+    nested_parent.mkdir()
+    return make_synthetic_repo(nested_parent, repo_root)
+
+
+def test_check_rejects_extra_signature_keys(repo_root: Path, tmp_path: Path) -> None:
+    """Regression (N5): unknown signature keys must not print 'Signature: unsigned'."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["signature"]["key_id"] = "attacker-key"
+    manifest["signature"]["signature"] = "Zm9yZ2Vk"
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "signature" in proc.stderr
+    assert "Signature: unsigned" not in proc.stdout
+    assert "CHECK OK" not in proc.stdout
+
+
+def test_unwritable_output_is_clean_input_error(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (NB-4): directory --output exits 2 with FATAL:, no traceback."""
+    target_dir = tmp_path / "already-a-directory"
+    target_dir.mkdir()
+    proc = run_manifest(repo_root, "--gate", "ruff=0", "--output", str(target_dir))
+    assert proc.returncode == 2
+    assert "FATAL:" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_describe_signature_invalid_when_keys_missing(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (NB-5): incomplete signature block prints 'Signature: invalid'."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["signature"] = {}
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1
+    assert "Signature: invalid" in proc.stdout
+    assert "Signature: unsigned" not in proc.stdout
