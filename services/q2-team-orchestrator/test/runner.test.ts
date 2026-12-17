@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -20,10 +20,13 @@ for (let i = 0; i < args.length; i++) {
     i++;
   }
 }
-if (prompt.includes("quota")) {
+if (process.env.Q2_ARGV_LOG) {
+  require("node:fs").appendFileSync(process.env.Q2_ARGV_LOG, JSON.stringify({ args }) + "\\n");
+}
+if (prompt.includes("Q2_TEST_QUOTA")) {
   console.log(JSON.stringify({ role: "assistant", content: "quota hit" }));
   console.log(JSON.stringify({ role: "meta", type: "quota.pause", content: "Quota exhausted" }));
-} else if (prompt.includes("complete")) {
+} else if (prompt.includes("Q2_TEST_COMPLETE")) {
   console.log(JSON.stringify({ role: "assistant", content: "goal complete [GOAL_COMPLETED]" }));
 } else {
   console.log(JSON.stringify({ role: "assistant", content: "working" }));
@@ -36,7 +39,7 @@ process.exit(0);
   return script;
 }
 
-function spawnRole(tmpDir: string, role: string, kimiBin: string): ChildProcess {
+function spawnRole(tmpDir: string, role: string, kimiBin: string, extraEnv: NodeJS.ProcessEnv = {}): ChildProcess {
   return spawn(process.execPath, ["dist/src/roles/index.js", role], {
     cwd: process.cwd(),
     env: {
@@ -48,17 +51,17 @@ function spawnRole(tmpDir: string, role: string, kimiBin: string): ChildProcess 
       XDG_CONFIG_HOME: path.join(tmpDir, "config"),
       KIMI_DISABLE_TELEMETRY: "1",
       Q2_ROLE: role,
+      ...extraEnv,
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
 }
 
-async function collectExit(child: ChildProcess): Promise<{
+function collect(child: ChildProcess): {
   stdout: string[];
   stderr: string[];
-  code: number | null;
-  signal: string | null;
-}> {
+  exit: Promise<{ code: number | null; signal: string | null }>;
+} {
   const stdout: string[] = [];
   const stderr: string[] = [];
   child.stdout?.on("data", (chunk: Buffer) => {
@@ -71,11 +74,39 @@ async function collectExit(child: ChildProcess): Promise<{
       if (line.trim()) stderr.push(line.trim());
     }
   });
-  return new Promise((resolve) => {
+  const exit = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => {
-      resolve({ stdout, stderr, code, signal });
+      resolve({ code, signal });
     });
   });
+  return { stdout, stderr, exit };
+}
+
+async function waitForSessionFile(tmpDir: string, timeoutMs = 5000): Promise<void> {
+  const sessionFile = path.join(tmpDir, "orchestrator", "sessions");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const files = await readdir(sessionFile);
+      if (files.length > 0) return;
+    } catch {
+      // directory may not exist yet
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("session file was not written in time");
+}
+
+async function seedSession(
+  tmpDir: string,
+  session: Record<string, unknown>,
+): Promise<void> {
+  const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+  await mkdir(sessionsDir, { recursive: true });
+  await writeFile(
+    path.join(sessionsDir, `${session.sessionId}.json`),
+    JSON.stringify(session, null, 2),
+  );
 }
 
 describe("role runner", () => {
@@ -83,23 +114,22 @@ describe("role runner", () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
     const kimiBin = await createMockKimi(tmpDir);
     const child = spawnRole(tmpDir, "technical-lead", kimiBin);
-    const exitPromise = collectExit(child);
-    // Wait for the session state file as evidence that Kimi emitted a session hint.
-    const sessionFile = path.join(tmpDir, "orchestrator", "sessions");
+    const collected = collect(child);
+    // Wait for role.started as evidence the full boot sequence completed.
     const deadline = Date.now() + 5000;
+    let startedSeen = false;
     while (Date.now() < deadline) {
-      try {
-        const files = await readdir(sessionFile);
-        if (files.length > 0) break;
-      } catch {
-        // directory may not exist yet
+      if (collected.stdout.some((line) => line.includes('"type":"role.started"'))) {
+        startedSeen = true;
+        break;
       }
       await new Promise((r) => setTimeout(r, 50));
     }
+    assert.ok(startedSeen, `expected role.started before shutdown, got ${collected.stdout.join("\n")}`);
     child.kill("SIGTERM");
-    const result = await exitPromise;
-    const started = result.stdout.find((line) => line.includes('"type":"role.started"'));
-    assert.ok(started, `expected role.started in stdout, got ${result.stdout.join("\n")}`);
+    await collected.exit;
+    const started = collected.stdout.find((line) => line.includes('"type":"role.started"'));
+    assert.ok(started);
     const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
     const files = await readdir(sessionsDir);
     assert.ok(files.length > 0, "expected a persisted session file");
@@ -113,27 +143,108 @@ describe("role runner", () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
     const kimiBin = await createMockKimi(tmpDir);
     const child = spawnRole(tmpDir, "delivery-manager", kimiBin);
-    const exitPromise = collectExit(child);
-    child.stdin?.write(JSON.stringify({ type: "prompt", content: "complete" }) + "\n");
+    const collected = collect(child);
+    child.stdin?.write(JSON.stringify({ type: "prompt", content: "Q2_TEST_COMPLETE" }) + "\n");
     child.stdin?.end();
-    const result = await exitPromise;
+    const result = await collected.exit;
     assert.equal(result.code, 0);
-    const completed = result.stdout.find((line) => line.includes('"type":"role.completed"'));
+    const completed = collected.stdout.find((line) => line.includes('"type":"role.completed"'));
     assert.ok(completed);
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("pauses on quota signal and exits non-zero", async () => {
+  it("pauses on the structured quota signal and exits non-zero", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
     const kimiBin = await createMockKimi(tmpDir);
     const child = spawnRole(tmpDir, "technical-lead", kimiBin);
-    const exitPromise = collectExit(child);
-    child.stdin?.write(JSON.stringify({ type: "prompt", content: "quota" }) + "\n");
+    const collected = collect(child);
+    child.stdin?.write(JSON.stringify({ type: "prompt", content: "Q2_TEST_QUOTA" }) + "\n");
     child.stdin?.end();
-    const result = await exitPromise;
+    const result = await collected.exit;
     assert.notEqual(result.code, 0);
-    const paused = result.stderr.find((line) => line.includes('"type":"role.paused"'));
+    const paused = collected.stderr.find((line) => line.includes('"type":"role.paused"'));
     assert.ok(paused);
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("resumes the persisted paused session with -S instead of creating a duplicate", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    const kimiBin = await createMockKimi(tmpDir);
+    const argvLog = path.join(tmpDir, "argv.jsonl");
+    const seeded = {
+      sessionId: "session_paused_0001",
+      role: "technical-lead",
+      branch: "feat/technical-lead",
+      worktreePath: path.join(tmpDir, "worktrees", "technical-lead"),
+      startedAt: "2026-12-16T20:00:00.000Z",
+      lastHeartbeatAt: "2026-12-16T22:00:00.000Z",
+      status: "paused",
+      quotaResetAt: "2026-12-17T03:00:00.000Z",
+    };
+    await seedSession(tmpDir, seeded);
+
+    const child = spawnRole(tmpDir, "technical-lead", kimiBin, { Q2_ARGV_LOG: argvLog });
+    const collected = collect(child);
+    // Wait until Kimi was actually invoked (argv logged) before signalling.
+    const deadline = Date.now() + 5000;
+    let invoked = false;
+    while (Date.now() < deadline) {
+      try {
+        await readFile(argvLog, "utf8");
+        invoked = true;
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    assert.ok(invoked, "runner must invoke kimi for the persisted session");
+    child.kill("SIGTERM");
+    await collected.exit;
+
+    const invocations = (await readFile(argvLog, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { args: string[] });
+    assert.equal(invocations.length, 1, "runner must invoke kimi exactly once");
+    const args = invocations[0]!.args;
+    const sIdx = args.indexOf("-S");
+    assert.notEqual(sIdx, -1, `expected -S in argv, got ${args.join(" ")}`);
+    assert.equal(args[sIdx + 1], "session_paused_0001");
+
+    const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+    const files = await readdir(sessionsDir);
+    assert.deepEqual(files.sort(), ["session_paused_0001.json"], "no duplicate session files");
+    const sessionState = JSON.parse(
+      await readFile(path.join(sessionsDir, "session_paused_0001.json"), "utf8"),
+    );
+    assert.equal(sessionState.sessionId, "session_paused_0001");
+    assert.equal(sessionState.status, "running");
+    assert.equal(sessionState.startedAt, seeded.startedAt, "resume preserves original start time");
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("never restarts an intentionally completed goal", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    // Mock that must never be invoked for a completed role.
+    const kimiBin = path.join(tmpDir, "kimi");
+    await writeFile(kimiBin, "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+    await chmod(kimiBin, 0o755);
+    await seedSession(tmpDir, {
+      sessionId: "session_done_0001",
+      role: "delivery-manager",
+      branch: "feat/delivery-manager",
+      worktreePath: path.join(tmpDir, "worktrees", "delivery-manager"),
+      startedAt: "2026-12-16T20:00:00.000Z",
+      lastHeartbeatAt: "2026-12-16T23:00:00.000Z",
+      status: "completed",
+    });
+
+    const child = spawnRole(tmpDir, "delivery-manager", kimiBin);
+    const collected = collect(child);
+    const result = await collected.exit;
+    assert.equal(result.code, 0);
+    const completed = collected.stdout.find((line) => line.includes('"type":"role.completed"'));
+    assert.ok(completed, `expected role.completed, got ${collected.stdout.join(" ")}`);
     await rm(tmpDir, { recursive: true, force: true });
   });
 });

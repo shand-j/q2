@@ -2,14 +2,18 @@
  * Real Kimi-backed role runner.
  *
  * Each role is spawned as a separate Node process. It loads a role prompt,
- * starts a real Kimi CLI session with `kimi -p ... --output-format stream-json`,
- * captures session_id from the resume hint, persists redacted logs, and then
- * waits on stdin for follow-up prompts (resuming the same session). The role
- * exits when the goal is completed, quota is paused, or the process is
- * signalled. Completed goals are never restarted into duplicate work.
+ * starts or resumes a real Kimi CLI session with
+ * `kimi -p ... --output-format stream-json` (`-S <sessionId>` when a persisted
+ * session exists, so a restart or quota recovery never creates a duplicate
+ * session), captures session_id from the resume hint, persists redacted logs,
+ * and then waits on stdin for follow-up prompts (resuming the same session).
+ * The role exits when the goal is completed, quota is paused, or the process
+ * is signalled. Completed goals are never restarted into duplicate work.
+ *
+ * Documented prompt/goal exit codes: 0 complete, 3 blocked, 6 paused.
  */
 
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
@@ -40,7 +44,7 @@ function roleEnv(ctx: RoleContext): NodeJS.ProcessEnv {
   };
 }
 
-async function loadPrompt(role: string): Promise<string> {
+export async function loadPrompt(role: string): Promise<string> {
   const promptPath = path.resolve(__dirname, "prompts", `${role}.txt`);
   try {
     return await readFile(promptPath, "utf8");
@@ -49,8 +53,20 @@ async function loadPrompt(role: string): Promise<string> {
   }
 }
 
+/** Instruction used when resuming a session that quota recovery un-paused. */
+function quotaRecoveryPrompt(role: string): string {
+  return (
+    `You are the ${role}. Your previous turn was paused because the Kimi ` +
+    "subscription quota was exhausted. The quota window has reset. Resume your " +
+    "current delivery cycle from your last checkpoint under /var/lib/q2. Do not " +
+    "restart work that is already complete, and end your final message with " +
+    "[GOAL_COMPLETED] when the current cycle is finished."
+  );
+}
+
 function deriveStatus(result: KimiRunResult): SessionState["status"] {
-  if (result.quotaPaused) return "paused";
+  if (result.quotaPaused || result.exitCode === 6) return "paused";
+  if (result.exitCode === 3) return "blocked";
   if (result.failed) return "failed";
   if (result.exitCode === 0 && result.finalContent?.includes("[GOAL_COMPLETED]")) {
     return "completed";
@@ -58,25 +74,36 @@ function deriveStatus(result: KimiRunResult): SessionState["status"] {
   return "running";
 }
 
+function newestForRole(
+  sessions: SessionState[],
+  role: string,
+): SessionState | undefined {
+  return sessions
+    .filter((s) => s.role === role)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+}
+
 async function writeSessionState(
   stateManager: ReturnType<typeof createStateManager>,
   ctx: RoleContext,
+  existing: SessionState | undefined,
   sessionId: string,
   status: SessionState["status"],
   result: KimiRunResult,
 ): Promise<void> {
-  await stateManager.ensureDirectories();
+  const now = new Date().toISOString();
   const sessionState: SessionState = {
     sessionId,
     role: ctx.role,
-    branch: `feat/${ctx.role}`,
-    worktreePath: path.join(ctx.stateDir, "worktrees", ctx.role),
-    startedAt: new Date().toISOString(),
-    lastHeartbeatAt: new Date().toISOString(),
+    branch: existing?.branch ?? `feat/${ctx.role}`,
+    worktreePath:
+      existing?.worktreePath ?? path.join(ctx.stateDir, "worktrees", ctx.role),
+    startedAt: existing?.startedAt ?? now,
+    lastHeartbeatAt: now,
     status,
+    quotaResetAt: result.quotaResetAt ?? existing?.quotaResetAt ?? null,
   };
-  const filePath = stateManager.sessionPath(sessionId);
-  await writeFile(filePath, JSON.stringify(sessionState, null, 2));
+  await stateManager.saveSession(sessionState);
 }
 
 export async function runRole(ctx: RoleContext): Promise<void> {
@@ -84,11 +111,36 @@ export async function runRole(ctx: RoleContext): Promise<void> {
   const logPath = path.join(ctx.stateDir, "orchestrator", "logs", `${ctx.role}.log`);
   const prompt = await loadPrompt(ctx.role);
 
+  // Never restart a completed goal into duplicate work.
+  const existing = newestForRole(await stateManager.scanSessions(), ctx.role);
+  if (existing?.status === "completed") {
+    console.log(
+      JSON.stringify({
+        type: "role.completed",
+        role: ctx.role,
+        sessionId: existing.sessionId,
+        resumed: false,
+        at: new Date().toISOString(),
+      }),
+    );
+    process.exit(0);
+  }
+  // Resume the persisted session for running/paused/blocked work (#25: never
+  // create a duplicate session). A failed session is started fresh to escape a
+  // potentially crash-looping session context.
+  const resume =
+    existing && existing.sessionId && existing.status !== "failed"
+      ? existing
+      : undefined;
+  const initialPrompt =
+    resume?.status === "paused" ? quotaRecoveryPrompt(ctx.role) : prompt;
+
   const initial = await runKimiPrompt({
     kimiBin: process.env.KIMI_BIN,
     cwd: ctx.stateDir,
     env: roleEnv(ctx),
-    prompt,
+    prompt: initialPrompt,
+    sessionId: resume?.sessionId ?? null,
     logPath,
     redact: redactSecrets,
   });
@@ -108,7 +160,7 @@ export async function runRole(ctx: RoleContext): Promise<void> {
 
   let sessionId = initial.sessionId;
   let status = deriveStatus(initial);
-  await writeSessionState(stateManager, ctx, sessionId, status, initial);
+  await writeSessionState(stateManager, ctx, resume ?? existing, sessionId, status, initial);
 
   if (status === "completed") {
     console.log(
@@ -122,10 +174,15 @@ export async function runRole(ctx: RoleContext): Promise<void> {
     process.exit(0);
   }
 
-  if (status === "paused" || status === "failed") {
+  if (status === "paused" || status === "failed" || status === "blocked") {
     console.error(
       JSON.stringify({
-        type: status === "paused" ? "role.paused" : "role.failed",
+        type:
+          status === "paused"
+            ? "role.paused"
+            : status === "blocked"
+              ? "role.blocked"
+              : "role.failed",
         role: ctx.role,
         sessionId,
         exitCode: initial.exitCode,
@@ -140,6 +197,7 @@ export async function runRole(ctx: RoleContext): Promise<void> {
       type: "role.started",
       role: ctx.role,
       sessionId,
+      resumed: Boolean(resume),
       at: new Date().toISOString(),
     }),
   );
@@ -152,7 +210,7 @@ export async function runRole(ctx: RoleContext): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     rl.close();
-    await writeSessionState(stateManager, ctx, sessionId, "running", {
+    await writeSessionState(stateManager, ctx, resume ?? existing, sessionId, "running", {
       ...initial,
       exitCode: 0,
       signal,
@@ -193,7 +251,7 @@ export async function runRole(ctx: RoleContext): Promise<void> {
         sessionId = result.sessionId;
       }
       status = deriveStatus(result);
-      await writeSessionState(stateManager, ctx, sessionId, status, result);
+      await writeSessionState(stateManager, ctx, resume ?? existing, sessionId, status, result);
 
       if (status === "completed") {
         console.log(
@@ -206,10 +264,15 @@ export async function runRole(ctx: RoleContext): Promise<void> {
         );
         process.exit(0);
       }
-      if (status === "paused" || status === "failed") {
+      if (status === "paused" || status === "failed" || status === "blocked") {
         console.error(
           JSON.stringify({
-            type: status === "paused" ? "role.paused" : "role.failed",
+            type:
+              status === "paused"
+                ? "role.paused"
+                : status === "blocked"
+                  ? "role.blocked"
+                  : "role.failed",
             role: ctx.role,
             sessionId,
             exitCode: result.exitCode,
