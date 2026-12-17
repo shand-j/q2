@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -32,10 +33,16 @@ from qaas.quota.server import (
     get_server,
     list_sessions,
 )
+from qaas.quota.workspaces import (
+    FORBIDDEN_WORKSPACE_ROOTS,
+    is_forbidden_workspace,
+    is_workspace_allowed,
+)
 
 logger = logging.getLogger(__name__)
 
-FORBIDDEN_WORKSPACE_ROOTS: Final[tuple[str, ...]] = ("/root/q-agent",)
+__all__ = ["FORBIDDEN_WORKSPACE_ROOTS", "QuotaScheduler", "compute_resume_time"]
+
 RESET_SUPERSEDE_TOLERANCE_SECONDS: Final[float] = 30.0
 
 _ROLE_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
@@ -62,6 +69,7 @@ class QuotaScheduler:
         max_attempts: int = 3,
         retry_base_seconds: float = 60.0,
         retry_max_seconds: float = 900.0,
+        allowed_workspace_roots: Iterable[str] | None = None,
     ) -> None:
         """Initialize the scheduler.
 
@@ -79,15 +87,25 @@ class QuotaScheduler:
             max_attempts: Maximum resume attempts per job before blocking.
             retry_base_seconds: Initial backoff after a failed resume attempt.
             retry_max_seconds: Upper bound on exponential retry backoff.
+            allowed_workspace_roots: Optional explicit allowlist of workspace
+                root directories. Defaults to built-in Q2 roots plus verified
+                ``shand-j/q2`` git checkouts; legacy workspaces are always
+                refused.
         """
         self.registry_path = registry_path
         self.session_base_dir = session_base_dir
         self.kimi_dir = kimi_dir
         self.notifier = notifier
+        self.allowed_workspace_roots = (
+            tuple(allowed_workspace_roots)
+            if allowed_workspace_roots is not None
+            else None
+        )
         self.executor = executor or ResumeExecutor(
             kimi_dir / "bin" / "kimi",
             kimi_dir=kimi_dir,
             session_base_dir=session_base_dir,
+            allowed_workspace_roots=self.allowed_workspace_roots,
         )
         self.poll_interval_seconds = poll_interval_seconds
         self.start_server = start_server
@@ -195,13 +213,11 @@ class QuotaScheduler:
     @staticmethod
     def _is_forbidden_workspace(workspace_root: str) -> bool:
         """Return True for legacy workspaces that must never be resumed."""
-        if not workspace_root:
-            return False
-        resolved = os.path.realpath(workspace_root)
-        return any(
-            resolved == root or resolved.startswith(f"{root}/")
-            for root in FORBIDDEN_WORKSPACE_ROOTS
-        )
+        return is_forbidden_workspace(workspace_root)
+
+    def _is_workspace_allowed(self, workspace_root: str) -> bool:
+        """Return True when the workspace is inside the Q2 workspace allowlist."""
+        return is_workspace_allowed(workspace_root, self.allowed_workspace_roots)
 
     def _is_registered_role(self, session_id: str) -> bool:
         """Return True if the session is registered in the role map or env."""
@@ -209,6 +225,64 @@ class QuotaScheduler:
             return True
         env_sid = os.environ.get("KIMI_CODE_SESSION_ID")
         return env_sid is not None and session_id == env_sid
+
+    @staticmethod
+    def _session_recency(session: SessionState) -> tuple[datetime, datetime]:
+        """Return a comparable ``(created_at, updated_at)`` recency key."""
+        min_dt = datetime.min.replace(tzinfo=UTC)
+        created = parse_timestamp(session.created_at) or min_dt
+        updated = parse_timestamp(session.updated_at) or min_dt
+        return created, updated
+
+    def _find_superseding_session(
+        self, registry: Registry, session: SessionState
+    ) -> SessionState | None:
+        """Find a newer active or live same-role session in the same workspace.
+
+        Only registered sessions with a known role in the same canonical
+        ``workspace_root`` can supersede a candidate. A live running session
+        always supersedes a non-running peer; otherwise an active session
+        supersedes a candidate at least as old as itself.
+        """
+        if not session.role or session.role == "unknown" or not session.workspace_root:
+            return None
+        target_root = os.path.realpath(session.workspace_root)
+        target_recency = self._session_recency(session)
+        for other in registry.sessions.values():
+            if other.session_id == session.session_id:
+                continue
+            if other.role != session.role or not other.workspace_root:
+                continue
+            if not self._is_registered_role(other.session_id):
+                continue
+            if os.path.realpath(other.workspace_root) != target_root:
+                continue
+            if other.is_running or (
+                get_live_lock_holder(
+                    self.kimi_dir, other.session_id, other.workspace_root
+                )
+                is not None
+            ):
+                return other
+            other_active = other.goal_state == "active"
+            other_wire = (
+                self.session_base_dir
+                / other.workspace_id
+                / other.session_id
+                / "agents"
+                / "main"
+                / "wire.jsonl"
+            )
+            if other_wire.exists():
+                snapshot = inspect_wire_jsonl(other_wire)
+                if snapshot.status in ("complete", "cleared", "none"):
+                    continue
+                other_active = (
+                    snapshot.status == "active" and not snapshot.is_quota_paused
+                )
+            if other_active and self._session_recency(other) >= target_recency:
+                return other
+        return None
 
     def _utc_now(self) -> datetime:
         """Return the current UTC datetime."""
@@ -253,11 +327,30 @@ class QuotaScheduler:
             pass
         return entries
 
+    def _read_projects_index(self) -> dict[str, str]:
+        """Read ``projects.json`` mapping workspace IDs to workspace roots."""
+        path = self.kimi_dir / "projects.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            return {}
+        projects = data.get("projects") if isinstance(data, dict) else None
+        if not isinstance(projects, dict):
+            return {}
+        roots: dict[str, str] = {}
+        for workspace_id, entry in projects.items():
+            if isinstance(workspace_id, str) and isinstance(entry, dict):
+                root = entry.get("root")
+                if isinstance(root, str) and root:
+                    roots[workspace_id] = root
+        return roots
+
     def _scan_filesystem_sessions(self, registry: Registry) -> None:
         """Discover sessions on disk and refresh lock/goal state."""
         if not self.session_base_dir.exists():
             return
         index = self._read_session_index()
+        project_roots = self._read_projects_index()
         try:
             workspaces = list(self.session_base_dir.iterdir())
         except OSError:
@@ -279,13 +372,17 @@ class QuotaScheduler:
                 existing = registry.sessions.get(session_id)
                 meta = index.get(session_id, {})
                 work_dir = meta.get("workDir")
+                project_root = project_roots.get(workspace_dir.name)
                 workspace_root = (
                     work_dir
                     if isinstance(work_dir, str) and work_dir
                     else (
-                        existing.workspace_root
-                        if existing and existing.workspace_root
-                        else str(session_dir)
+                        project_root
+                        or (
+                            existing.workspace_root
+                            if existing and existing.workspace_root
+                            else str(session_dir)
+                        )
                     )
                 )
                 holder = get_live_lock_holder(self.kimi_dir, session_id, workspace_root)
@@ -533,12 +630,22 @@ class QuotaScheduler:
                 continue
             if self._is_forbidden_workspace(session.workspace_root):
                 self._cancel_job(job, "forbidden legacy workspace")
+            elif not self._is_workspace_allowed(session.workspace_root):
+                self._cancel_job(job, "workspace not in allowlist")
             elif not self._is_registered_role(job.session_id):
                 self._cancel_job(job, "session is not a registered role")
             elif session.goal_state in ("complete", "cleared", "none"):
                 self._cancel_job(job, f"goal is {session.goal_state}")
             elif session.is_running or session.goal_state == "active":
                 self._cancel_job(job, "session resumed or is running")
+            else:
+                superseder = self._find_superseding_session(registry, session)
+                if superseder is not None:
+                    self._cancel_job(
+                        job,
+                        "superseded by newer active "
+                        f"{session.role} session {superseder.session_id}",
+                    )
 
     def _backoff_seconds(self, attempts: int, job_id: str) -> float:
         """Return capped exponential backoff with deterministic sub-minute jitter."""
@@ -634,6 +741,12 @@ class QuotaScheduler:
             if self._is_forbidden_workspace(session.workspace_root):
                 self._cancel_job(job, "forbidden legacy workspace")
                 continue
+            if not self._is_workspace_allowed(session.workspace_root):
+                self._cancel_job(job, "workspace not in allowlist")
+                continue
+            if not self._is_registered_role(job.session_id):
+                self._cancel_job(job, "session is not a registered role")
+                continue
             holder = get_live_lock_holder(
                 self.kimi_dir, session.session_id, session.workspace_root
             )
@@ -641,6 +754,14 @@ class QuotaScheduler:
                 job.status = ResumeStatus.SKIPPED
                 job.result = {**job.result, "reason": "session already running"}
                 job.updated_at = now.isoformat()
+                continue
+            superseder = self._find_superseding_session(registry, session)
+            if superseder is not None:
+                self._cancel_job(
+                    job,
+                    "superseded by newer active "
+                    f"{session.role} session {superseder.session_id}",
+                )
                 continue
 
             wire = (
@@ -745,9 +866,11 @@ class QuotaScheduler:
 
             active_quota_ids: set[str] = set()
             for session in list(registry.sessions.values()):
-                if self._is_forbidden_workspace(session.workspace_root):
+                if not self._is_workspace_allowed(session.workspace_root):
                     continue
                 if not self._is_registered_role(session.session_id):
+                    continue
+                if self._find_superseding_session(registry, session) is not None:
                     continue
                 quota = detect_quota_pause(
                     session, self.session_base_dir, usage=usage, now=now

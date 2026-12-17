@@ -35,9 +35,26 @@ def session_factory(tmp_path: Path):
         workspace_root: Path | None = None,
         fixture: str | None = None,
         records: list[dict[str, Any]] | None = None,
+        created_at: str = "2026-12-15T21:15:44.904000+00:00",
+        git_remote: str | None = "https://github.com/shand-j/q2.git",
     ) -> tuple[Path, SessionState]:
         root = workspace_root or (tmp_path / "workspaces" / session_id)
         root.mkdir(parents=True, exist_ok=True)
+        if git_remote is not None:
+            git_dir = root / ".git"
+            git_dir.mkdir(parents=True, exist_ok=True)
+            (git_dir / "config").write_text(
+                f'[remote "origin"]\n\turl = {git_remote}\n',
+                encoding="utf-8",
+            )
+        kimi_dir = tmp_path / ".kimi-code"
+        kimi_dir.mkdir(parents=True, exist_ok=True)
+        projects_path = kimi_dir / "projects.json"
+        projects: dict[str, Any] = {"schema_version": 2, "projects": {}}
+        if projects_path.exists():
+            projects = json.loads(projects_path.read_text(encoding="utf-8"))
+        projects["projects"][workspace_id] = {"root": str(root), "name": root.name}
+        projects_path.write_text(json.dumps(projects), encoding="utf-8")
         session_dir = tmp_path / "sessions" / workspace_id / session_id
         wire = session_dir / "agents" / "main" / "wire.jsonl"
         wire.parent.mkdir(parents=True, exist_ok=True)
@@ -63,7 +80,7 @@ def session_factory(tmp_path: Path):
             session_id=session_id,
             workspace_id=workspace_id,
             workspace_root=str(root),
-            created_at="2026-12-15T21:15:44.904000+00:00",
+            created_at=created_at,
         )
         return session_dir, state
 

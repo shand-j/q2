@@ -412,6 +412,47 @@ def test_legacy_q_agent_workspace_is_refused(
     assert result["reason"] == "forbidden legacy workspace"
 
 
+def test_executor_refuses_workspace_outside_allowlist(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    _, session = session_factory(
+        fixture="wire_quota_paused.jsonl",
+        git_remote="https://github.com/other/repo.git",
+    )
+    called = False
+
+    def _fake(info: ServerInfo, sid: str) -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr("qaas.quota.resume.resume_session_goal", _fake)
+    executor = ResumeExecutor(
+        tmp_path / "kimi", kimi_dir=tmp_path, session_base_dir=tmp_path / "sessions"
+    )
+    result = executor.run(session, server=SERVER)
+    assert result["skipped"] is True
+    assert result["retryable"] is False
+    assert "allowlist" in result["reason"]
+    assert called is False
+
+
+def test_executor_forbidden_legacy_workspace_even_under_allowed_root(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    session.workspace_root = "/root/q-agent/sub"
+    executor = ResumeExecutor(
+        tmp_path / "kimi",
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        allowed_workspace_roots=("/root",),
+    )
+    result = executor.run(session, server=SERVER)
+    assert result["skipped"] is True
+    assert result["reason"] == "forbidden legacy workspace"
+
+
 def test_pty_verified_active_turn_is_never_killed_past_deadline(
     tmp_path: Path, session_factory: Any
 ) -> None:

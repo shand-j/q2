@@ -60,6 +60,11 @@ def run(
         "--role-map",
         help="JSON file mapping session IDs to cloud roles.",
     ),
+    allowed_workspace_root: list[str] | None = typer.Option(
+        None,
+        "--allowed-workspace-root",
+        help="Workspace root allowed for automatic resume (repeatable).",
+    ),
 ) -> None:
     """Start the quota recovery scheduler."""
     notifier = None
@@ -74,6 +79,9 @@ def run(
         poll_interval_seconds=interval,
         start_server=start_server,
         role_map_path=role_map,
+        allowed_workspace_roots=(
+            tuple(allowed_workspace_root) if allowed_workspace_root else None
+        ),
     )
     if once:
         scheduler.tick()

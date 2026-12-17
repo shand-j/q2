@@ -15,6 +15,7 @@ import struct
 import subprocess
 import termios
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -32,6 +33,7 @@ from qaas.quota.server import (
     ServerInfo,
     resume_session_goal,
 )
+from qaas.quota.workspaces import is_forbidden_workspace, is_workspace_allowed
 
 _READY_PATTERN: Final[re.Pattern[str]] = re.compile(
     "(?:\u276f|\u256d|\u2570|/goal|Kimi|kimi|READY|\\$\\s*$|>\\s*$)"
@@ -162,6 +164,7 @@ class ResumeExecutor:
         poll_interval_seconds: float = 0.05,
         allow_pty_fallback: bool = True,
         extra_secrets: tuple[str, ...] = (),
+        allowed_workspace_roots: Iterable[str] | None = None,
     ) -> None:
         """Initialize the executor with binary and session storage paths."""
         self.kimi_binary = kimi_binary
@@ -174,6 +177,11 @@ class ResumeExecutor:
         self.poll_interval_seconds = poll_interval_seconds
         self.allow_pty_fallback = allow_pty_fallback
         self.extra_secrets = extra_secrets
+        self.allowed_workspace_roots = (
+            tuple(allowed_workspace_roots)
+            if allowed_workspace_roots is not None
+            else None
+        )
 
     def _build_command(self, session_id: str) -> list[str]:
         """Return the resume command for a session."""
@@ -220,11 +228,7 @@ class ResumeExecutor:
     ) -> dict[str, Any]:
         """Execute pre-flight checks and dispatch to API or PTY resume."""
         root = Path(session.workspace_root)
-        resolved = root.resolve()
-        if (
-            resolved == Path("/root/q-agent")
-            or Path("/root/q-agent") in resolved.parents
-        ):
+        if is_forbidden_workspace(session.workspace_root):
             return {
                 "session_id": session.session_id,
                 "returncode": -1,
@@ -232,6 +236,17 @@ class ResumeExecutor:
                 "skipped": True,
                 "retryable": False,
                 "reason": "forbidden legacy workspace",
+            }
+        if not is_workspace_allowed(
+            session.workspace_root, self.allowed_workspace_roots
+        ):
+            return {
+                "session_id": session.session_id,
+                "returncode": -1,
+                "verified": False,
+                "skipped": True,
+                "retryable": False,
+                "reason": "workspace not in allowlist",
             }
         if not root.is_dir():
             return {
@@ -498,8 +513,8 @@ class ResumeExecutor:
                             settle_deadline = (
                                 time.monotonic() + self.turn_settle_timeout_seconds
                             )
-                        elif verified and not settled and _is_turn_settled_record(
-                            record
+                        elif (
+                            verified and not settled and _is_turn_settled_record(record)
                         ):
                             settled = True
                     if settled and not exit_sent:

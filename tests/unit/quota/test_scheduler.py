@@ -214,6 +214,7 @@ def test_pending_interaction_none_string_does_not_block(
     executor = FakeExecutor()
     scheduler = _make_scheduler(tmp_path, executor=executor)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.pending_interaction = "none"
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
@@ -229,6 +230,7 @@ def test_pending_approval_interaction_skips_resume(
     executor = FakeExecutor()
     scheduler = _make_scheduler(tmp_path, executor=executor)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.pending_interaction = "approval"
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
@@ -245,6 +247,7 @@ def test_running_state_is_persisted_before_executor_runs(
     notifier = FakeNotifier()
     scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
     job = _due_job(scheduler, registry, session.session_id)
@@ -271,6 +274,7 @@ def test_unverified_zero_returncode_is_not_marked_succeeded(
     notifier = FakeNotifier()
     scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
     job = _due_job(scheduler, registry, session.session_id)
@@ -296,6 +300,7 @@ def test_failed_retries_use_exponential_backoff_cap_and_notify_blocked(
     monkeypatch.setattr(scheduler, "_utc_now", lambda: current)
     monkeypatch.setattr(scheduler, "_ensure_server", lambda: None)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
     job = _due_job(
@@ -564,6 +569,7 @@ def test_child_stdout_stderr_redacted_before_registry_storage(
     scheduler = _make_scheduler(tmp_path, executor=executor)
     scheduler._server_info = ServerInfo("127.0.0.1", 7789, secret)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
     job = _due_job(scheduler, registry, session.session_id)
@@ -644,6 +650,7 @@ def test_run_due_jobs_skips_live_lock_and_cancels_missing_session(
     executor = FakeExecutor()
     scheduler = _make_scheduler(tmp_path, executor=executor)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
     locked_job = _due_job(scheduler, registry, session.session_id)
@@ -676,6 +683,7 @@ def test_run_due_jobs_handles_resume_error_and_non_retryable_block(
     notifier = FakeNotifier()
     scheduler = _make_scheduler(tmp_path, executor=raising, notifier=notifier)
     _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    _write_roles(tmp_path / ".kimi-code", {session.session_id: "worker"})
     session.is_running = False
     registry = Registry(sessions={session.session_id: session})
     job = _due_job(scheduler, registry, session.session_id)
@@ -839,3 +847,321 @@ def test_transient_usage_failure_skips_reevaluation_and_retains_jobs(
         assert registry.jobs[jid].status == ResumeStatus.SCHEDULED
     assert len(notifier.scheduled) == 2
     assert executor.calls == []
+
+
+def _write_roles(kimi_dir: Path, mapping: dict[str, str]) -> None:
+    kimi_dir.mkdir(parents=True, exist_ok=True)
+    (kimi_dir / "quota-roles.json").write_text(json.dumps(mapping), encoding="utf-8")
+
+
+def test_b6b_newer_active_same_role_same_workspace_blocks_schedule(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """B6b regression (QA repro): an old quota-paused Lead must not be
+    scheduled when a newer active Lead exists in the same workspace_root."""
+    shared_root = tmp_path / "workspaces" / "shared-q2"
+    session_factory(
+        "session_old_lead",
+        workspace_root=shared_root,
+        fixture="wire_quota_paused.jsonl",
+        created_at="2026-12-15T22:35:44.904000+00:00",
+    )
+    session_factory(
+        "session_new_lead",
+        workspace_root=shared_root,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-16T03:40:30.375000+00:00",
+    )
+    _write_roles(
+        tmp_path / ".kimi-code",
+        {"session_old_lead": "lead", "session_new_lead": "lead"},
+    )
+    executor = FakeExecutor()
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_oauth_usage",
+        lambda _info: [
+            QuotaWindowUsage(
+                QuotaType.FIVE_HOUR, 0.92, "2026-12-16T05:31:35Z", "limit5h"
+            )
+        ],
+    )
+
+    scheduler.tick()
+
+    registry = load_registry(scheduler.registry_path)
+    target_ids = {job.session_id for job in registry.jobs.values()}
+    assert "session_old_lead" not in target_ids
+    assert target_ids <= {"session_new_lead"}
+    assert all(note["session_id"] == "session_new_lead" for note in notifier.scheduled)
+    assert executor.calls == []
+
+
+def test_b6b_newer_active_same_role_cancels_pending_job(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    shared_root = tmp_path / "workspaces" / "shared-q2"
+    _, old_session = session_factory(
+        "session_old_lead",
+        workspace_root=shared_root,
+        fixture="wire_quota_paused.jsonl",
+        created_at="2026-12-15T22:35:44.904000+00:00",
+    )
+    session_factory(
+        "session_new_lead",
+        workspace_root=shared_root,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-16T03:40:30.375000+00:00",
+    )
+    _write_roles(
+        tmp_path / ".kimi-code",
+        {"session_old_lead": "lead", "session_new_lead": "lead"},
+    )
+    scheduler = _make_scheduler(tmp_path)
+    registry = Registry()
+    old_session.role = "lead"
+    old_session.goal_state = "paused"
+    registry.sessions[old_session.session_id] = old_session
+    job = _due_job(
+        scheduler,
+        registry,
+        old_session.session_id,
+        datetime.now(UTC) + timedelta(hours=1),
+    )
+    save_registry(registry, scheduler.registry_path)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(scheduler_module, "get_oauth_usage", lambda _info: [])
+
+    scheduler.tick()
+
+    loaded = load_registry(scheduler.registry_path)
+    assert loaded.jobs[job.job_id].status == ResumeStatus.CANCELLED
+    assert "superseded" in loaded.jobs[job.job_id].result["cancel_reason"]
+    assert "session_new_lead" in loaded.jobs[job.job_id].result["cancel_reason"]
+
+
+def test_b6b_due_job_never_executes_when_newer_active_same_role_exists(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    shared_root = tmp_path / "workspaces" / "shared-q2"
+    _, old_session = session_factory(
+        "session_old_lead",
+        workspace_root=shared_root,
+        fixture="wire_quota_paused.jsonl",
+        created_at="2026-12-15T22:35:44.904000+00:00",
+    )
+    _, new_session = session_factory(
+        "session_new_lead",
+        workspace_root=shared_root,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-16T03:40:30.375000+00:00",
+    )
+    _write_roles(
+        tmp_path / ".kimi-code",
+        {"session_old_lead": "lead", "session_new_lead": "lead"},
+    )
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    old_session.role = "lead"
+    old_session.goal_state = "paused"
+    old_session.is_running = False
+    new_session.role = "lead"
+    new_session.goal_state = "active"
+    new_session.is_running = False
+    registry = Registry(
+        sessions={
+            old_session.session_id: old_session,
+            new_session.session_id: new_session,
+        }
+    )
+    job = _due_job(scheduler, registry, old_session.session_id)
+
+    scheduler._run_due_jobs(registry)
+
+    assert executor.calls == []
+    assert job.status == ResumeStatus.CANCELLED
+    assert "superseded" in job.result["cancel_reason"]
+
+
+def test_b6b_live_running_same_role_blocks_even_if_created_earlier(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """A currently running same-role session in the same workspace always
+    blocks a concurrent resume, even if its session ID was created earlier."""
+    shared_root = tmp_path / "workspaces" / "shared-q2"
+    _, running_session = session_factory(
+        "session_running_lead",
+        workspace_root=shared_root,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-15T20:00:00+00:00",
+    )
+    _, paused_session = session_factory(
+        "session_paused_lead",
+        workspace_root=shared_root,
+        fixture="wire_quota_paused.jsonl",
+        created_at="2026-12-16T02:00:00+00:00",
+    )
+    _write_roles(
+        tmp_path / ".kimi-code",
+        {"session_running_lead": "lead", "session_paused_lead": "lead"},
+    )
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    running_session.role = "lead"
+    running_session.goal_state = "active"
+    running_session.is_running = True
+    paused_session.role = "lead"
+    paused_session.goal_state = "paused"
+    paused_session.is_running = False
+    registry = Registry(
+        sessions={
+            running_session.session_id: running_session,
+            paused_session.session_id: paused_session,
+        }
+    )
+    job = _due_job(scheduler, registry, paused_session.session_id)
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_live_lock_holder",
+        lambda _k, sid, _w: (
+            type("Lock", (), {"pid": 4242})() if sid == "session_running_lead" else None
+        ),
+    )
+
+    scheduler._run_due_jobs(registry)
+
+    assert executor.calls == []
+    assert job.status == ResumeStatus.CANCELLED
+    assert "superseded" in job.result["cancel_reason"]
+
+
+def test_b6b_different_role_or_different_workspace_does_not_block(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    shared_root = tmp_path / "workspaces" / "shared-q2"
+    other_root = tmp_path / "workspaces" / "other-q2"
+    _, target = session_factory(
+        "session_paused_lead",
+        workspace_root=shared_root,
+        fixture="wire_quota_paused.jsonl",
+        created_at="2026-12-15T22:35:44.904000+00:00",
+    )
+    session_factory(
+        "session_active_tdm",
+        workspace_root=shared_root,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-16T03:40:30.375000+00:00",
+    )
+    session_factory(
+        "session_other_lead",
+        workspace_root=other_root,
+        fixture="wire_active_with_quoted_tool_result.jsonl",
+        created_at="2026-12-16T03:40:30.375000+00:00",
+    )
+    _write_roles(
+        tmp_path / ".kimi-code",
+        {
+            "session_paused_lead": "lead",
+            "session_active_tdm": "tdm",
+            "session_other_lead": "lead",
+        },
+    )
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    target.role = "lead"
+    target.goal_state = "paused"
+    target.is_running = False
+    registry = Registry(sessions={target.session_id: target})
+    job = _due_job(scheduler, registry, target.session_id)
+
+    scheduler._run_due_jobs(registry)
+
+    assert executor.calls == ["session_paused_lead"]
+    assert job.status == ResumeStatus.SUCCEEDED
+
+
+def test_b6b_workspace_allowlist_refuses_unrelated_workspace(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    _, unrelated = session_factory(
+        "session_unrelated",
+        workspace_root=tmp_path / "unrelated-project",
+        fixture="wire_quota_paused.jsonl",
+        git_remote=None,
+    )
+    _write_roles(tmp_path / ".kimi-code", {"session_unrelated": "worker"})
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    unrelated.role = "worker"
+    unrelated.goal_state = "paused"
+    unrelated.is_running = False
+    registry = Registry(sessions={unrelated.session_id: unrelated})
+    job = _due_job(scheduler, registry, unrelated.session_id)
+    save_registry(registry, scheduler.registry_path)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(scheduler_module, "get_oauth_usage", lambda _info: [])
+
+    scheduler.tick()
+
+    assert executor.calls == []
+    loaded = load_registry(scheduler.registry_path)
+    assert loaded.jobs[job.job_id].status == ResumeStatus.CANCELLED
+    assert "allowlist" in loaded.jobs[job.job_id].result["cancel_reason"]
+
+
+def test_b6b_workspace_allowlist_default_and_explicit_roots(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    _, checkout = session_factory(
+        "session_checkout",
+        workspace_root=tmp_path / "checkout",
+        fixture="wire_quota_paused.jsonl",
+        git_remote="git@github.com:shand-j/q2.git",
+    )
+    _, unrelated = session_factory(
+        "session_unrelated",
+        workspace_root=tmp_path / "other",
+        fixture="wire_quota_paused.jsonl",
+        git_remote="https://github.com/shand-j/other.git",
+    )
+    scheduler = _make_scheduler(tmp_path)
+    assert scheduler._is_workspace_allowed(checkout.workspace_root) is True
+    assert scheduler._is_workspace_allowed(unrelated.workspace_root) is False
+    assert scheduler._is_workspace_allowed("/root/q2") is True
+    assert scheduler._is_workspace_allowed("/root/q2/sub") is True
+    assert scheduler._is_workspace_allowed("/root/q-agent") is False
+
+    explicit_root = tmp_path / "custom"
+    explicit_scheduler = _make_scheduler(
+        tmp_path, allowed_workspace_roots=(explicit_root,)
+    )
+    assert (
+        explicit_scheduler._is_workspace_allowed(str(explicit_root / "agent")) is True
+    )
+    assert explicit_scheduler._is_workspace_allowed(checkout.workspace_root) is False
+    assert explicit_scheduler._is_workspace_allowed("/root/q-agent/nested") is False
+
+
+def test_b6b_run_due_jobs_refuses_unregistered_role(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    _, session = session_factory(fixture="wire_quota_paused.jsonl")
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(tmp_path, executor=executor)
+    session.role = "worker"
+    session.goal_state = "paused"
+    session.is_running = False
+    registry = Registry(sessions={session.session_id: session})
+    job = _due_job(scheduler, registry, session.session_id)
+
+    scheduler._run_due_jobs(registry)
+
+    assert executor.calls == []
+    assert job.status == ResumeStatus.CANCELLED
+    assert "not a registered role" in job.result["cancel_reason"]
