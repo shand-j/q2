@@ -6,7 +6,6 @@ import type { OrchestratorConfig } from "../src/config.js";
 
 const cfg: OrchestratorConfig = {
   port: 0,
-  larkWebhookPort: 0,
   stateDir: "/tmp",
   repository: "shand-j/q2",
   kimiCodeHome: "/tmp/kimi",

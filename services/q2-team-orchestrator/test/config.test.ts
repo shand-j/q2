@@ -10,7 +10,7 @@ describe("config", () => {
   it("loads defaults", () => {
     const cfg = loadConfig({});
     assert.equal(cfg.port, 8080);
-    assert.equal(cfg.larkWebhookPort, 8081);
+    assert.equal("larkWebhookPort" in cfg, false);
     assert.equal(cfg.stateDir, "/var/lib/q2");
     assert.equal(cfg.repository, "shand-j/q2");
     assert.equal(cfg.kimiCodeHome, "/var/lib/q2/kimi");

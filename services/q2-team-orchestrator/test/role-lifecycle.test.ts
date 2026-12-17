@@ -77,7 +77,6 @@ describe("supervisor end-to-end role lifecycle across service boots", () => {
   async function bootSupervisor(stateDir: string, kimiDir: string): Promise<Supervisor> {
     const cfg: OrchestratorConfig = {
       port: 0,
-      larkWebhookPort: 0,
       stateDir,
       repository: "shand-j/q2",
       kimiCodeHome: kimiDir,

@@ -20,8 +20,6 @@ export type OrchestratorStatus =
 export interface OrchestratorConfig {
   /** HTTP port for the private health/status endpoint. */
   port: number;
-  /** HTTP port for the private Lark event webhook. */
-  larkWebhookPort: number;
   /** Absolute path to persistent state (mounted volume). */
   stateDir: string;
   /** GitHub repository this orchestrator drives. */
@@ -66,7 +64,6 @@ function parseIntEnv(value: string | undefined, fallback: number): number {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): OrchestratorConfig {
   return {
     port: parseIntEnv(env.PORT, 8080),
-    larkWebhookPort: parseIntEnv(env.LARK_WEBHOOK_PORT, 8081),
     stateDir: env.Q2_STATE_DIR ?? "/var/lib/q2",
     repository: env.Q2_REPOSITORY ?? "shand-j/q2",
     kimiCodeHome: env.KIMI_CODE_HOME ?? "/var/lib/q2/kimi",
@@ -136,9 +133,8 @@ export function redactSecrets(text: string): string {
     .replace(/github_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED-GH-PAT]")
     .replace(/ghp_[A-Za-z0-9_]{20,}/g, "[REDACTED-GH-PAT]")
     .replace(/ghs_[A-Za-z0-9_]{20,}/g, "[REDACTED-GH-INSTALLATION-TOKEN]")
-    .replace(/[A-Za-z0-9_]{32,64}/g, (match) => {
-      // Heuristic: long base64-ish strings that often appear in keys.
-      if (/^[A-Za-z0-9+/=_-]{32,}$/.test(match)) return "[REDACTED]";
-      return match;
-    });
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED-JWT]")
+    // Greedy base64/base64url/hex secrets (including raw PEM body lines with
+    // + and /) so long tokens never leave an unredacted trailing suffix.
+    .replace(/[A-Za-z0-9+/=_-]{32,}/g, "[REDACTED]");
 }

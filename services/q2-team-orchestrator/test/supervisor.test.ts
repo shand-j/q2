@@ -16,7 +16,6 @@ import type { OrchestratorConfig } from "../src/config.js";
 
 const baseCfg: OrchestratorConfig = {
   port: 0,
-  larkWebhookPort: 0,
   stateDir: "/tmp",
   repository: "shand-j/q2",
   kimiCodeHome: "/tmp/kimi",
@@ -185,7 +184,7 @@ describe("supervisor", () => {
   });
 
   it("starts in waiting-for-credentials when credentials are missing", async () => {
-    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0, larkWebhookPort: 0 };
+    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0 };
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
@@ -206,7 +205,7 @@ describe("supervisor", () => {
   });
 
   it("waits for Kimi OAuth when non-Kimi credentials are present", async () => {
-    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0, larkWebhookPort: 0 };
+    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0 };
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
@@ -227,7 +226,7 @@ describe("supervisor", () => {
   });
 
   it("shuts down gracefully and releases the lock", async () => {
-    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0, larkWebhookPort: 0 };
+    const cfg = { ...baseCfg, stateDir: tmpDir, port: 0 };
     const stateManager = createStateManager(tmpDir);
     const lock = await createLocker().acquire(tmpDir);
     const quotaMonitor = createQuotaMonitor(async () => true);
@@ -278,7 +277,6 @@ process.exit(1);
         ...baseCfg,
         stateDir: tmpDir,
         port: 0,
-        larkWebhookPort: 0,
         larkAppId: "cli_test",
       };
       const stateManager = createStateManager(tmpDir);
@@ -530,6 +528,9 @@ process.exit(1);
     await stateManager.saveSession(
       session({ role: "technical-lead", status: "paused", quotaResetAt: past }),
     );
+    await stateManager.saveSession(
+      session({ role: "delivery-manager", status: "completed" }),
+    );
 
     const spawns: string[] = [];
     const supervisor = makeSupervisor({
@@ -586,10 +587,16 @@ process.exit(1);
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const resumed = args.includes("-S");
+const prompt = args[args.indexOf("-p") + 1] || "";
 const sid = resumed ? args[args.indexOf("-S") + 1] : "session_repeat_1";
-fs.appendFileSync(process.env.Q2_INV_LOG, JSON.stringify({ at: Date.now(), resumed }) + "\\n");
+fs.appendFileSync(process.env.Q2_INV_LOG, JSON.stringify({ at: Date.now(), resumed, prompt }) + "\\n");
+if (prompt.includes("next delivery cycle")) {
+  console.log(JSON.stringify({ role: "assistant", content: "tdm done [GOAL_COMPLETED]" }));
+  console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: sid }));
+  process.exit(0);
+}
 if (!resumed) {
-  console.log(JSON.stringify({ role: "meta", type: "quota.pause", reset_after_seconds: 0.3 }));
+  console.log(JSON.stringify({ role: "meta", type: "quota.pause", reset_after_seconds: 0.7 }));
   console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: sid }));
   process.exit(0);
 }
@@ -603,6 +610,7 @@ process.exit(6);
     const st = await stateManager.load();
     st.kimiOAuthReady = true;
     await stateManager.save(st);
+    await stateManager.saveSession(session({ role: "delivery-manager", status: "completed" }));
 
     const savedEnv = { KIMI_BIN: process.env.KIMI_BIN, Q2_INV_LOG: process.env.Q2_INV_LOG };
     process.env.KIMI_BIN = mockKimi;
@@ -643,13 +651,15 @@ process.exit(6);
         roleRestartBaseMs: 40,
       });
       await supervisor.start();
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 1800));
       const finalState = await stateManager.load();
       const invocations = (await readFile(invocationLog, "utf8"))
         .trim()
         .split("\n")
-        .filter(Boolean);
-      assert.equal(invocations.length, 2, `expected 1 initial + 1 resumed turn, got ${invocations.length}`);
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { resumed: boolean; prompt: string })
+        .filter((c) => !c.prompt.includes("next delivery cycle"));
+      assert.equal(invocations.length, 2, `expected 1 initial + 1 resumed Lead turn, got ${invocations.length}`);
       assert.equal(finalState.quotaPaused, true);
       assert.ok(
         Date.parse(finalState.quotaResetAt ?? "") > Date.now() + 60_000,
