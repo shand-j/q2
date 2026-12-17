@@ -6,7 +6,11 @@ Schema version: `1.0.0`. Owner: Acceptance Harness & Release Manifest tooling
 The M1 release manifest is the canonical, machine-readable record of M1 exit
 evidence defined in `docs/release/m1-readiness.md` §6. It is emitted at
 release time and verified offline with `--check`. The manifest is **canonical
-JSON**: UTF-8, sorted keys, 2-space indent, trailing newline, no timestamps.
+JSON**: UTF-8, sorted keys, 2-space indent, LF (`\n`) newlines, trailing
+newline, no timestamps, and strict RFC 8259 values (no `NaN`, `Infinity`,
+`-Infinity`, float overflows such as `1e400`, or duplicate object keys).
+`--check` compares raw file bytes against the canonical rendering without
+universal-newline translation, so CRLF-converted files are rejected.
 Byte-identical inputs always produce a byte-identical manifest, so a recorded
 SHA-256 of the manifest file itself is meaningful.
 
@@ -26,8 +30,11 @@ SHA-256 of the manifest file itself is meaningful.
 #    aggregate. An unscoped full-suite run into at-001-report.json sweeps in
 #    AT-002-* and later IDs; aggregate_at_reports.py still merges them but
 #    emits stderr WARNINGs and records them in scope_warnings.
-uv run pytest tests/unit/contracts tests/unit/ofs --at-report=docs/release/at-001-report.json -q
-uv run pytest tests/unit/deployment --at-report=docs/release/at-002-report.json -q
+#    Pass --no-cov on these subset runs: pyproject.toml enforces a repo-wide
+#    80% coverage floor by default, which a single-PRD subset cannot meet
+#    (coverage is gated on the full suite in step 2).
+uv run pytest tests/unit/contracts tests/unit/ofs --no-cov --at-report=docs/release/at-001-report.json -q
+uv run pytest tests/unit/deployment --no-cov --at-report=docs/release/at-002-report.json -q
 uv run python scripts/release/aggregate_at_reports.py
 
 # 2. Run the quality gates, capturing each exit code.
@@ -70,12 +77,22 @@ the same worktree fails with
 `[FAIL] source_identity.git.tree_clean: recorded True != actual False`.
 Two supported flows:
 
-- **Pre-commit verification:** build to a path outside the repository (e.g.
-  `--output /tmp/m1-release-manifest.json`) and `--check` that file against
-  the clean tree.
+- **Pre-commit verification:** build to an output path outside the repository
+  (e.g. `--output /tmp/m1-release-manifest.json`) and `--check` that file
+  against the clean tree.
 - **Release artifact:** build with the default in-repo output, `git add
   docs/release/m1-release-manifest.json && git commit` so the tree is clean,
   then run `--check` against the committed manifest.
+
+**Evidence inputs are repo-confined:** `--at-all-report`, `--live-evidence`,
+and `--review-provenance` must resolve inside `--repo-root` (absolute paths
+inside the root are accepted and recorded relative to it; `../` escapes and
+symlinks pointing outside the root are rejected with exit `2`). The manifest
+records repo-relative POSIX paths, and `--check` rejects any recorded path
+that is absolute, contains `..`, uses backslashes, or resolves (via symlink)
+outside `--repo-root` (exit `1`). Only operator CLI output/check paths
+(`--output`, `--check`, `--reports-dir`, `--bundle`) may point outside the
+repository.
 
 ## Manifest fields
 
@@ -95,7 +112,7 @@ Two supported flows:
 | `source_identity.contracts.runspec_vector_sha256` | string | SHA-256 of `contracts/v1/test-vectors/runspec-v1-vector.json` (RunSpec canonicalization/HMAC vector). |
 | `source_identity.ofs.provenance_path` / `provenance_sha256` | string | OFS v0.2.0 upstream provenance file and digest. `provenance_path` is pinned to `templates/ofs/v0.2.0/upstream/PROVENANCE.json`; `--check` rejects any other path and always hashes that pinned file. |
 | `acceptance_evidence` | object | See below. |
-| `quality_gates` | object | Non-empty map of gate name → `{exit_code, status}` from `--gate name=exitcode`. `--check` requires at least one gate and an integer `exit_code` of `0` for every gate (booleans such as `false` are rejected). |
+| `quality_gates` | object | Non-empty map of gate name → `{exit_code, status}` from `--gate name=exitcode`. `--check` requires at least one gate, an integer `exit_code` of `0` (booleans such as `false` are rejected), and `status: "passed"` on every gate. |
 | `live_qualification` | object | See below. |
 | `safety_attestations` | object | Map from `--attest key=value`, plus the signature attestation below. |
 | `review_provenance` | object | See below. |
@@ -103,22 +120,33 @@ Two supported flows:
 
 ### `acceptance_evidence`
 
+`status` must be `"attached"` or `"blocked"`; any other or missing status fails
+`--check` (exit `1`).
+
 - `--at-all-report PATH` attached: `{"status": "attached",
-  "aggregated_report": {"path", "sha256"}}`. `--check` requires a non-null
-  `aggregated_report` with a non-empty string `path` whenever `status` is
-  `"attached"`.
+  "aggregated_report": {"path", "sha256"}}`. Both build and `--check` require
+  the repo-confined file to be a strict-JSON aggregated report with
+  `status == "passed"`, `missing_required_at_ids == []`, `unhealthy_sources
+  == []`, and `summary` counts `required_total > 0`, `passed == required_total`,
+  and `failed == skipped == missing == unhealthy_sources == 0` (strict
+  integers). A partial/failed report written via `--allow-partial` cannot be
+  attached as passing release acceptance evidence (build exits `2`; a
+  manifest pointing at one fails `--check` with exit `1`).
 - Not attached: `{"status": "blocked", "aggregated_report": null, "reason": ...}`.
-  Blocked means the input does not exist yet; it is never fabricated.
+  Blocked means the input does not exist yet; it is never fabricated, and
+  `--check` requires `aggregated_report` to be `null`.
 
 ### `live_qualification`
 
-- `--live-evidence name=path` (repeatable) attaches digested live reports
-  (SPIKE-01..12 live report, export/restore rehearsal, lifecycle report,
-  zero-orphan inventory reconciliation, cost summary).
+`status` must be `"attached"` or `"blocked"`.
+
+- `--live-evidence name=path` (repeatable) attaches digested repo-confined live
+  reports (SPIKE-01..12 live report, export/restore rehearsal, lifecycle
+  report, zero-orphan inventory reconciliation, cost summary). `--check`
+  requires a non-empty `reports` map when `status` is `"attached"`.
 - Without flags: `{"status": "blocked", "reports": {}, "reason": ...}`.
-  Live qualification is currently blocked and is recorded as blocked.
-  `--check` requires a non-empty `reports` map whenever `status` is
-  `"attached"`.
+  Live qualification is currently blocked and is recorded as blocked;
+  `--check` requires `reports` to be empty when `status` is `"blocked"`.
 
 ### `safety_attestations`
 
@@ -129,12 +157,20 @@ Release owners also attest, per m1-readiness §6.5: `agents_models_disabled`,
 
 ### `review_provenance`
 
-- `--review-provenance PATH` attaches a parsed provenance JSON object plus its
-  digest (non-object JSON is rejected with exit `2`). When `status` is
-  `"attached"`, `--check` re-verifies the file digest and requires
-  `pull_requests` to be a JSON object.
+`status` must be `"attached"` or `"blocked"`.
+
+- `--review-provenance PATH` attaches a parsed provenance JSON object
+  (`{"pull_requests": [{...}, ...]}` with a non-empty list of non-empty PR
+  entry objects) plus its repo-relative path and digest. Non-object,
+  non-finite, duplicate-key, or empty/hollow (`{}`, `{"pull_requests": []}`)
+  inputs are rejected at build time with exit `2`. When `status` is
+  `"attached"`, `--check` re-verifies the repo-confined file digest, requires
+  the embedded `pull_requests` object to equal the parsed file content, and
+  re-validates non-empty PR entries (exit `1` on any mismatch).
 - Without the flag: `{"status": "blocked", "pull_requests": null, "reason": ...}`
-  — the release owner assembles per-PR provenance on each PR's exact head SHA
+  — `--check` requires `pull_requests` to be `null` and `path`/`sha256` to be
+  absent when `status` is `"blocked"`. The release owner assembles per-PR
+  provenance on each PR's exact head SHA
   at release time, per issue #40: independent developer peer review,
   independent QA review (including security review where applicable),
   Technical Lead review of head + `main` integration, all required checks
@@ -151,9 +187,9 @@ Release owners also attest, per m1-readiness §6.5: `agents_models_disabled`,
 
 Signing key material is not provisioned. The manifest is emitted with
 `status: "unsigned"` and a `blocked: no release key provisioned` attestation in
-`safety_attestations`. `--check` requires `status` to be `"unsigned"` and all
-four `signature` keys to be present while offline signature verification is
-unimplemented.
+`safety_attestations`. `--check` requires `status` to be `"unsigned"` and the
+`signature` object to contain **exactly** those four keys (missing or extra
+keys fail with exit `1`) while offline signature verification is unimplemented.
 
 **Fail-closed until offline verification exists:** offline signature
 verification is not yet implemented in `build_release_manifest.py`. Until it
@@ -162,10 +198,12 @@ is, `--check` fails closed (exit `1`) if **any** of `algorithm`,
 non-null (`[FAIL] non-null signature block present (...) but no release
 verification key is provisioned`). The `Signature:` line printed by `--check`
 is derived from the manifest itself: `unsigned (blocked: no release key
-provisioned)` only when all four fields are null (and the blocked attestation
-is verified), or `unverified (non-null ...)` when any signature field is
-populated. Never treat a manifest carrying unverified signature fields as
-signed.
+provisioned)` only when all four fields are present and null (and the blocked
+attestation is verified), `unverified (non-null ...)` when any signature field
+is populated, and `invalid (missing required fields: ...)` / `invalid
+(unrecognized fields: ...)` / `invalid (signature block is not a JSON object)`
+when the block is structurally invalid. Never treat a manifest carrying
+unverified signature fields as signed.
 
 The signature hook for release time (choose one, implement offline
 verification in `--check`, and record it in `governance/` before signing):
@@ -193,18 +231,30 @@ every conflict is recorded in `conflicts` (`kept` and `discarded` outcomes and
 sources). Per-AT status is recomputed from merged cases: `failed` if any case
 failed, else `passed` if any passed, else `skipped`; a required AT with no
 cases (absent or `cases: []`) is `missing` and listed in
-`missing_required_at_ids`. Entry `at_id` values must match `AT-[0-9]{3}-[0-9]{2}`
-and be unique within a report; case `nodeid` values must be non-empty strings
-and case `outcome` values must be strings in `{passed, failed, skipped}`.
+`missing_required_at_ids`. Entry `at_id` values must full-match
+`\AAT-[0-9]{3}-[0-9]{2}\Z` (a trailing newline such as `"AT-001-01\n"` is
+rejected) and be unique within a report; case `nodeid` values must be
+non-empty strings and case `outcome` values must be strings in
+`{passed, failed, skipped}`. Reports are parsed as strict RFC 8259 JSON:
+`NaN`/`Infinity`/float overflows and duplicate JSON object keys are rejected
+with exit `2` rather than silently last-winning.
 
 `pytest --at-report` records every `@pytest.mark.at` marker executed in the
 session regardless of the output filename. Each numbered `at-NNN-report.json`
-should therefore be generated from that PRD's scoped test selection. If a
-numbered report contains AT IDs outside `AT-NNN-*` (e.g. `AT-002-01` inside
-`at-001-report.json`), the aggregator still merges them — cross-report nodeid
-merging is supported — but prints a `WARNING:` line to stderr and lists the
-mismatch in the combined report's `scope_warnings` array so polluted per-PRD
-evidence is visible instead of silently masking a missing `at-NNN-report.json`.
+should therefore be generated from that PRD's scoped test selection. The
+aggregator still merges cross-report nodeids, but prints `WARNING:` lines to
+stderr and records them in the combined report's `scope_warnings` array when:
+
+- a numbered `at-NNN-report.json` contains AT IDs outside `AT-NNN-*` (e.g.
+  `AT-002-01` inside `at-001-report.json`);
+- a report uses a non-standard filename (anything matching `at-*-report.json`
+  other than `at-NNN-report.json`, such as `at-1-report.json`,
+  `at-001-copy-report.json`, or `at-full-report.json`); or
+- required `AT-NNN-*` IDs are supplied by other files while
+  `at-NNN-report.json` itself is absent.
+
+These warnings do not change the merge or exit status, but keep polluted or
+non-standard per-PRD evidence visible.
 
 Source session health is gated in addition to per-case outcomes. A source
 report is recorded in `unhealthy_sources` (with `exit_status`, `status`,
@@ -239,9 +289,11 @@ Exit codes:
 - `2` — input error: unreadable/missing/malformed PRD bundle (required IDs
   are derived from it and fail closed, including missing/empty M0 or M1
   milestones or duplicate release-scope AT IDs), no reports found, unreadable
-  or excessively nested JSON, or malformed report structure (including
-  malformed or duplicate `at_id`, non-integer `exit_status`, non-string-list
-  `summary.invalid_ids`, empty `nodeid`, or unknown/non-string `outcome`).
+  or excessively nested JSON, non-finite numbers or duplicate JSON keys, an
+  unwritable/directory `--output` path, or malformed report structure
+  (including malformed or duplicate `at_id`, non-integer `exit_status`,
+  non-string-list `summary.invalid_ids`, empty `nodeid`, or
+  unknown/non-string `outcome`).
 
 ## Offline verification (`--check`)
 
@@ -250,19 +302,35 @@ uv run python scripts/release/build_release_manifest.py \
   --check docs/release/m1-release-manifest.json
 ```
 
-Recomputes every recorded SHA-256 (PRD bundle, contracts schemas, RunSpec
-vector, pinned OFS v0.2.0 provenance, attached AT report, live evidence,
-review provenance) against the current worktree, verifies `git commit` /
-`tree` / `tree_clean` match the current repository state, requires canonical
-JSON form and schema version, requires at least one recorded quality gate with
-an integer `exit_code` of `0` on every gate, requires a non-null
-`acceptance_evidence.aggregated_report` when `acceptance_evidence.status` is
-`"attached"`, and type-checks manifest objects and paths with clean `[FAIL]`
-diagnostics instead of tracebacks. `source_identity.ofs.provenance_path` must
-equal `templates/ofs/v0.2.0/upstream/PROVENANCE.json`.
-A null signature is accepted only when the blocked attestation is present;
-any non-null signature field fails closed until offline signature verification
-is implemented (see [`signature`](#signature) above).
+Reads raw manifest bytes (no universal-newline normalization) and verifies:
+
+- **Canonical bytes & strict JSON:** byte-identical to `render()` (sorted keys,
+  2-space indent, LF newlines, trailing newline), strict RFC 8259 values (no
+  `NaN`/`Infinity`/`1e400` or duplicate keys), matching `schema_version`, and
+  top-level `status == "unsigned"`.
+- **Source identity & confined paths:** recomputes every recorded SHA-256 (PRD
+  bundle, contracts schemas, RunSpec vector, pinned OFS v0.2.0 provenance,
+  attached AT report, live evidence, review provenance) against the current
+  worktree, verifies `git commit` / `tree` / `tree_clean` match the current
+  repository state, and requires every recorded evidence path to be a
+  repo-relative POSIX path resolving inside `--repo-root` (no absolute paths,
+  `..`, or symlink escapes).
+- **Section invariants & payloads:** `acceptance_evidence`,
+  `live_qualification`, and `review_provenance` `status` values must be
+  `"attached"` or `"blocked"` with matching null/empty vs non-empty payloads;
+  attached AT reports must prove full passing acceptance; attached review
+  provenance must carry non-empty PR entries and match the digested file's
+  parsed JSON.
+- **Gates & signature:** at least one quality gate, each with integer
+  `exit_code == 0` and `status == "passed"`; `signature` must hold exactly the
+  four known keys. A null signature is accepted only when the blocked
+  attestation is present; any non-null signature field fails closed until
+  offline signature verification is implemented (see
+  [`signature`](#signature) above).
+
+All type/structure violations produce clean `[FAIL]` diagnostics instead of
+tracebacks. `source_identity.ofs.provenance_path` must equal
+`templates/ofs/v0.2.0/upstream/PROVENANCE.json`.
 Because `tree_clean` is verified, `--check` only passes when the manifest
 lives in a tree as clean as the one it was built in — build outside the repo
 for pre-commit verification, or commit the in-repo default output before

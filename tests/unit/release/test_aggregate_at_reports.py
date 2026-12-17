@@ -708,18 +708,33 @@ def test_out_of_scope_at_ids_warn_without_breaking_merge(
     assert clean_combined["scope_warnings"] == []
 
 
-def test_unnumbered_report_name_has_no_scope_warning(
-    repo_root: Path, tmp_path: Path
+@pytest.mark.parametrize(
+    "filename",
+    [
+        pytest.param("at-1-report.json", id="one-digit"),
+        pytest.param("at-01-report.json", id="two-digits"),
+        pytest.param("at-0001-report.json", id="four-digits"),
+        pytest.param("at-001-copy-report.json", id="copy-suffix"),
+        pytest.param("at-full-report.json", id="full-suite"),
+        pytest.param("at-synthetic-report.json", id="unnumbered"),
+    ],
+)
+def test_non_standard_report_filename_warns_without_breaking_merge(
+    repo_root: Path, tmp_path: Path, filename: str
 ) -> None:
+    """Regression (N6a): non-standard report names warn while still merging."""
     reports_dir = tmp_path / "reports"
     reports_dir.mkdir()
     first, second = all_passed_entries()
-    write_report(reports_dir / "at-synthetic-report.json", {**first, **second})
+    write_report(reports_dir / filename, {**first, **second})
     proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
     assert proc.returncode == 0, proc.stderr
-    assert proc.stderr == ""
     combined = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
-    assert combined["scope_warnings"] == []
+    assert combined["status"] == "passed"
+    warnings = combined["scope_warnings"]
+    assert any("non-standard report filename" in w and filename in w for w in warnings)
+    assert any("missing at-001-report.json" in w for w in warnings)
+    assert any("WARNING:" in line for line in proc.stderr.splitlines())
 
 
 @pytest.mark.parametrize(
@@ -818,3 +833,79 @@ def test_committed_at_001_report_contains_only_at_001_ids(repo_root: Path) -> No
         AGG.source_scope_warnings(repo_root / "docs/release/at-001-report.json", report)
         == []
     )
+
+
+def test_trailing_newline_at_id_rejected_in_report_and_bundle(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (N6b): '$' must not accept a trailing newline in AT IDs."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    write_report(
+        reports_dir / "at-009-report.json",
+        {"AT-009-99\n": {"tests/synthetic/test_extra.py::test_ok": "passed"}},
+    )
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "malformed at_id" in proc.stderr
+
+    bundle_data = {
+        "prds": [
+            {"id": "PRD-000", "acceptance_tests": [{"id": "AT-001-01\n"}]},
+            {"id": "PRD-001", "acceptance_tests": [{"id": "AT-001-01"}]},
+        ],
+        "milestones": [
+            {"id": "M0", "prds": ["PRD-000"]},
+            {"id": "M1", "prds": ["PRD-001"]},
+        ],
+    }
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_text(yaml.safe_dump(bundle_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed acceptance test"):
+        AGG.load_required_at_ids(bundle)
+
+
+def test_duplicate_json_keys_in_source_report_is_input_error(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (N6c): duplicate JSON keys in a source report exit 2."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    (reports_dir / "at-001-report.json").write_text(
+        '{"schema_version": "1.1.0", "status": "failed", "status": "passed", '
+        '"exit_status": 0, "summary": {"invalid_ids": []}, "acceptance_tests": []}\n',
+        encoding="utf-8",
+    )
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "duplicate JSON object key" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_unwritable_output_is_clean_input_error(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (NB-4): directory --output exits 2 with FATAL:, no traceback."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(reports_dir / "at-001-report.json", {**first, **second})
+    target_dir = tmp_path / "already-a-directory"
+    target_dir.mkdir()
+    proc = run_aggregator(repo_root, reports_dir, target_dir)
+    assert proc.returncode == 2
+    assert "FATAL:" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_manifest_schema_scoped_pytest_examples_use_no_cov(repo_root: Path) -> None:
+    """Regression (NB-1): documented per-PRD pytest commands must pass --no-cov."""
+    doc = (repo_root / "docs/release/manifest-schema.md").read_text(encoding="utf-8")
+    scoped = [
+        line
+        for line in doc.splitlines()
+        if "pytest " in line and "--at-report=docs/release/at-00" in line
+    ]
+    assert len(scoped) >= 2
+    for line in scoped:
+        assert "--no-cov" in line, line

@@ -17,16 +17,17 @@ The combined report is deterministic: sources are processed in sorted
 filename order, cases are keyed by nodeid, and nodeid-level conflicts keep
 the highest-severity outcome (``failed`` > ``passed`` > ``skipped``) so a
 later ``passed`` can never overwrite an earlier ``failed`` (each conflict is
-recorded). Cross-report merging is preserved, but when a numbered per-PRD
-report (``at-NNN-report.json``) carries AT IDs outside ``AT-NNN-*`` (for
-example from an unscoped full-suite pytest run), those IDs are reported as
-warnings on stderr and in ``scope_warnings``.
+recorded). Cross-report merging is preserved, but non-standard report
+filenames, required PRD prefixes supplied without a matching
+``at-NNN-report.json``, and AT IDs outside a numbered report's ``AT-NNN-*``
+prefix are reported as warnings on stderr and in ``scope_warnings``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from collections.abc import Iterable
@@ -45,9 +46,9 @@ COMBINED_NAME = "at-all-report.json"
 # milestones section (m1-readiness §6 requires AT-001-01..AT-005-05).
 RELEASE_MILESTONES = ("M0", "M1")
 
-REPORT_NAME_RE = re.compile(r"^at-.+-report\.json$")
-NUMBERED_REPORT_NAME_RE = re.compile(r"^at-([0-9]{3})-report\.json$")
-AT_ID_PATTERN = re.compile(r"^AT-[0-9]{3}-[0-9]{2}$")
+REPORT_NAME_RE = re.compile(r"\Aat-.+-report\.json\Z")
+NUMBERED_REPORT_NAME_RE = re.compile(r"\Aat-([0-9]{3})-report\.json\Z")
+AT_ID_PATTERN = re.compile(r"\AAT-[0-9]{3}-[0-9]{2}\Z")
 VALID_OUTCOMES = {"passed", "failed", "skipped"}
 OUTCOME_PRIORITY = {"skipped": 0, "passed": 1, "failed": 2}
 
@@ -155,11 +156,50 @@ def find_report_files(reports_dir: Path) -> list[Path]:
     )
 
 
+def _reject_constant(token: str) -> Any:
+    """Reject NaN/Infinity tokens, which are not valid RFC 8259 JSON."""
+    raise ValueError(f"non-standard JSON constant {token!r} is not allowed")
+
+
+def _reject_non_finite(value: Any) -> Any:
+    """Reject floats overflowed to inf (e.g. 1e400) anywhere in the tree."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite JSON number is not allowed")
+    if isinstance(value, dict):
+        for item in value.values():
+            _reject_non_finite(item)
+    elif isinstance(value, list):
+        for item in value:
+            _reject_non_finite(item)
+    return value
+
+
+def _reject_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build an object dict, rejecting duplicate JSON keys instead of last-win."""
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        obj[key] = val
+    return obj
+
+
+def load_strict_json(text: str) -> Any:
+    """Parse strict RFC 8259 JSON (no NaN/Infinity/overflow, no duplicate keys)."""
+    return _reject_non_finite(
+        json.loads(
+            text,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_reject_duplicate_pairs,
+        )
+    )
+
+
 def load_report(path: Path) -> dict[str, Any]:
     """Load and structurally validate one AT report file."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, RecursionError) as exc:
+        data = load_strict_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"{path.name}: invalid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{path.name}: report must be a JSON object")
@@ -222,17 +262,20 @@ def source_health_issues(report: dict[str, Any]) -> list[str]:
 
 
 def source_scope_warnings(path: Path, report: dict[str, Any]) -> list[str]:
-    """Warn when a numbered per-PRD report holds AT IDs from another PRD.
+    """Warn on non-standard report filenames or out-of-prefix AT IDs.
 
     ``pytest --at-report`` records every ``at`` marker in the session
     regardless of output filename, so an unscoped full-suite run into
-    ``at-001-report.json`` sweeps in ``AT-002-*`` and later IDs. Cross-report
-    nodeid merging remains supported, so out-of-scope IDs are surfaced as
-    warnings without changing the merge or exit status.
+    ``at-001-report.json`` (or ``at-full-report.json``) sweeps in ``AT-002-*``
+    and later IDs. Cross-report nodeid merging remains supported, so scope
+    mismatches are surfaced as warnings without changing the exit status.
     """
     match = NUMBERED_REPORT_NAME_RE.match(path.name)
     if match is None:
-        return []
+        return [
+            f"{display_path(path)}: non-standard report filename "
+            "(expected at-NNN-report.json)"
+        ]
     prefix = f"AT-{match.group(1)}-"
     foreign = sorted(
         {
@@ -343,6 +386,19 @@ def aggregate(
         for path, report in zip(sources, reports, strict=True)
         for warning in source_scope_warnings(path, report)
     ]
+    present_prd_nums = {
+        match.group(1)
+        for path in sources
+        if (match := NUMBERED_REPORT_NAME_RE.match(path.name)) is not None
+    }
+    for prd_num in sorted({at_id[3:6] for at_id in required_ids}):
+        if prd_num not in present_prd_nums and any(
+            at_id.startswith(f"AT-{prd_num}-") for at_id in cases_by_at
+        ):
+            scope_warnings.append(
+                f"missing at-{prd_num}-report.json for required AT-{prd_num}-* "
+                "IDs (supplied by other report files)"
+            )
 
     required = list(required_ids)
     acceptance_tests = [
@@ -415,7 +471,12 @@ def aggregate(
 
 def render(report: dict[str, Any]) -> str:
     """Render the combined report deterministically with a trailing newline."""
-    return json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    return (
+        json.dumps(
+            report, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False
+        )
+        + "\n"
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -466,8 +527,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FATAL: {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(render(combined), encoding="utf-8")
+    try:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(render(combined), encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        print(f"FATAL: unable to write output {args.output}: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
 
     summary = combined["summary"]
     print(f"Sources: {len(combined['sources'])} report(s)")
