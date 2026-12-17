@@ -768,3 +768,74 @@ def test_run_loop_ticks_until_interrupted(tmp_path: Path, monkeypatch: Any) -> N
     with pytest.raises(KeyboardInterrupt):
         scheduler.run()
     assert ticks == [1]
+
+
+def test_transient_usage_failure_skips_reevaluation_and_retains_jobs(
+    tmp_path: Path, session_factory: Any, monkeypatch: Any
+) -> None:
+    """F2 regression: a transient get_oauth_usage outage must not cancel
+    active jobs with a false reason nor re-anchor paused jobs into the past.
+
+    Reproduces the QA 3-tick scenario: tick 1 schedules two jobs, tick 2
+    raises KimiServerError, tick 3 restores usage. Jobs, anchors, and
+    notifications must remain unchanged across the outage.
+    """
+    active_id = "session_active_approaching"
+    paused_id = "session_paused_waiting"
+    session_factory(active_id, fixture="wire_active_with_quoted_tool_result.jsonl")
+    session_factory(paused_id, fixture="wire_quota_paused.jsonl")
+    kimi_dir = tmp_path / ".kimi-code"
+    kimi_dir.mkdir(parents=True, exist_ok=True)
+    (kimi_dir / "quota-roles.json").write_text(
+        json.dumps({active_id: "tdm", paused_id: "lead"})
+    )
+    windows = [
+        QuotaWindowUsage(QuotaType.FIVE_HOUR, 0.85, "2026-12-16T05:31:35Z", "limit5h"),
+    ]
+    calls = {"count": 0}
+
+    def _flaky_usage(_info: ServerInfo) -> list[QuotaWindowUsage]:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise KimiServerError("synthetic provider outage")
+        return windows
+
+    executor = FakeExecutor()
+    notifier = FakeNotifier()
+    scheduler = _make_scheduler(tmp_path, executor=executor, notifier=notifier)
+    scheduler._server_info = SERVER
+    monkeypatch.setattr(scheduler_module, "list_sessions", lambda _info: [])
+    monkeypatch.setattr(scheduler_module, "get_oauth_usage", _flaky_usage)
+    now = datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: now)
+
+    # Tick 1: one preventive job (active, 85%) + one paused job, both
+    # anchored at the provider reset in the future.
+    scheduler.tick()
+    registry = load_registry(scheduler.registry_path)
+    assert len(registry.jobs) == 2
+    assert len(notifier.scheduled) == 2
+    job_ids = set(registry.jobs)
+    anchors = {jid: registry.jobs[jid].scheduled_for for jid in job_ids}
+
+    # Tick 2: usage fetch fails transiently -> skip usage-dependent
+    # re-evaluation; retain jobs and provider-anchored reset_at.
+    scheduler.tick()
+    registry = load_registry(scheduler.registry_path)
+    assert set(registry.jobs) == job_ids
+    for jid in job_ids:
+        job = registry.jobs[jid]
+        assert job.status == ResumeStatus.SCHEDULED
+        assert job.scheduled_for == anchors[jid]
+        assert "cancel_reason" not in job.result
+    assert len(notifier.scheduled) == 2
+    assert executor.calls == []
+
+    # Tick 3: usage restored -> same jobs reactivated in place, no churn.
+    scheduler.tick()
+    registry = load_registry(scheduler.registry_path)
+    assert set(registry.jobs) == job_ids
+    for jid in job_ids:
+        assert registry.jobs[jid].status == ResumeStatus.SCHEDULED
+    assert len(notifier.scheduled) == 2
+    assert executor.calls == []

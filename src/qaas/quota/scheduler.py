@@ -403,17 +403,24 @@ class QuotaScheduler:
                 pending_interaction=pending,
             )
 
-    def _fetch_usage(self, registry: Registry) -> list[QuotaWindowUsage]:
-        """Fetch provider quota windows and persist a redacted usage snapshot."""
+    def _fetch_usage(self, registry: Registry) -> list[QuotaWindowUsage] | None:
+        """Fetch provider quota windows and persist a redacted usage snapshot.
+
+        Returns the provider windows, or ``None`` when usage is unavailable
+        (no server or a transient fetch failure). Callers must distinguish
+        ``None`` from an empty list: ``None`` means "skip usage-dependent
+        re-evaluation for this tick", while ``[]`` means "fetched
+        successfully and no window is near its limit".
+        """
         server = self._ensure_server()
         if server is None:
-            return []
+            return None
         try:
             windows = get_oauth_usage(server)
         except KimiServerError as exc:
             logger.warning("get_oauth_usage failed: %s", exc)
             self._server_info = None
-            return []
+            return None
         registry.usage = {
             window.source_key: {
                 "quota_type": window.quota_type.value,
@@ -721,6 +728,19 @@ class QuotaScheduler:
             )
             self._sync_sessions(registry)
             usage = self._fetch_usage(registry)
+            if usage is None:
+                # Provider usage is unavailable this tick (server down or
+                # transient fetch failure). Skip usage-dependent
+                # re-evaluation so active jobs are not cancelled with false
+                # reasons and paused jobs keep their provider-anchored
+                # reset_at; still run any already-due jobs, which were
+                # anchored by a previous successful fetch.
+                logger.warning(
+                    "quota usage unavailable; skipping re-evaluation this tick"
+                )
+                self._run_due_jobs(registry)
+                save_registry(registry, self.registry_path)
+                return
             now = self._utc_now()
 
             active_quota_ids: set[str] = set()
