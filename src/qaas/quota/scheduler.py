@@ -111,7 +111,7 @@ class QuotaScheduler:
             session_base_dir=session_base_dir,
             allowed_workspace_roots=self.allowed_workspace_roots,
         )
-        self.poll_interval_seconds = poll_interval_seconds
+        self.poll_interval_seconds = max(1.0, poll_interval_seconds)
         self.start_server = start_server
         self.role_map_path = role_map_path or (kimi_dir / "quota-roles.json")
         self.max_attempts = max(1, max_attempts)

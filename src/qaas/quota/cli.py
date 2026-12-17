@@ -43,7 +43,8 @@ def run(
     interval: float = typer.Option(
         60.0,
         "--interval",
-        help="Polling interval in seconds.",
+        min=1.0,
+        help="Polling interval in seconds (minimum 1.0).",
     ),
     start_server: bool = typer.Option(
         False,
