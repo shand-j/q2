@@ -16,6 +16,30 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_concurrent_conflicting_starts_persist_exactly_one_run",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_concurrent_identical_starts_all_succeed_with_single_run",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_direct_spi_status_rejects_cross_instance_identity",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_real_sqlite_sqlalchemy_store_concurrency_and_rollback",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_replay_terminal_failed_run_rejected_without_side_effects",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_start_payload_strictly_conforms_to_spi_schema",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_unit_components.py::test_inmemory_store_version_conflict_and_digest_guard",
           "outcome": "passed"
         },
@@ -29,13 +53,19 @@
         }
       ],
       "failed": 0,
-      "passed": 6,
+      "passed": 12,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/orchestration/test_at_003_01_idempotency_restart.py::test_duplicate_intent_and_worker_restart_during_approval_wait",
         "tests/unit/orchestration/test_at_003_01_idempotency_restart.py::test_idempotency_key_reuse_with_different_digest_fails_closed",
         "tests/unit/orchestration/test_at_003_01_idempotency_restart.py::test_worker_restart_mid_test_dispatch_produces_no_duplicate_side_effect",
+        "tests/unit/orchestration/test_review_regressions.py::test_concurrent_conflicting_starts_persist_exactly_one_run",
+        "tests/unit/orchestration/test_review_regressions.py::test_concurrent_identical_starts_all_succeed_with_single_run",
+        "tests/unit/orchestration/test_review_regressions.py::test_direct_spi_status_rejects_cross_instance_identity",
+        "tests/unit/orchestration/test_review_regressions.py::test_real_sqlite_sqlalchemy_store_concurrency_and_rollback",
+        "tests/unit/orchestration/test_review_regressions.py::test_replay_terminal_failed_run_rejected_without_side_effects",
+        "tests/unit/orchestration/test_review_regressions.py::test_start_payload_strictly_conforms_to_spi_schema",
         "tests/unit/orchestration/test_unit_components.py::test_inmemory_store_version_conflict_and_digest_guard",
         "tests/unit/orchestration/test_unit_components.py::test_state_concurrent_replay_and_cross_instance_submit",
         "tests/unit/orchestration/test_unit_components.py::test_state_machine_guards_and_idempotent_replay"
@@ -61,6 +91,14 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_test_execute_timeout_releases_vm_and_closes_shard",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_unit_components.py::test_ledger_lease_expiry_and_compensation_guards",
           "outcome": "passed"
         },
@@ -74,7 +112,7 @@
         }
       ],
       "failed": 0,
-      "passed": 7,
+      "passed": 9,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -82,6 +120,8 @@
         "tests/unit/orchestration/test_at_003_02_unknown_outcome.py::test_sandbox_timeout_after_apply_reconciles_by_original_identity",
         "tests/unit/orchestration/test_at_003_02_unknown_outcome.py::test_unknown_outcome_confirmed_not_applied_never_blindly_recreates",
         "tests/unit/orchestration/test_at_003_02_unknown_outcome.py::test_worker_restart_after_timeout_reconciles_without_duplicate",
+        "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
+        "tests/unit/orchestration/test_review_regressions.py::test_test_execute_timeout_releases_vm_and_closes_shard",
         "tests/unit/orchestration/test_unit_components.py::test_ledger_lease_expiry_and_compensation_guards",
         "tests/unit/orchestration/test_unit_components.py::test_reconciler_adopts_credentials_and_sweeps_dormant_capacity",
         "tests/unit/orchestration/test_unit_components.py::test_spi_health_status_and_missing_reconcile"
@@ -127,12 +167,40 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[security-QUARANTINED]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[unknown-REJECTED]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_failure_signature_normalizes_bare_hex_shard_ids",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_nonfinite_budgets_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_retry_edge_cases_attempt_source_and_metric",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_security_signal_halts_remaining_shards_and_cleans_up",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_unit_components.py::test_deterministic_backoff_and_telemetry_config",
           "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 10,
+      "passed": 17,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -145,6 +213,13 @@
         "tests/unit/orchestration/test_at_003_03_retry_budget.py::test_provider_throttle_and_transient_infra_retry_only_permitted_paths",
         "tests/unit/orchestration/test_at_003_03_retry_budget.py::test_repeated_repair_signature_stops_loop",
         "tests/unit/orchestration/test_at_003_03_retry_budget.py::test_throttle_ceiling_stops_without_exceeding_attempt_budget",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[security-QUARANTINED]",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[unknown-REJECTED]",
+        "tests/unit/orchestration/test_review_regressions.py::test_failure_signature_normalizes_bare_hex_shard_ids",
+        "tests/unit/orchestration/test_review_regressions.py::test_nonfinite_budgets_rejected",
+        "tests/unit/orchestration/test_review_regressions.py::test_retry_edge_cases_attempt_source_and_metric",
+        "tests/unit/orchestration/test_review_regressions.py::test_security_signal_halts_remaining_shards_and_cleans_up",
         "tests/unit/orchestration/test_unit_components.py::test_deterministic_backoff_and_telemetry_config"
       ]
     },
@@ -170,10 +245,18 @@
         {
           "nodeid": "tests/unit/orchestration/test_at_003_04_durable_wait.py::test_reconciler_backstop_recovers_stuck_expired_wait",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_expired_deadline_at_check_capacity_never_opens_wait",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_replay_dormant_capacity_uses_new_attempt_lineage",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 5,
+      "passed": 7,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -181,7 +264,9 @@
         "tests/unit/orchestration/test_at_003_04_durable_wait.py::test_approval_wait_deadline_follows_configured_reject_or_dormant_path[reject-REJECTED-REJECTED-False]",
         "tests/unit/orchestration/test_at_003_04_durable_wait.py::test_approval_wait_survives_worker_restart_without_holding_resources",
         "tests/unit/orchestration/test_at_003_04_durable_wait.py::test_capacity_wait_survives_restart_and_expires_to_failed_or_dormant",
-        "tests/unit/orchestration/test_at_003_04_durable_wait.py::test_reconciler_backstop_recovers_stuck_expired_wait"
+        "tests/unit/orchestration/test_at_003_04_durable_wait.py::test_reconciler_backstop_recovers_stuck_expired_wait",
+        "tests/unit/orchestration/test_review_regressions.py::test_expired_deadline_at_check_capacity_never_opens_wait",
+        "tests/unit/orchestration/test_review_regressions.py::test_replay_dormant_capacity_uses_new_attempt_lineage"
       ]
     },
     {
@@ -196,6 +281,62 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_cancel_dormant_run_succeeds_and_cleans_up",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[security-QUARANTINED]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[unknown-REJECTED]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_stopping_during_grace_avoids_kill",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_duplicate_cancel_after_workflow_close_is_idempotent",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_health_contract_version_and_malformed_claims_and_reviewers",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_orphans_remaining_excludes_healthy_active_resources",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_real_sqlite_sqlalchemy_store_concurrency_and_rollback",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_security_signal_halts_remaining_shards_and_cleans_up",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_term_to_kill_respects_grace_period",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_test_execute_timeout_releases_vm_and_closes_shard",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_ttl_sweep_does_not_kill_healthy_long_running_run",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_unit_components.py::test_hmac_bearer_authenticator_and_api_edges",
           "outcome": "passed"
         },
@@ -205,12 +346,26 @@
         }
       ],
       "failed": 0,
-      "passed": 4,
+      "passed": 18,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/orchestration/test_at_003_05_cancellation_cleanup.py::test_cancellation_stops_shards_terminates_work_and_leaves_zero_orphans",
         "tests/unit/orchestration/test_at_003_05_cancellation_cleanup.py::test_unauthorized_and_cross_instance_cancellation_rejected",
+        "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
+        "tests/unit/orchestration/test_review_regressions.py::test_cancel_dormant_run_succeeds_and_cleans_up",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[security-QUARANTINED]",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[unknown-REJECTED]",
+        "tests/unit/orchestration/test_review_regressions.py::test_command_stopping_during_grace_avoids_kill",
+        "tests/unit/orchestration/test_review_regressions.py::test_duplicate_cancel_after_workflow_close_is_idempotent",
+        "tests/unit/orchestration/test_review_regressions.py::test_health_contract_version_and_malformed_claims_and_reviewers",
+        "tests/unit/orchestration/test_review_regressions.py::test_orphans_remaining_excludes_healthy_active_resources",
+        "tests/unit/orchestration/test_review_regressions.py::test_real_sqlite_sqlalchemy_store_concurrency_and_rollback",
+        "tests/unit/orchestration/test_review_regressions.py::test_security_signal_halts_remaining_shards_and_cleans_up",
+        "tests/unit/orchestration/test_review_regressions.py::test_term_to_kill_respects_grace_period",
+        "tests/unit/orchestration/test_review_regressions.py::test_test_execute_timeout_releases_vm_and_closes_shard",
+        "tests/unit/orchestration/test_review_regressions.py::test_ttl_sweep_does_not_kill_healthy_long_running_run",
         "tests/unit/orchestration/test_unit_components.py::test_hmac_bearer_authenticator_and_api_edges",
         "tests/unit/orchestration/test_unit_components.py::test_orphan_reconciler_workflow_runs_sweeps"
       ]
