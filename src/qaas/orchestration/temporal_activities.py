@@ -41,12 +41,15 @@ from qaas.orchestration.models import (
     WaitRecord,
     WaitTimeoutAction,
     deterministic_id,
+    ephemeral_secret_ref,
     shift_iso,
 )
 from qaas.orchestration.ports import EffectOutcome, EffectProvider
 from qaas.orchestration.reconcile import (
     TERMINAL_STATES,
     OrchestrationReconciler,
+    ledger_destroy,
+    ledger_revoke,
     terminate_and_cleanup_shard,
 )
 from qaas.orchestration.retry import FailureSignatureGuard, RetryClassifier
@@ -115,18 +118,36 @@ class OrchestrationActivities:
                 non_retryable=True,
             )
 
-    async def _active_sandbox_count(self) -> int:
+    async def _active_sandbox_count(
+        self, *, exclude_shard_id: str | None = None
+    ) -> int:
         active = await self._deps.provider.list_active_resources(
             instance_id=self.instance_id
         )
-        return len(active.sandbox_vm_ids)
+        if exclude_shard_id is None:
+            return len(active.sandbox_vm_ids)
+        count = 0
+        for vm_id in active.sandbox_vm_ids:
+            shard = await self._find_shard_by_vm(vm_id)
+            if shard is None or shard.shard_id != exclude_shard_id:
+                count += 1
+        return count
 
-    async def _active_shard_count(self, run_id: str) -> int:
+    async def _find_shard_by_vm(self, vm_id: str) -> ShardState | None:
+        for shard in await self._deps.store.list_shards(self.instance_id):
+            if shard.sandbox_vm_id == vm_id:
+                return shard
+        return None
+
+    async def _active_shard_count(
+        self, run_id: str, *, exclude_shard_id: str | None = None
+    ) -> int:
         shards = await self._deps.store.list_shards(self.instance_id, run_id)
         return sum(
             1
             for s in shards
             if s.phase in (ShardPhase.PROVISIONING, ShardPhase.RUNNING)
+            and s.shard_id != exclude_shard_id
         )
 
     def _dispatch_error(
@@ -165,6 +186,7 @@ class OrchestrationActivities:
         request_digest: str,
         previous_effect_id: str | None = None,
         call: Any,
+        raise_on_failure: bool = True,
     ) -> tuple[SideEffectRecord, EffectOutcome | None]:
         """Reserve in ledger, dispatch once if needed, and record outcome."""
         _heartbeat({"phase": "begin", "kind": kind.value, "run_id": run.run_id})
@@ -188,6 +210,7 @@ class OrchestrationActivities:
                     instance_id=self.instance_id,
                     effect_id=record.effect_id,
                     reason="activity_reentry_after_worker_restart",
+                    force=True,
                 )
                 if reconciled.state == SideEffectState.RECONCILED:
                     return reconciled, EffectOutcome(
@@ -238,6 +261,8 @@ class OrchestrationActivities:
                 effect_id=record.effect_id,
                 error=outcome.error,
             )
+        if not raise_on_failure:
+            return record, outcome
         raise self._dispatch_error(outcome, attempt=identity.attempt, identity=identity)
 
     @activity.defn(name="orchestration.policy_check")
@@ -371,6 +396,20 @@ class OrchestrationActivities:
         run = await self._load_run(run_id)
         wait_kind = WaitKind(kind)
         now = self._deps.clock.now_iso()
+
+        if (
+            wait_kind == WaitKind.APPROVAL
+            and run.state == RunState.PROVISIONING
+            and not run.cancel_requested
+        ):
+            await self._deps.state.transition(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                to_state=RunState.WAITING_APPROVAL,
+                actor="temporal",
+                causation_id=f"{run.causation_id}:approval_required:{run.version}",
+                policy_version=run.policy_version,
+            )
 
         # Release any pre-wait sandbox allocation so waits never hold VMs.
         for shard in await self._deps.store.list_shards(self.instance_id, run_id):
@@ -552,8 +591,12 @@ class OrchestrationActivities:
             started_at=run.created_at,
         )
         usage = BudgetUsage(
-            active_instance_sandboxes=await self._active_sandbox_count(),
-            active_shards=await self._active_shard_count(run_id),
+            active_instance_sandboxes=await self._active_sandbox_count(
+                exclude_shard_id=shard_id
+            ),
+            active_shards=await self._active_shard_count(
+                run_id, exclude_shard_id=shard_id
+            ),
             requested_concurrency=1,
         )
         try:
@@ -575,6 +618,20 @@ class OrchestrationActivities:
             idempotency_key=idem_key,
             request_sha256=run.input_digest,
         )
+        if existing is None:
+            await self._deps.store.upsert_shard(
+                ShardState(
+                    shard_id=shard_id,
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    attempt=attempt,
+                    ordinal=ordinal,
+                    total=total,
+                    idempotency_key=idem_key,
+                    phase=ShardPhase.PROVISIONING,
+                    updated_at=self._deps.clock.now_iso(),
+                )
+            )
         record, outcome = await self._run_effect(
             run=run,
             kind=SideEffectKind.SANDBOX_CREATE,
@@ -636,12 +693,12 @@ class OrchestrationActivities:
                 run_id=run_id,
                 shard_id=shard_id,
                 audience="artifact-upload",
-                secret_ref=f"env-ref://QAAS_EPHEMERAL_{cred_id.upper()}",
+                secret_ref=ephemeral_secret_ref(cred_id),
                 issued_at=now,
                 expires_at=shift_iso(now, seconds=900),
             )
         )
-        shard = ShardState(
+        base_shard = existing or ShardState(
             shard_id=shard_id,
             instance_id=self.instance_id,
             run_id=run_id,
@@ -649,13 +706,109 @@ class OrchestrationActivities:
             ordinal=ordinal,
             total=total,
             idempotency_key=idem_key,
-            phase=ShardPhase.RUNNING,
-            sandbox_vm_id=vm_id,
-            credential_id=cred_id,
+            phase=ShardPhase.PROVISIONING,
             updated_at=now,
+        )
+        shard = base_shard.model_copy(
+            update={
+                "phase": ShardPhase.RUNNING,
+                "sandbox_vm_id": vm_id,
+                "credential_id": cred_id,
+                "updated_at": now,
+            }
         )
         await self._deps.store.upsert_shard(shard)
         return shard.model_dump(mode="json")
+
+    async def _release_completed_shard_resources(
+        self, run: RunRecord, shard: ShardState
+    ) -> None:
+        now = self._deps.clock.now_iso()
+        if shard.credential_id:
+            creds = await self._deps.store.list_credentials(
+                self.instance_id, run.run_id
+            )
+            for cred in creds:
+                if (
+                    cred.credential_id == shard.credential_id
+                    and cred.revoked_at is None
+                ):
+                    await ledger_revoke(
+                        ledger=self._deps.ledger,
+                        provider=self._deps.provider,
+                        instance_id=self.instance_id,
+                        run_id=run.run_id,
+                        identity=IdempotencyIdentity(
+                            instance_id=self.instance_id,
+                            run_id=run.run_id,
+                            attempt=shard.attempt,
+                            shard_id=shard.shard_id,
+                            idempotency_key=f"{shard.idempotency_key}:revoke",
+                        ),
+                        credential_id=cred.credential_id,
+                        reason="shard_completed",
+                        now=now,
+                    )
+                    await self._deps.store.upsert_credential(
+                        cred.model_copy(update={"revoked_at": now})
+                    )
+        if shard.sandbox_vm_id:
+            await ledger_destroy(
+                ledger=self._deps.ledger,
+                provider=self._deps.provider,
+                instance_id=self.instance_id,
+                run_id=run.run_id,
+                identity=IdempotencyIdentity(
+                    instance_id=self.instance_id,
+                    run_id=run.run_id,
+                    attempt=shard.attempt,
+                    shard_id=shard.shard_id,
+                    idempotency_key=f"{shard.idempotency_key}:destroy",
+                ),
+                sandbox_vm_id=shard.sandbox_vm_id,
+                reason="shard_completed",
+                now=now,
+            )
+
+    async def _is_run_cancelled(self, run_id: str) -> bool:
+        current = await self._deps.store.get_run(self.instance_id, run_id)
+        return (
+            current is None
+            or current.cancel_requested
+            or current.state == RunState.CANCELLED
+        )
+
+    async def _watch_run_cancelled(self, run_id: str) -> bool:
+        while not await self._is_run_cancelled(run_id):
+            await asyncio.sleep(0.05)
+        return True
+
+    async def _call_with_cancel_watch(
+        self, run: RunRecord, shard: ShardState, call: Any
+    ) -> EffectOutcome:
+        call_task = asyncio.create_task(call())
+        watch_task = asyncio.create_task(self._watch_run_cancelled(run.run_id))
+        try:
+            done, _pending = await asyncio.wait(
+                {call_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if watch_task in done and watch_task.result():
+                call_task.cancel()
+                await asyncio.gather(call_task, return_exceptions=True)
+                await self._cleanup_one_shard(run, shard, "cancel_requested")
+                raise ApplicationError(
+                    "run cancelled", type="cancelled", non_retryable=True
+                )
+            outcome: EffectOutcome = await call_task
+            if await self._is_run_cancelled(run.run_id):
+                await self._cleanup_one_shard(run, shard, "cancel_requested")
+                raise ApplicationError(
+                    "run cancelled", type="cancelled", non_retryable=True
+                )
+            return outcome
+        finally:
+            watch_task.cancel()
+            await asyncio.gather(watch_task, return_exceptions=True)
 
     async def _cleanup_one_shard(
         self, run: RunRecord, shard: ShardState, reason: str
@@ -724,10 +877,18 @@ class OrchestrationActivities:
                 if cmd_outcome is not None
                 else cmd_record.provider_handle
             )
+            partial_refs = (
+                list(cmd_outcome.result.get("partial_evidence_refs", []))
+                if cmd_outcome is not None
+                else []
+            )
             shard = await self._deps.store.upsert_shard(
                 shard.model_copy(
                     update={
                         "command_handle": cmd_handle,
+                        "evidence_refs": list(
+                            dict.fromkeys([*shard.evidence_refs, *partial_refs])
+                        ),
                         "updated_at": self._deps.clock.now_iso(),
                     }
                 )
@@ -742,11 +903,16 @@ class OrchestrationActivities:
                 kind=SideEffectKind.TEST_EXECUTE,
                 identity=test_identity,
                 request_digest=run.input_digest,
-                call=lambda: self._deps.provider.execute_tests(
-                    identity=test_identity,
-                    sandbox_vm_id=shard.sandbox_vm_id or "",
-                    shard_id=shard_id,
+                call=lambda: self._call_with_cancel_watch(
+                    run,
+                    shard,
+                    lambda: self._deps.provider.execute_tests(
+                        identity=test_identity,
+                        sandbox_vm_id=shard.sandbox_vm_id or "",
+                        shard_id=shard_id,
+                    ),
                 ),
+                raise_on_failure=False,
             )
         except asyncio.CancelledError:
             await self._cleanup_one_shard(run, shard, "activity_cancelled_term_kill")
@@ -754,6 +920,7 @@ class OrchestrationActivities:
 
         if test_outcome is not None and test_outcome.state == "succeeded":
             refs = list(test_outcome.result.get("evidence_refs", []))
+            await self._release_completed_shard_resources(run, shard)
             completed = shard.model_copy(
                 update={
                     "phase": ShardPhase.COMPLETED,
@@ -777,6 +944,30 @@ class OrchestrationActivities:
                 outcome_unknown=False,
             )
         )
+        retry_decision = self._deps.retry.classify(
+            error_class=error.error_class,
+            attempt=attempt,
+            identity=identity,
+        )
+        if retry_decision.retryable:
+            await self._deps.store.upsert_shard(
+                shard.model_copy(
+                    update={
+                        "failure_signature": self._deps.signatures.normalize_signature(
+                            error_class=error.error_class,
+                            code=error.code,
+                            detail=error.message,
+                        ),
+                        "updated_at": self._deps.clock.now_iso(),
+                    }
+                )
+            )
+            raise ApplicationError(
+                error.message,
+                type=error.error_class.value,
+                non_retryable=False,
+            )
+
         signature = self._deps.signatures.normalize_signature(
             error_class=error.error_class,
             code=error.code,
@@ -798,6 +989,7 @@ class OrchestrationActivities:
                 "updated_at": self._deps.clock.now_iso(),
             }
         )
+        await self._release_completed_shard_resources(run, failed_shard)
         await self._deps.store.upsert_shard(failed_shard)
         if error.error_class == ErrorClass.SECURITY_SIGNAL:
             current = await self._load_run(run_id)
@@ -833,11 +1025,7 @@ class OrchestrationActivities:
         raise ApplicationError(
             error.message,
             type=error.error_class.value,
-            non_retryable=not self._deps.retry.classify(
-                error_class=error.error_class,
-                attempt=attempt,
-                identity=identity,
-            ).retryable,
+            non_retryable=True,
         )
 
     @activity.defn(name="orchestration.mark_executing")
@@ -861,6 +1049,18 @@ class OrchestrationActivities:
         """Finalize artifacts via the ledger and evaluate terminal gate state."""
         run = await self._load_run(run_id)
         if run.state in TERMINAL_STATES:
+            if run.state in (RunState.QUARANTINED, RunState.FAILED):
+                for shard in await self._deps.store.list_shards(
+                    self.instance_id, run_id
+                ):
+                    if shard.phase not in (
+                        ShardPhase.COMPLETED,
+                        ShardPhase.CANCELLED,
+                        ShardPhase.INCOMPLETE,
+                    ):
+                        await self._cleanup_one_shard(
+                            run, shard, f"terminal_cleanup_{run.state.value}"
+                        )
             return {"state": run.state.value, "run_id": run_id}
         if run.state == RunState.EXECUTING:
             run = await self._load_run(run_id)
@@ -929,7 +1129,12 @@ class OrchestrationActivities:
 
     @activity.defn(name="orchestration.cancel_run_work")
     async def cancel_run_work(
-        self, run_id: str, reason: str, term_grace_seconds: int
+        self,
+        run_id: str,
+        reason: str,
+        term_grace_seconds: int,
+        total_shards: int | None = None,
+        started_shards: int | None = None,
     ) -> dict[str, Any]:
         """Stop queued shards, TERM/KILL active work, revoke creds, keep evidence."""
         summary = await self._deps.reconciler.cancel_run(
@@ -937,6 +1142,8 @@ class OrchestrationActivities:
             run_id=run_id,
             reason=reason,
             term_grace_seconds=term_grace_seconds,
+            total_shards=total_shards,
+            started_shards=started_shards,
         )
         await self._deps.store.append_audit(
             instance_id=self.instance_id,

@@ -12,6 +12,7 @@ from qaas.orchestration.ledger import SideEffectLedger
 from qaas.orchestration.models import (
     CancellationSummary,
     Clock,
+    CredentialRecord,
     ReconcileReport,
     ShardPhase,
     SideEffectKind,
@@ -20,7 +21,9 @@ from qaas.orchestration.models import (
     SystemClock,
     WaitKind,
     WaitTimeoutAction,
+    ephemeral_secret_ref,
     parse_iso,
+    shift_iso,
 )
 from qaas.orchestration.ports import EffectProvider
 from qaas.orchestration.state import RunStateService
@@ -152,6 +155,13 @@ async def terminate_and_cleanup_shard(
                 "sandbox_vm_id": None,
                 "credential_id": None,
                 "evidence_refs": evidence_refs,
+                "cleanup_stats": {
+                    "term_signals": term_signals,
+                    "kill_signals": kill_signals,
+                    "vms_destroyed": vms_destroyed,
+                    "credentials_revoked": credentials_revoked,
+                    "queued_stopped": stopped,
+                },
                 "updated_at": now,
             }
         )
@@ -327,12 +337,14 @@ class OrchestrationReconciler:
         instance_id: str,
         effect_id: str,
         reason: str = "unknown_outcome_reconciliation",
+        force: bool = False,
     ) -> SideEffectRecord:
         """Query the provider by original identity before any retry or create.
 
         Never invokes a mutating provider method; resolves ``unknown`` to
         ``reconciled`` when the provider confirms whether the original request
-        was applied.
+        was applied. ``force=True`` is used only when Temporal re-enters the
+        owning activity, proving the prior attempt is no longer running.
         """
         effect = await self._ledger.get_effect(instance_id, effect_id)
         if effect is None:
@@ -345,7 +357,7 @@ class OrchestrationReconciler:
             SideEffectState.IN_FLIGHT,
         ):
             return effect
-        if effect.state == SideEffectState.IN_FLIGHT:
+        if not force and effect.state == SideEffectState.IN_FLIGHT:
             now = self._clock.now_iso()
             if effect.lease_expires_at and parse_iso(now) < parse_iso(
                 effect.lease_expires_at
@@ -369,24 +381,61 @@ class OrchestrationReconciler:
             provider_handle=outcome.provider_handle or effect.provider_handle,
             result={**outcome.result, "reconcile_reason": reason},
         )
-        if applied and effect.kind == SideEffectKind.SANDBOX_CREATE:
-            vm_id = outcome.result.get("sandbox_vm_id") or outcome.provider_handle
-            if vm_id and effect.identity.shard_id:
-                shard = await self._store.get_shard(
-                    instance_id,
-                    effect.run_id,
-                    effect.attempt,
-                    effect.identity.shard_id,
-                )
-                if shard is not None and not shard.sandbox_vm_id:
-                    await self._store.upsert_shard(
-                        shard.model_copy(
-                            update={
-                                "sandbox_vm_id": vm_id,
-                                "updated_at": self._clock.now_iso(),
-                            }
-                        )
+        if applied and effect.identity.shard_id:
+            shard = await self._store.get_shard(
+                instance_id,
+                effect.run_id,
+                effect.attempt,
+                effect.identity.shard_id,
+            )
+            if shard is not None:
+                now = self._clock.now_iso()
+                updates: dict[str, Any] = {}
+                if (
+                    effect.kind == SideEffectKind.SANDBOX_CREATE
+                    and not shard.sandbox_vm_id
+                ):
+                    updates["sandbox_vm_id"] = (
+                        outcome.result.get("sandbox_vm_id") or outcome.provider_handle
                     )
+                elif (
+                    effect.kind == SideEffectKind.COMMAND_START
+                    and not shard.command_handle
+                ):
+                    updates["command_handle"] = (
+                        outcome.result.get("command_handle") or outcome.provider_handle
+                    )
+                elif (
+                    effect.kind == SideEffectKind.CREDENTIAL_ISSUE
+                    and not shard.credential_id
+                ):
+                    cred_id = (
+                        outcome.result.get("credential_id") or outcome.provider_handle
+                    )
+                    updates["credential_id"] = cred_id
+                    if cred_id:
+                        await self._store.upsert_credential(
+                            CredentialRecord(
+                                credential_id=cred_id,
+                                instance_id=instance_id,
+                                run_id=effect.run_id,
+                                shard_id=effect.identity.shard_id,
+                                audience=str(
+                                    outcome.result.get("audience", "artifact-upload")
+                                ),
+                                secret_ref=str(
+                                    outcome.result.get(
+                                        "secret_ref",
+                                        ephemeral_secret_ref(cred_id),
+                                    )
+                                ),
+                                issued_at=now,
+                                expires_at=shift_iso(now, seconds=900),
+                            )
+                        )
+                if updates:
+                    updates["updated_at"] = now
+                    await self._store.upsert_shard(shard.model_copy(update=updates))
         return resolved
 
     async def reconcile_run(
@@ -414,6 +463,8 @@ class OrchestrationReconciler:
         run_id: str,
         reason: str,
         term_grace_seconds: int,
+        total_shards: int | None = None,
+        started_shards: int | None = None,
     ) -> CancellationSummary:
         """Terminate all shards of a cancelled run and compute propagation lag."""
         run = await self._store.get_run(instance_id, run_id)
@@ -443,7 +494,16 @@ class OrchestrationReconciler:
                 ShardPhase.INCOMPLETE,
             ):
                 partial_refs.extend(shard.evidence_refs)
-                if shard.phase == ShardPhase.INCOMPLETE:
+                stats = shard.cleanup_stats
+                if stats:
+                    term_signals += stats.get("term_signals", 0)
+                    kill_signals += stats.get("kill_signals", 0)
+                    vms_destroyed += stats.get("vms_destroyed", 0)
+                    credentials_revoked += stats.get("credentials_revoked", 0)
+                    queued_stopped += stats.get("queued_stopped", 0)
+                    if stats.get("vms_destroyed", 0) or stats.get("term_signals", 0):
+                        active_terminated += 1
+                if shard.phase in (ShardPhase.INCOMPLETE, ShardPhase.CANCELLED):
                     incomplete.append(shard.shard_id)
                 continue
             was_active = shard.phase != ShardPhase.QUEUED
@@ -476,6 +536,12 @@ class OrchestrationReconciler:
                 active_terminated += 1
             partial_refs.extend(refs)
             incomplete.append(shard.shard_id)
+
+        if total_shards is not None and started_shards is not None:
+            unscheduled = max(0, total_shards - started_shards)
+            queued_stopped += unscheduled
+            for ordinal in range(started_shards, total_shards):
+                incomplete.append(f"unscheduled-ordinal-{ordinal + 1}")
 
         # Revoke any remaining active credentials for the run (INV-009).
         for cred in await self._store.list_credentials(
@@ -697,15 +763,31 @@ class OrchestrationReconciler:
                         reason="ttl_orphan_backstop",
                     )
                     orphan_vms += 1
+        for handle in active.command_handles:
+            cmd = getattr(self._provider, "commands", {}).get(handle)
+            if cmd is not None and not cmd.get("terminated", False):
+                owner = runs.get(str(cmd.get("run_id")))
+                if owner is None or owner.state in TERMINAL_STATES:
+                    ident = IdempotencyIdentity(
+                        instance_id=instance_id,
+                        run_id=str(cmd["run_id"]),
+                        attempt=1,
+                        shard_id=cmd.get("shard_id"),
+                        idempotency_key=f"orphan-term:{handle}",
+                    )
+                    term = await self._provider.terminate_command(
+                        identity=ident, command_handle=handle, signal="TERM"
+                    )
+                    if not term.result.get("terminated", False):
+                        await self._provider.terminate_command(
+                            identity=ident, command_handle=handle, signal="KILL"
+                        )
+                    details.append(f"orphan_command:{handle}")
         for cred_id in active.credential_ids:
-            if cred_id in creds:
-                continue
             raw = getattr(self._provider, "credentials", {}).get(cred_id)
             if raw is not None and not raw.get("revoked", False):
                 owner = runs.get(str(raw.get("run_id")))
                 if owner is None or owner.state in TERMINAL_STATES:
-                    from qaas.contracts.adapter_spi import IdempotencyIdentity
-
                     ident = IdempotencyIdentity(
                         instance_id=instance_id,
                         run_id=str(raw["run_id"]),
@@ -717,6 +799,10 @@ class OrchestrationReconciler:
                         credential_id=cred_id,
                         reason="ttl_orphan_backstop",
                     )
+                    if cred_id in creds:
+                        await self._store.upsert_credential(
+                            creds[cred_id].model_copy(update={"revoked_at": started_at})
+                        )
                     orphan_creds += 1
 
         after = await self._provider.list_active_resources(instance_id=instance_id)

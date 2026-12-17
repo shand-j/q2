@@ -115,7 +115,10 @@ class BudgetEnforcer:
             ):
                 exhausted.append("instance_sandbox_concurrency")
         if limits.campaign is not None:
-            if usage.campaign_runs > limits.campaign.max_runs:
+            if (
+                usage.campaign_runs + usage.requested_campaign_runs
+                > limits.campaign.max_runs
+            ):
                 exhausted.append("campaign_runs")
             if (
                 usage.campaign_spend_usd + usage.requested_model_spend_usd

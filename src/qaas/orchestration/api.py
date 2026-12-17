@@ -223,7 +223,11 @@ def _error_response(exc: Exception) -> JSONResponse:
         status = 400
     else:
         status = 500
-    code = getattr(exc, "code", "internal_error")
+    code = (
+        "contract_validation_failed"
+        if isinstance(exc, ValidationError)
+        else getattr(exc, "code", "internal_error")
+    )
     return JSONResponse(
         status_code=status,
         content={"error": {"code": code, "message": str(exc)[:512]}},

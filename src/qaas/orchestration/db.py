@@ -220,6 +220,9 @@ class OrchestrationShardRow(Base):
     classification: Mapped[str | None] = mapped_column(String(48), nullable=True)
     failure_signature: Mapped[str | None] = mapped_column(Text, nullable=True)
     repair_iteration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cleanup_stats: Mapped[dict[str, int]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
@@ -933,6 +936,7 @@ def _shard_from_row(row: OrchestrationShardRow) -> ShardState:
         ),
         failure_signature=row.failure_signature,
         repair_iteration=row.repair_iteration,
+        cleanup_stats=dict(row.cleanup_stats or {}),
         updated_at=row.updated_at,
     )
 
@@ -1346,6 +1350,7 @@ class SqlAlchemyOrchestrationStore:
             )
             row.failure_signature = shard.failure_signature
             row.repair_iteration = shard.repair_iteration
+            row.cleanup_stats = dict(shard.cleanup_stats)
             row.updated_at = shard.updated_at
             return shard
 

@@ -84,18 +84,28 @@ class WorkflowStarter(Protocol):
 class TemporalClientWorkflowStarter:
     """Live Temporal client workflow starter for Railway deployment."""
 
-    def __init__(self, client: Any, *, task_queue: str = "qaas-orchestration") -> None:
+    def __init__(
+        self,
+        client: Any,
+        *,
+        task_queue: str = "qaas-orchestration",
+        task_timeout_seconds: float = 5.0,
+    ) -> None:
         """Initialize with a connected ``temporalio.client.Client``."""
         self._client = client
         self._task_queue = task_queue
+        self._task_timeout_seconds = task_timeout_seconds
 
     async def start(self, inp: RunWorkflowInput) -> bool:
         """Start ``DeterministicRunWorkflow`` idempotently on the task queue."""
+        from datetime import timedelta
+
         return await ensure_workflow_started(
             self._client,
             workflow_id=workflow_id_for(inp.instance_id, inp.run_id),
             task_queue=self._task_queue,
             inp=inp,
+            task_timeout=timedelta(seconds=self._task_timeout_seconds),
         )
 
     async def signal(self, workflow_id: str, name: str, *args: Any) -> None:
@@ -143,8 +153,11 @@ def build_workflow_input(
     capacity_timeout_seconds: int = 300,
     approval_on_timeout: str = "reject",
     capacity_on_timeout: str = "reject",
+    shard_count: int | None = None,
+    max_concurrent_shards: int | None = None,
 ) -> RunWorkflowInput:
     """Construct deterministic workflow input from a durable run."""
+    ceiling = spec.resources.resolved_shard_limit
     return RunWorkflowInput(
         instance_id=run.instance_id,
         run_id=run.run_id,
@@ -152,8 +165,8 @@ def build_workflow_input(
         policy_version=run.policy_version,
         input_digest=run.input_digest,
         attempt=1,
-        shard_count=max(1, spec.resources.resolved_shard_limit),
-        max_concurrent_shards=spec.resources.resolved_shard_limit,
+        shard_count=max(1, shard_count or ceiling),
+        max_concurrent_shards=min(max(1, max_concurrent_shards or ceiling), ceiling),
         require_approval=require_approval,
         approval_timeout_seconds=approval_timeout_seconds,
         capacity_timeout_seconds=capacity_timeout_seconds,
@@ -305,6 +318,16 @@ class TemporalOrchestrationService:
                 capacity_on_timeout=str(
                     request.payload.get("capacity_on_timeout", "reject")
                 ),
+                shard_count=(
+                    int(request.payload["shard_count"])
+                    if request.payload.get("shard_count") is not None
+                    else None
+                ),
+                max_concurrent_shards=(
+                    int(request.payload["max_concurrent_shards"])
+                    if request.payload.get("max_concurrent_shards") is not None
+                    else None
+                ),
             )
             inp.attempt = identity.attempt
             await self.workflow_starter.start(inp)
@@ -360,6 +383,9 @@ class TemporalOrchestrationService:
     ) -> OperationResult:
         """Persist cancellation first, then signal active work to terminate."""
         check_adapter_version(request.contract_version)
+        if request.identity.instance_id != self.instance_id:
+            msg = "cancel request identity crosses instance boundary"
+            raise CrossInstanceAccessError(msg)
         run = await assert_instance_owned(
             self.store, self.instance_id, request.identity.run_id
         )
@@ -449,14 +475,16 @@ class TemporalOrchestrationService:
             updated = run.model_copy(update={"dormant": False, "dormant_reason": None})
             await self.store.save_run(updated, expected_version=run.version)
             if run.state == RunState.WAITING_CAPACITY:
-                if isinstance(self.workflow_starter, LocalWorkflowStarter):
-                    await self.activities.resolve_wait(
-                        run_id, "capacity", "granted", caller, False
-                    )
-                else:
-                    await self.workflow_starter.signal(
-                        workflow_id_for(self.instance_id, run_id), "capacity_granted"
-                    )
+                await self.activities.resolve_wait(
+                    run_id, "capacity", "granted", caller, False
+                )
+                inp = build_workflow_input(updated, spec, require_approval=False)
+                inp.causation_id = causation_id
+                await self.workflow_starter.start(inp)
+            elif run.state == RunState.WAITING_APPROVAL:
+                inp = build_workflow_input(updated, spec, require_approval=True)
+                inp.causation_id = causation_id
+                await self.workflow_starter.start(inp)
         elif run.state == RunState.FAILED:
             inp = build_workflow_input(run, spec)
             inp.causation_id = causation_id

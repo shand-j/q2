@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol
 
 from pydantic import Field
@@ -200,7 +201,13 @@ class DeterministicFakeProvider:
         self.product_failure_shards: set[str] = set()
         self.test_failure_shards: set[str] = set()
         self.security_signal_shards: set[str] = set()
+        self.product_failure_all = False
+        self.test_failure_all = False
+        self.security_signal_all = False
         self.ignore_term = False
+        self.ignore_term_shards: set[str] = set()
+        self.before_execute_hook: Callable[[str], Awaitable[None]] | None = None
+        self.peak_active_sandboxes = 0
 
     @staticmethod
     def _key(identity: IdempotencyIdentity, kind: SideEffectKind) -> tuple[str, ...]:
@@ -297,6 +304,12 @@ class DeterministicFakeProvider:
             "destroyed": False,
             "issued_at_monotonic": 0.0,
         }
+        active_now = sum(
+            1
+            for vm in self.sandboxes.values()
+            if vm["instance_id"] == identity.instance_id and not vm["destroyed"]
+        )
+        self.peak_active_sandboxes = max(self.peak_active_sandboxes, active_now)
         return self._finish(
             identity,
             SideEffectKind.SANDBOX_CREATE,
@@ -326,7 +339,13 @@ class DeterministicFakeProvider:
         if transient is not None:
             return transient
         self.credential_issue_calls += 1
-        cred_id = f"cred-{self.credential_issue_calls:04d}"
+        cred_id = deterministic_id(
+            "credential",
+            identity.instance_id,
+            identity.run_id,
+            str(identity.attempt),
+            shard_id,
+        )
         self.credentials[cred_id] = {
             "instance_id": identity.instance_id,
             "run_id": identity.run_id,
@@ -392,7 +411,12 @@ class DeterministicFakeProvider:
             EffectOutcome(
                 state="succeeded",
                 provider_handle=handle,
-                result={"command_handle": handle},
+                result={
+                    "command_handle": handle,
+                    "partial_evidence_refs": [
+                        f"s3://artifacts/{identity.run_id}/{identity.shard_id}/stdout.partial.log"
+                    ],
+                },
             ),
         )
 
@@ -410,8 +434,10 @@ class DeterministicFakeProvider:
         transient = self._maybe_transient(SideEffectKind.TEST_EXECUTE)
         if transient is not None:
             return transient
+        if self.before_execute_hook is not None:
+            await self.before_execute_hook(shard_id)
         self.test_execute_calls += 1
-        if shard_id in self.security_signal_shards:
+        if self.security_signal_all or shard_id in self.security_signal_shards:
             return self._finish(
                 identity,
                 SideEffectKind.TEST_EXECUTE,
@@ -421,7 +447,7 @@ class DeterministicFakeProvider:
                     "default-deny egress firewall blocked forbidden destination",
                 ),
             )
-        if shard_id in self.product_failure_shards:
+        if self.product_failure_all or shard_id in self.product_failure_shards:
             return self._finish(
                 identity,
                 SideEffectKind.TEST_EXECUTE,
@@ -431,7 +457,7 @@ class DeterministicFakeProvider:
                     "verified product behavior defect reproduced",
                 ),
             )
-        if shard_id in self.test_failure_shards:
+        if self.test_failure_all or shard_id in self.test_failure_shards:
             return self._finish(
                 identity,
                 SideEffectKind.TEST_EXECUTE,
@@ -532,7 +558,10 @@ class DeterministicFakeProvider:
         cmd["signals"].append(signal)
         if signal == "TERM":
             self.term_signals += 1
-            if not self.ignore_term:
+            stubborn = self.ignore_term or (
+                cmd.get("shard_id") in self.ignore_term_shards
+            )
+            if not stubborn:
                 cmd["terminated"] = True
         else:
             self.kill_signals += 1

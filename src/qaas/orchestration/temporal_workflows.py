@@ -84,12 +84,9 @@ class DeterministicRunWorkflow:
 
     @workflow.signal(name="cancel")
     def cancel(self, reason: str) -> None:
-        """Request cancellation and immediately stop in-flight shard waits."""
+        """Stop scheduling new shards; active activities observe durable cancel."""
         self._cancel_requested = True
         self._cancel_reason = reason
-        for task in self._pool.tasks:
-            if not task.done():
-                task.cancel()
 
     @workflow.signal(name="approve")
     def approve(self, approver: str) -> None:
@@ -145,6 +142,8 @@ class DeterministicRunWorkflow:
                 inp.run_id,
                 self._cancel_reason,
                 10,
+                inp.shard_count,
+                self._started_shards,
             ],
             start_to_close_timeout=timedelta(seconds=60),
             retry_policy=RetryPolicy(maximum_attempts=3),
@@ -215,6 +214,61 @@ class DeterministicRunWorkflow:
             return run_state
         return None
 
+    async def _wait_for_capacity(self, inp: RunWorkflowInput) -> str:
+        if self._is_cancelled():
+            return "CANCELLED"
+        self._stage = "waiting_capacity"
+        try:
+            await workflow.wait_condition(
+                lambda: self._capacity_granted or self._is_cancelled(),
+                timeout=timedelta(seconds=inp.capacity_timeout_seconds),
+            )
+            resumed = True
+        except TimeoutError:
+            resumed = False
+        if self._is_cancelled():
+            return "CANCELLED"
+        return cast(
+            "str",
+            await workflow.execute_activity(
+                "orchestration.resolve_wait",
+                args=[
+                    inp.run_id,
+                    "capacity",
+                    "granted" if self._capacity_granted else "expired",
+                    "caller" if self._capacity_granted else "timer",
+                    not resumed,
+                ],
+                start_to_close_timeout=timedelta(seconds=30),
+            ),
+        )
+
+    async def _wait_for_approval(self, inp: RunWorkflowInput) -> str:
+        if self._is_cancelled():
+            return "CANCELLED"
+        self._stage = "waiting_approval"
+        try:
+            await workflow.wait_condition(
+                lambda: (
+                    self._get_approval_decision() is not None or self._is_cancelled()
+                ),
+                timeout=timedelta(seconds=inp.approval_timeout_seconds),
+            )
+            decided = True
+        except TimeoutError:
+            decided = False
+        if self._is_cancelled():
+            return "CANCELLED"
+        decision, approver = self._get_approval_decision() or ("expired", "timer")
+        return cast(
+            "str",
+            await workflow.execute_activity(
+                "orchestration.resolve_wait",
+                args=[inp.run_id, "approval", decision, approver, not decided],
+                start_to_close_timeout=timedelta(seconds=30),
+            ),
+        )
+
     @workflow.run
     async def run(self, inp: RunWorkflowInput) -> dict[str, Any]:
         """Execute policy check, durable waits, bounded shards, and evaluation."""
@@ -231,84 +285,54 @@ class DeterministicRunWorkflow:
         if self._is_cancelled():
             return await self._cancel_cleanup(inp)
 
-        self._stage = "capacity_check"
-        granted = await workflow.execute_activity(
-            "orchestration.check_capacity",
-            args=[inp.run_id, inp.attempt],
-            start_to_close_timeout=timedelta(seconds=30),
-            retry_policy=self._transient_retry_policy(),
-        )
-        if not granted:
-            await workflow.execute_activity(
-                "orchestration.open_wait",
-                args=[
-                    inp.run_id,
-                    "capacity",
-                    inp.capacity_timeout_seconds,
-                    inp.capacity_on_timeout,
-                    "PROVISIONING",
-                ],
-                start_to_close_timeout=timedelta(seconds=30),
-            )
-            self._stage = "waiting_capacity"
-            try:
-                await workflow.wait_condition(
-                    lambda: self._capacity_granted or self._is_cancelled(),
-                    timeout=timedelta(seconds=inp.capacity_timeout_seconds),
+        if state in ("POLICY_CHECKED", "WAITING_CAPACITY"):
+            self._stage = "capacity_check"
+            should_wait = state == "WAITING_CAPACITY"
+            if state == "POLICY_CHECKED":
+                granted = await workflow.execute_activity(
+                    "orchestration.check_capacity",
+                    args=[inp.run_id, inp.attempt],
+                    start_to_close_timeout=timedelta(seconds=30),
+                    retry_policy=self._transient_retry_policy(),
                 )
-                resumed = True
-            except TimeoutError:
-                resumed = False
-            if self._is_cancelled():
-                return await self._cancel_cleanup(inp)
-            state = await workflow.execute_activity(
-                "orchestration.resolve_wait",
-                args=[
-                    inp.run_id,
-                    "capacity",
-                    "granted" if self._capacity_granted else "expired",
-                    "caller" if self._capacity_granted else "timer",
-                    not resumed,
-                ],
-                start_to_close_timeout=timedelta(seconds=30),
-            )
-            if state in ("FAILED", "DORMANT", "CANCELLED"):
-                self._stage = state
-                return {"state": state, "run_id": inp.run_id}
+                if not granted:
+                    await workflow.execute_activity(
+                        "orchestration.open_wait",
+                        args=[
+                            inp.run_id,
+                            "capacity",
+                            inp.capacity_timeout_seconds,
+                            inp.capacity_on_timeout,
+                            "PROVISIONING",
+                        ],
+                        start_to_close_timeout=timedelta(seconds=30),
+                    )
+                    should_wait = True
+            if should_wait:
+                state = await self._wait_for_capacity(inp)
+                if state == "CANCELLED":
+                    return await self._cancel_cleanup(inp)
+                if state in ("FAILED", "DORMANT"):
+                    self._stage = state
+                    return {"state": state, "run_id": inp.run_id}
 
-        if inp.require_approval:
-            await workflow.execute_activity(
-                "orchestration.open_wait",
-                args=[
-                    inp.run_id,
-                    "approval",
-                    inp.approval_timeout_seconds,
-                    inp.approval_on_timeout,
-                    "PROVISIONING",
-                ],
-                start_to_close_timeout=timedelta(seconds=30),
-            )
-            self._stage = "waiting_approval"
-            try:
-                await workflow.wait_condition(
-                    lambda: (
-                        self._get_approval_decision() is not None
-                        or self._is_cancelled()
-                    ),
-                    timeout=timedelta(seconds=inp.approval_timeout_seconds),
+        if inp.require_approval or state == "WAITING_APPROVAL":
+            if state != "WAITING_APPROVAL":
+                await workflow.execute_activity(
+                    "orchestration.open_wait",
+                    args=[
+                        inp.run_id,
+                        "approval",
+                        inp.approval_timeout_seconds,
+                        inp.approval_on_timeout,
+                        "PROVISIONING",
+                    ],
+                    start_to_close_timeout=timedelta(seconds=30),
                 )
-                decided = True
-            except TimeoutError:
-                decided = False
-            if self._is_cancelled():
+            state = await self._wait_for_approval(inp)
+            if state == "CANCELLED":
                 return await self._cancel_cleanup(inp)
-            decision, approver = self._get_approval_decision() or ("expired", "timer")
-            state = await workflow.execute_activity(
-                "orchestration.resolve_wait",
-                args=[inp.run_id, "approval", decision, approver, not decided],
-                start_to_close_timeout=timedelta(seconds=30),
-            )
-            if state in ("REJECTED", "FAILED", "DORMANT", "CANCELLED"):
+            if state in ("REJECTED", "FAILED", "DORMANT"):
                 self._stage = state
                 return {"state": state, "run_id": inp.run_id}
 
@@ -371,6 +395,7 @@ async def ensure_workflow_started(
     workflow_id: str,
     task_queue: str,
     inp: RunWorkflowInput,
+    task_timeout: timedelta = timedelta(seconds=5),
 ) -> bool:
     """Start ``DeterministicRunWorkflow`` idempotently by deterministic ID.
 
@@ -383,6 +408,7 @@ async def ensure_workflow_started(
             inp,
             id=workflow_id,
             task_queue=task_queue,
+            task_timeout=task_timeout,
         )
     except WorkflowAlreadyStartedError:
         return False

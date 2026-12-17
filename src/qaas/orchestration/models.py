@@ -69,6 +69,12 @@ def deterministic_id(*parts: object) -> str:
     return str(uuid5(NAMESPACE_URL, name))
 
 
+def ephemeral_secret_ref(credential_id: str) -> str:
+    """Return the ``env-ref://`` binding name for an ephemeral credential."""
+    compact = credential_id.replace("-", "").upper()
+    return f"env-ref://QAAS_EPHEMERAL_{compact}"
+
+
 class SideEffectKind(StrEnum):
     """External effect classes owned by Temporal activities (FR-003-03)."""
 
@@ -275,6 +281,7 @@ class BudgetUsage(ContractModel):
     requested_tokens: JsonInt = Field(default=0, ge=0)
     requested_model_spend_usd: float = Field(default=0.0, ge=0, strict=True)
     requested_concurrency: JsonInt = Field(default=1, ge=1)
+    requested_campaign_runs: JsonInt = Field(default=0, ge=0)
 
 
 class BudgetDecision(ContractModel):
@@ -318,6 +325,7 @@ class ShardState(ContractModel):
     classification: ShardStatus | None = None
     failure_signature: str | None = None
     repair_iteration: JsonInt = Field(default=0, ge=0)
+    cleanup_stats: dict[str, int] = Field(default_factory=dict)
     updated_at: UtcTimestamp
 
 
@@ -432,6 +440,7 @@ __all__ = [
     "WaitRecord",
     "WaitTimeoutAction",
     "deterministic_id",
+    "ephemeral_secret_ref",
     "parse_iso",
     "shift_iso",
     "to_utc_iso",
