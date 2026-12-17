@@ -1,10 +1,20 @@
-"""Inspection of Kimi single-writer session locks and live process identity."""
+"""Inspection of Kimi single-writer session locks and live process identity.
+
+Trust boundary: session locks are written by same-UID Kimi processes. Process
+identity combines exact ``kimi``/``kimi-code`` executable/script basenames,
+rejection of non-JS interpreter executables and inline-eval flags, hostname,
+boot/start-time bounds, and optional workspace cwd verification. A hostile
+same-UID process able to ptrace or rewrite another process's memory is outside
+this boundary.
+"""
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -16,6 +26,21 @@ _SCRIPT_RUNTIMES: Final[frozenset[str]] = frozenset(
 )
 _KIMI_PACKAGE_ENTRYPOINTS: Final[frozenset[str]] = frozenset(
     {"main.mjs", "main.js", "cli.js", "index.js"}
+)
+_NON_KIMI_INTERPRETER_PREFIXES: Final[tuple[str, ...]] = (
+    "python",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "dash",
+)
+_INLINE_EVAL_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-", "-c", "-e", "-m", "-p", "-r", "--eval", "--print", "--require"}
 )
 
 
@@ -111,14 +136,26 @@ def _read_cmdline(pid: int) -> list[str]:
     return [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
 
 
-def _is_kimi_argv(argv: list[str]) -> bool:
+def _read_exe_name(pid: int) -> str:
+    """Return the lowercased basename of ``/proc/<pid>/exe``, or ``""``."""
+    try:
+        return Path(f"/proc/{pid}/exe").readlink().name.lower()
+    except OSError:
+        return ""
+
+
+def _is_kimi_argv(argv: list[str], exe_name: str = "") -> bool:
     """Return True when argv names a Kimi executable or package entrypoint."""
     if not argv:
         return False
-    exe_name = Path(argv[0]).name.lower()
-    if exe_name in _KIMI_EXECUTABLE_NAMES:
+    if len(argv) > 1 and argv[1] in _INLINE_EVAL_FLAGS:
+        return False
+    if exe_name.startswith(_NON_KIMI_INTERPRETER_PREFIXES):
+        return False
+    exe_arg = Path(argv[0]).name.lower()
+    if exe_arg in _KIMI_EXECUTABLE_NAMES:
         return True
-    if exe_name not in _SCRIPT_RUNTIMES or len(argv) < 2:
+    if exe_arg not in _SCRIPT_RUNTIMES or len(argv) < 2:
         return False
     script = argv[1]
     if not script or script.startswith("-"):
@@ -141,7 +178,7 @@ def is_kimi_process(pid: int) -> bool:
     state, _ = _proc_start_time_ms(pid)
     if state in ("", "Z", "X"):
         return False
-    return _is_kimi_argv(_read_cmdline(pid))
+    return _is_kimi_argv(_read_cmdline(pid), _read_exe_name(pid))
 
 
 def is_lock_holder_alive(
@@ -159,16 +196,23 @@ def is_lock_holder_alive(
         return False
     if not is_kimi_process(lock.pid):
         return False
+    if lock.started_at_ms is None:
+        return False
+    if not math.isfinite(lock.started_at_ms) or lock.started_at_ms <= 0:
+        return False
+    now_ms = time.time() * 1000.0
+    if lock.started_at_ms > now_ms + _CLOCK_TOLERANCE_MS:
+        return False
+    boot_ms = _boot_time_ms()
+    if boot_ms is None:
+        return False
+    if lock.started_at_ms < boot_ms - _CLOCK_TOLERANCE_MS:
+        return False
     _, proc_start_ms = _proc_start_time_ms(lock.pid)
-    if lock.started_at_ms is not None:
-        boot_ms = _boot_time_ms()
-        if boot_ms is not None and lock.started_at_ms < boot_ms - _CLOCK_TOLERANCE_MS:
-            return False
-        if (
-            proc_start_ms is not None
-            and proc_start_ms > lock.started_at_ms + _CLOCK_TOLERANCE_MS
-        ):
-            return False
+    if proc_start_ms is None or not math.isfinite(proc_start_ms):
+        return False
+    if proc_start_ms > lock.started_at_ms + _CLOCK_TOLERANCE_MS:
+        return False
     if workspace_root:
         try:
             cwd = Path(f"/proc/{lock.pid}/cwd").readlink()

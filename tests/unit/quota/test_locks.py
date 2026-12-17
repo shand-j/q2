@@ -1,11 +1,13 @@
 import json
 import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from qaas.quota.locks import (
+    SessionLock,
     get_live_lock_holder,
     is_kimi_process,
     is_lock_holder_alive,
@@ -225,6 +227,113 @@ def test_get_live_lock_holder_end_to_end(tmp_path: Path) -> None:
         holder = get_live_lock_holder(tmp_path, "s1", str(work))
         assert holder is not None
         assert holder.pid == 4321
+
+
+@pytest.mark.parametrize(
+    "started_at_ms",
+    [
+        None,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        0.0,
+        -100.0,
+        99_999_999_999_999.0,
+    ],
+)
+def test_h2_lock_rejects_missing_nonfinite_and_far_future_started_at(
+    started_at_ms: float | None,
+) -> None:
+    lock = SessionLock(
+        session_id="s1",
+        pid=4321,
+        token=None,
+        hostname=os.uname().nodename,
+        started_at_ms=started_at_ms,
+        client_identity=None,
+    )
+    now_ms = time.time() * 1000.0
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=now_ms - 86_400_000.0),
+        patch(
+            "qaas.quota.locks._proc_start_time_ms", return_value=("S", now_ms - 1000.0)
+        ),
+    ):
+        assert is_lock_holder_alive(lock) is False
+
+
+def test_h2_lock_rejects_started_at_more_than_tolerance_in_future() -> None:
+    now_ms = time.time() * 1000.0
+    lock = SessionLock(
+        session_id="s1",
+        pid=4321,
+        token=None,
+        hostname=os.uname().nodename,
+        started_at_ms=now_ms + 60_000.0,
+        client_identity=None,
+    )
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=now_ms - 86_400_000.0),
+        patch(
+            "qaas.quota.locks._proc_start_time_ms",
+            return_value=("S", now_ms + 59_000.0),
+        ),
+    ):
+        assert is_lock_holder_alive(lock) is False
+
+
+def test_h2_lock_fails_closed_when_boot_or_proc_start_unknown() -> None:
+    now_ms = time.time() * 1000.0
+    lock = SessionLock(
+        session_id="s1",
+        pid=4321,
+        token=None,
+        hostname=os.uname().nodename,
+        started_at_ms=now_ms - 1000.0,
+        client_identity=None,
+    )
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=None),
+        patch(
+            "qaas.quota.locks._proc_start_time_ms", return_value=("S", now_ms - 1000.0)
+        ),
+    ):
+        assert is_lock_holder_alive(lock) is False
+    with (
+        patch("qaas.quota.locks.is_kimi_process", return_value=True),
+        patch("qaas.quota.locks._boot_time_ms", return_value=now_ms - 86_400_000.0),
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", None)),
+    ):
+        assert is_lock_holder_alive(lock) is False
+
+
+def test_h2_spoofed_interpreter_argv0_kimi_rejected() -> None:
+    """Same-UID execv(python, ['kimi', '-c', ...]) must not pass identity."""
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch(
+            "qaas.quota.locks._read_cmdline",
+            return_value=["kimi", "-c", "import time; time.sleep(15)"],
+        ),
+        patch("pathlib.Path.readlink", return_value=Path("/usr/bin/python3.11")),
+    ):
+        assert is_kimi_process(4321) is False
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch("qaas.quota.locks._read_cmdline", return_value=["kimi-code"]),
+        patch("pathlib.Path.readlink", return_value=Path("/usr/bin/python3.11")),
+    ):
+        assert is_kimi_process(4321) is False
+    # Real Kimi CLI sets process.title='kimi-code' under Node (argv reduced to title).
+    with (
+        patch("qaas.quota.locks._proc_start_time_ms", return_value=("S", 1000.0)),
+        patch("qaas.quota.locks._read_cmdline", return_value=["kimi-code"]),
+        patch("pathlib.Path.readlink", return_value=Path("/usr/local/bin/node")),
+    ):
+        assert is_kimi_process(4321) is True
 
 
 def test_read_session_lock_ignores_directory(tmp_path: Path) -> None:
