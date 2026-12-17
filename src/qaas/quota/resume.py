@@ -132,7 +132,21 @@ class ResumeExecutor:
     directly in ``session.workspace_root``, drains output continuously, waits
     for TUI readiness, sends only ``/goal resume``, verifies recovery in
     ``wire.jsonl``, never closes the PTY master mid-turn, and kills the whole
-    process group on timeout or cancellation.
+    process group only when recovery was never verified or after a settled
+    turn ignored ``/exit``.
+
+    The PTY loop runs in two phases. The startup phase (spawn, readiness,
+    ``/goal resume``, recovery verification) is bounded by ``timeout_seconds``
+    and ``verify_timeout_seconds``; on expiry the never-verified child is
+    terminated. Once ``wire.jsonl`` confirms ``goal.update status="active"``
+    or a continuation turn, recovery is durably recorded and the executor
+    never sends SIGTERM to the healthy TUI: it waits (up to
+    ``turn_settle_timeout_seconds``) for the turn to settle, sends ``/exit``
+    only after streaming settles, and gives the TUI ``exit_grace_seconds`` to
+    exit before terminating the now-idle process group. If the turn is still
+    active when the settle budget expires, the verified TUI is left running
+    (it holds its own single-writer session lock) and the result reports
+    ``left_running`` with ``verified`` success.
     """
 
     def __init__(
@@ -143,6 +157,8 @@ class ResumeExecutor:
         session_base_dir: Path | None = None,
         timeout_seconds: float = 30.0,
         verify_timeout_seconds: float = 15.0,
+        turn_settle_timeout_seconds: float = 300.0,
+        exit_grace_seconds: float = 5.0,
         poll_interval_seconds: float = 0.05,
         allow_pty_fallback: bool = True,
         extra_secrets: tuple[str, ...] = (),
@@ -153,6 +169,8 @@ class ResumeExecutor:
         self.session_base_dir = session_base_dir or self.kimi_dir / "sessions"
         self.timeout_seconds = timeout_seconds
         self.verify_timeout_seconds = verify_timeout_seconds
+        self.turn_settle_timeout_seconds = turn_settle_timeout_seconds
+        self.exit_grace_seconds = exit_grace_seconds
         self.poll_interval_seconds = poll_interval_seconds
         self.allow_pty_fallback = allow_pty_fallback
         self.extra_secrets = extra_secrets
@@ -440,16 +458,19 @@ class ResumeExecutor:
         total = [0, 0]
         deadline = time.monotonic() + self.timeout_seconds
         verify_deadline = time.monotonic() + self.verify_timeout_seconds
+        settle_deadline: float | None = None
+        exit_deadline: float | None = None
         last_output = time.monotonic()
         resume_sent = False
         verified = False
         settled = False
         timed_out = False
+        left_running = False
         exit_sent = False
         dialog_detected = False
 
         try:
-            while time.monotonic() < deadline:
+            while True:
                 if self._drain_available(selector, master_fd, chunks, total):
                     last_output = time.monotonic()
 
@@ -474,34 +495,51 @@ class ResumeExecutor:
                     for record in records:
                         if not verified and _is_recovery_record(record):
                             verified = True
-                        if verified and _is_turn_settled_record(record):
+                            settle_deadline = (
+                                time.monotonic() + self.turn_settle_timeout_seconds
+                            )
+                        elif verified and not settled and _is_turn_settled_record(
+                            record
+                        ):
                             settled = True
                     if settled and not exit_sent:
                         with contextlib.suppress(OSError):
                             os.write(master_fd, b"/exit\r")
                         exit_sent = True
-                    if verified and proc.poll() is not None:
-                        break
-                    if not verified and time.monotonic() >= verify_deadline:
-                        break
-                    if exit_sent and proc.poll() is not None:
-                        break
+                        exit_deadline = time.monotonic() + self.exit_grace_seconds
 
                 if proc.poll() is not None:
                     self._drain_available(selector, master_fd, chunks, total)
                     break
+
+                now = time.monotonic()
+                if not verified:
+                    # Startup phase: killing is safe because recovery was
+                    # never verified in wire.jsonl.
+                    if now >= verify_deadline or now >= deadline:
+                        timed_out = True
+                        break
+                elif exit_sent and now >= (exit_deadline or now):
+                    # /exit went out only after the turn settled, so the goal
+                    # state is durable; termination cannot lose in-flight work.
+                    break
+                elif not settled and now >= (settle_deadline or now):
+                    # The turn is verified active but still streaming: never
+                    # SIGTERM it. Leave the healthy TUI running; its session
+                    # lock keeps the scheduler away until the turn ends.
+                    left_running = True
+                    break
                 time.sleep(self.poll_interval_seconds)
-            else:
-                timed_out = True
         except BaseException:
             self._terminate_group(proc)
             selector.close()
             raise
 
         if proc.poll() is None:
-            if not timed_out and not verified:
-                timed_out = True
-            self._terminate_group(proc)
+            if not left_running:
+                if not timed_out and not verified:
+                    timed_out = True
+                self._terminate_group(proc)
         else:
             proc.wait()
 
@@ -509,12 +547,13 @@ class ResumeExecutor:
             self._drain_available(selector, master_fd, chunks, total)
         finally:
             selector.close()
-        with contextlib.suppress(OSError):
-            os.close(master_fd)
+        if not left_running:
+            with contextlib.suppress(OSError):
+                os.close(master_fd)
 
         output = self._redact(b"".join(chunks).decode("utf-8", errors="replace"))
         child_code = proc.returncode if proc.returncode is not None else -1
-        success = verified and not timed_out and not dialog_detected and child_code == 0
+        success = verified and not timed_out and not dialog_detected
         result_code = 0 if success else (child_code if child_code != 0 else -1)
         result: dict[str, Any] = {
             "session_id": session.session_id,
@@ -526,6 +565,8 @@ class ResumeExecutor:
             "stdout": output,
             "stderr": "",
         }
+        if left_running:
+            result["left_running"] = True
         if dialog_detected:
             result["skipped"] = True
             result["retryable"] = False

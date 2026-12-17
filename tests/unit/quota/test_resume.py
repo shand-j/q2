@@ -412,6 +412,63 @@ def test_legacy_q_agent_workspace_is_refused(
     assert result["reason"] == "forbidden legacy workspace"
 
 
+def test_pty_verified_active_turn_is_never_killed_past_deadline(
+    tmp_path: Path, session_factory: Any
+) -> None:
+    """F1 regression: a verified-active continuation turn that outlives the
+    startup deadline must not be SIGTERM'd; verified recovery is success."""
+    session_dir, session = session_factory(fixture="wire_quota_paused.jsonl")
+    wire = session_dir / "agents" / "main" / "wire.jsonl"
+    sigterm_file = tmp_path / "sigterm.txt"
+    fake = _make_script(
+        tmp_path / "slow-turn-kimi",
+        f"""
+import signal, sys, time
+wire = {str(wire)!r}
+sigterm_file = {str(sigterm_file)!r}
+def on_term(signum, frame):
+    with open(sigterm_file, "a") as fh:
+        fh.write("term\\n")
+signal.signal(signal.SIGTERM, on_term)
+sys.stdout.write("\\nREADY\\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    cmd = line.strip()
+    if cmd == "/goal resume":
+        with open(wire, "a") as fh:
+            fh.write(
+                '{{"type": "goal.update", "status": "active", '
+                '"time": 1797372000000}}\\n'
+            )
+            fh.flush()
+        # Continuation turn deliberately outlives timeout_seconds.
+        time.sleep(2.5)
+        with open(wire, "a") as fh:
+            fh.write(
+                '{{"type": "turn.ended", "reason": "completed", '
+                '"time": 1797372003000}}\\n'
+            )
+            fh.flush()
+    elif cmd == "/exit":
+        sys.exit(0)
+""",
+    )
+    executor = ResumeExecutor(
+        fake,
+        kimi_dir=tmp_path,
+        session_base_dir=tmp_path / "sessions",
+        timeout_seconds=1.5,
+        verify_timeout_seconds=1.0,
+        poll_interval_seconds=0.02,
+    )
+    result = executor.run(session)
+    assert result["verified"] is True, result
+    assert result["timed_out"] is False, result
+    assert result["returncode"] == 0, result
+    assert result["method"] == "pty"
+    assert not sigterm_file.exists(), "verified-active turn was SIGTERM'd"
+
+
 def test_pty_redacts_secrets_in_child_output(
     tmp_path: Path, session_factory: Any
 ) -> None:
