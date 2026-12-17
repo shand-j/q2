@@ -21,7 +21,12 @@ type Behavior =
   | "real-quota-retrying"
   | "real-quota-multiline"
   | "real-error-message"
-  | "real-nonquota-stderr";
+  | "real-nonquota-stderr"
+  | "transient-429-retry-ok"
+  | "bare-rate-limit-retry-ok"
+  | "quota-retry-then-recovered"
+  | "quota-retry-exit1-nohint"
+  | "rate-limit-retries-exhausted-exit1";
 
 async function createMockKimi(tmpDir: string, behavior: Behavior): Promise<string> {
   const script = path.join(tmpDir, "kimi");
@@ -55,6 +60,38 @@ process.exit(1);
     body = `
 console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 1000, error_name: "APIConnectionError", error_message: "socket hang up", status_code: 500 }));
 console.error("error: failed to run prompt: provider.api_error: connection reset by peer");
+process.exit(1);
+`;
+  } else if (behavior === "transient-429-retry-ok") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error_name: "APIProviderRateLimitError", error_message: "provider.rate_limit: 429 rate limit reached for requests, retrying", status_code: 429 }));
+console.log(JSON.stringify({ role: "assistant", content: "Completed successfully after one transient retry." }));
+console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: "session_recovered_429" }));
+process.exit(0);
+`;
+  } else if (behavior === "bare-rate-limit-retry-ok") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error_message: "429 rate limit exceeded, retrying shortly", status_code: 429 }));
+console.log(JSON.stringify({ role: "assistant", content: "recovered after retry [GOAL_COMPLETED]" }));
+console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: "session_bare_429" }));
+process.exit(0);
+`;
+  } else if (behavior === "quota-retry-then-recovered") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error_name: "APIProviderQuotaExhaustedError", error_message: "exceeded_current_quota_error: quota exhausted", status_code: 429 }));
+console.log(JSON.stringify({ role: "assistant", content: "recovered on retry" }));
+console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: "session_retry_recovered" }));
+process.exit(0);
+`;
+  } else if (behavior === "quota-retry-exit1-nohint") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error_name: "APIProviderQuotaExhaustedError", error_message: "exceeded_current_quota_error: quota exhausted", status_code: 429 }));
+process.exit(1);
+`;
+  } else if (behavior === "rate-limit-retries-exhausted-exit1") {
+    body = `
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 3, next_attempt: 4, max_attempts: 3, delay_ms: 500, error_name: "APIProviderRateLimitError", error_message: "provider.rate_limit: 429 rate limit reached for requests", status_code: 429 }));
+console.error("error: failed to run prompt: provider.rate_limit: 429 rate limit reached for requests");
 process.exit(1);
 `;
   } else if (behavior === "nohint") {
@@ -207,6 +244,39 @@ describe("kimi runner", () => {
     const result = await runKimiPrompt({ kimiBin: bin, prompt: "test" });
     assert.equal(result.quotaPaused, false);
     assert.equal(result.failed, true);
+  });
+
+  for (const [behavior, label] of [
+    ["transient-429-retry-ok", "APIProviderRateLimitError retry followed by exit 0"],
+    ["bare-rate-limit-retry-ok", "bare 429 rate-limit retry message followed by exit 0"],
+    ["quota-retry-then-recovered", "quota-named retry event that recovers with exit 0"],
+  ] as const) {
+    it(`does not pause on recovered retry-only signal (R2-1): ${label}`, async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-kimi-"));
+      const bin = await createMockKimi(tmpDir, behavior);
+      const result = await runKimiPrompt({ kimiBin: bin, prompt: "test" });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.failed, false);
+      assert.equal(result.quotaPaused, false, `${label} must not set quotaPaused`);
+      assert.equal(result.quotaResetAt, null);
+    });
+  }
+
+  it("still pauses when a quota-exhaustion retry event fails with exit 1 and no stderr/hint", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-kimi-"));
+    const bin = await createMockKimi(tmpDir, "quota-retry-exit1-nohint");
+    const result = await runKimiPrompt({ kimiBin: bin, prompt: "test" });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.quotaPaused, true);
+  });
+
+  it("does not treat exhausted transient rate-limit retries (exit 1, provider.rate_limit) as a 5h quota pause", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-kimi-"));
+    const bin = await createMockKimi(tmpDir, "rate-limit-retries-exhausted-exit1");
+    const result = await runKimiPrompt({ kimiBin: bin, prompt: "test" });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.failed, true);
+    assert.equal(result.quotaPaused, false);
   });
 
   it("resolves cleanly with failed=true when the kimi binary cannot be spawned", async () => {

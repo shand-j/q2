@@ -4,6 +4,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import * as runnerModule from "../src/roles/runner.js";
+import type { KimiRunResult } from "../src/kimi.js";
 
 async function createMockKimi(tmpDir: string): Promise<string> {
   const script = path.join(tmpDir, "kimi");
@@ -460,6 +462,97 @@ if (prompt.includes("FIRST")) {
       if (child) killIfRunning(child);
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("does not pause the fleet when a transient 429 retry recovers with exit 0 (R2-1)", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    let child: ChildProcess | undefined;
+    try {
+      const mockKimi = path.join(tmpDir, "kimi-429-recovered");
+      await writeFile(
+        mockKimi,
+        `#!/usr/bin/env node
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error_name: "APIProviderRateLimitError", error_message: "provider.rate_limit: 429 rate limit reached for requests, retrying", status_code: 429 }));
+console.log(JSON.stringify({ role: "assistant", content: "Completed successfully after one transient retry." }));
+console.log(JSON.stringify({ role: "meta", type: "session.resume_hint", session_id: "session_recovered_429" }));
+process.exit(0);
+`,
+        { mode: 0o755 },
+      );
+      await chmod(mockKimi, 0o755);
+      child = spawnRole(tmpDir, "technical-lead", mockKimi);
+      const collected = collect(child);
+      child.stdin?.end();
+      const result = await collected.exit;
+      assert.equal(result.code, 0, collected.stderr.join("\n"));
+      assert.equal(
+        collected.stderr.some((l) => l.includes('"type":"role.paused"')),
+        false,
+        "recovered transient 429 must not emit role.paused",
+      );
+      assert.ok(collected.stdout.some((l) => l.includes('"type":"role.started"')));
+      const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+      assert.deepEqual(await readdir(sessionsDir), ["session_recovered_429.json"]);
+      const saved = JSON.parse(
+        await readFile(path.join(sessionsDir, "session_recovered_429.json"), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(saved.status, "running");
+      assert.equal(saved.quotaResetAt, null);
+    } finally {
+      if (child) killIfRunning(child);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("pauses when a quota-exhaustion retry event fails with exit 1 and no resume hint (R2-1 control)", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-runner-"));
+    let child: ChildProcess | undefined;
+    try {
+      const mockKimi = path.join(tmpDir, "kimi-quota-retry-fail");
+      await writeFile(
+        mockKimi,
+        `#!/usr/bin/env node
+console.log(JSON.stringify({ role: "meta", type: "turn.step.retrying", failed_attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error_name: "APIProviderQuotaExhaustedError", error_message: "exceeded_current_quota_error: quota exhausted", status_code: 429 }));
+process.exit(1);
+`,
+        { mode: 0o755 },
+      );
+      await chmod(mockKimi, 0o755);
+      child = spawnRole(tmpDir, "technical-lead", mockKimi);
+      const collected = collect(child);
+      const result = await collected.exit;
+      assert.equal(result.code, 1);
+      assert.ok(collected.stderr.some((l) => l.includes('"type":"role.paused"')));
+      const sessionsDir = path.join(tmpDir, "orchestrator", "sessions");
+      const files = await readdir(sessionsDir);
+      const saved = JSON.parse(await readFile(path.join(sessionsDir, files[0]!), "utf8")) as Record<string, unknown>;
+      assert.equal(saved.status, "paused");
+    } finally {
+      if (child) killIfRunning(child);
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("deriveStatus never lets a retry-only observation override exitCode 0", () => {
+    const deriveStatus = (runnerModule as unknown as {
+      deriveStatus?: (result: KimiRunResult) => string;
+    }).deriveStatus;
+    assert.equal(typeof deriveStatus, "function", "runner must export deriveStatus");
+    const base: KimiRunResult = {
+      sessionId: "session_recovered_429",
+      finalContent: "done",
+      quotaPaused: false,
+      quotaResetAt: null,
+      exitCode: 0,
+      signal: null,
+      failed: false,
+    };
+    assert.equal(deriveStatus!(base), "running");
+    assert.equal(deriveStatus!({ ...base, finalContent: "done [GOAL_COMPLETED]" }), "completed");
+    // Explicit terminal quota.pause meta event with exit 0 still pauses.
+    assert.equal(deriveStatus!({ ...base, quotaPaused: true }), "paused");
+    assert.equal(deriveStatus!({ ...base, exitCode: 1, failed: true, quotaPaused: true }), "paused");
+    assert.equal(deriveStatus!({ ...base, exitCode: 1, failed: true, quotaPaused: false }), "failed");
   });
 
   it("falls back to a controlled new mission when a completed session cannot be resumed", async () => {
