@@ -5,7 +5,8 @@
  * processes, the official `lark-cli event consume` consumer, Kimi OAuth
  * readiness polling, quota recovery, and graceful shutdown. Status is never
  * reported ready until real primary role sessions and the Lark consumer (when
- * configured) are independently true.
+ * configured) are independently true. Intentionally completed roles are
+ * healthy; blocked, failed, or quota-paused roles degrade readiness truthfully.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -13,9 +14,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
 import type { OrchestratorConfig, OrchestratorStatus } from "./config.js";
-import type { StateManager, OrchestratorState } from "./state.js";
+import { redactSecrets } from "./config.js";
+import type { StateManager, OrchestratorState, SessionState } from "./state.js";
 import type { LockHandle } from "./lock.js";
 import type { QuotaMonitor } from "./quota.js";
+import { computeQuotaResetAt } from "./quota.js";
 import type { KimiOAuthManager } from "./kimi-oauth.js";
 import { kimiOAuthInstructions } from "./kimi-oauth.js";
 import { createServer } from "./server.js";
@@ -32,6 +35,12 @@ export interface SupervisorOptions {
   kimiOAuth: KimiOAuthManager;
   credentialsPresent: boolean;
   missingCredentials: string[];
+  /** Lark CLI binary override (tests inject a mock here). */
+  larkBin?: string;
+  /** First Lark consumer retry delay; doubles per attempt. */
+  larkRetryBaseMs?: number;
+  /** Upper bound for the Lark consumer retry backoff. */
+  larkRetryCapMs?: number;
 }
 
 export interface Supervisor {
@@ -50,6 +59,33 @@ const PRIMARY_ROLES = ["technical-lead", "delivery-manager"] as const;
 const KIMI_OAUTH_POLL_INTERVAL_MS = 30000;
 const STATUS_CHECK_INTERVAL_MS = 10000;
 const MAX_SEEN_MESSAGE_IDS = 1000;
+const LARK_RETRY_BASE_MS = 2000;
+const LARK_RETRY_CAP_MS = 60000;
+
+export interface RoleLiveness {
+  role: string;
+  session: SessionState | undefined;
+  childAlive: boolean;
+}
+
+/**
+ * Truthful readiness for the durable primary roles:
+ * - "completed" is an intentional terminal state and stays healthy;
+ * - "blocked" and "failed" need attention and degrade readiness;
+ * - "paused" means quota recovery (or an operator hold) and is degraded;
+ * - "running" is only healthy while its process is actually alive.
+ */
+export function evaluatePrimaryRoles(entries: RoleLiveness[]): "ready" | "degraded" {
+  for (const entry of entries) {
+    const status = entry.session?.status;
+    if (status === "completed") continue;
+    if (status === "blocked" || status === "failed") return "degraded";
+    if (status === "paused") return "degraded";
+    if (status === "running" && entry.childAlive) continue;
+    return "degraded";
+  }
+  return "ready";
+}
 
 export function createSupervisor(opts: SupervisorOptions): Supervisor {
   let status: OrchestratorStatus = opts.credentialsPresent
@@ -57,6 +93,10 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     : "waiting-for-credentials";
   let server: http.Server | null = null;
   let larkConsumer: { child: ChildProcess; stop(): void } | null = null;
+  let larkRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let larkRetryAttempt = 0;
+  const larkRetryBaseMs = opts.larkRetryBaseMs ?? LARK_RETRY_BASE_MS;
+  const larkRetryCapMs = opts.larkRetryCapMs ?? LARK_RETRY_CAP_MS;
   const children = new Map<string, ChildProcess>();
   let state: OrchestratorState | null = null;
   let shutdownInProgress = false;
@@ -109,6 +149,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
   };
 
   const startRoles = async (): Promise<void> => {
+    const st = await opts.stateManager.load();
     const sessions = await opts.stateManager.scanSessions();
     const sessionByRole = new Map(sessions.map((s) => [s.role, s]));
     for (const role of PRIMARY_ROLES) {
@@ -116,6 +157,9 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       const existing = sessionByRole.get(role);
       // Never restart a completed goal into duplicate work.
       if (existing?.status === "completed") continue;
+      // While quota is paused, paused roles wait for reset-aware recovery
+      // instead of hot-looping fresh sessions against an exhausted quota.
+      if (st.quotaPaused && existing?.status === "paused") continue;
       children.set(role, spawnRole(role));
     }
   };
@@ -129,6 +173,10 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     if (statusCheckTimer) {
       clearInterval(statusCheckTimer);
       statusCheckTimer = null;
+    }
+    if (larkRetryTimer) {
+      clearTimeout(larkRetryTimer);
+      larkRetryTimer = null;
     }
     larkConsumer?.stop();
     larkConsumer = null;
@@ -162,20 +210,7 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     return `Lark ${event.chat_type} message to ${target} from ${who} in ${where}: ${event.content}`;
   };
 
-  const startLarkConsumer = async (): Promise<void> => {
-    state = await opts.stateManager.load();
-    state.larkConfigured = larkConfigured();
-    await opts.stateManager.save(state);
-
-    if (!state.larkConfigured) {
-      process.stdout.write(
-        "[orchestrator] Lark not configured; chat routing unavailable\n",
-      );
-      return;
-    }
-
-    if (larkConsumer) return;
-
+  const launchLarkConsumer = (): void => {
     const router = createLarkRouter({
       allowedChatIds: opts.cfg.larkAllowlistChatIds,
       allowedSenderIds: opts.cfg.larkAllowlistSenderIds,
@@ -200,13 +235,16 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     });
 
     larkConsumer = createLarkConsumer({
+      larkBin: opts.larkBin,
       appId: opts.cfg.larkAppId!,
       appSecret: process.env.LARK_APP_SECRET!,
       callbacks: {
         onReady: async () => {
           process.stdout.write("[orchestrator] lark consumer ready\n");
+          larkRetryAttempt = 0;
           state = await opts.stateManager.load();
           state.larkConsumerReady = true;
+          state.larkError = null;
           await opts.stateManager.save(state);
         },
         onEvent: async (event) => {
@@ -222,14 +260,52 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
           router.handle(event);
         },
         onError: async (message) => {
-          process.stderr.write(`[orchestrator] lark consumer error: ${message}\n`);
+          const redacted = redactSecrets(message);
+          process.stderr.write(`[orchestrator] lark consumer error: ${redacted}\n`);
           state = await opts.stateManager.load();
           state.larkConsumerReady = false;
+          state.larkError = redacted;
           await opts.stateManager.save(state);
+          larkConsumer = null;
           updateStatus("degraded");
+          scheduleLarkRetry();
         },
       },
     });
+  };
+
+  // Bounded backoff: the delay doubles per attempt up to a fixed cap. The
+  // retry timer is the only restart path, so a startup/network failure never
+  // permanently disables Lark routing until redeploy.
+  const scheduleLarkRetry = (): void => {
+    if (shutdownInProgress || !larkConfigured()) return;
+    if (larkRetryTimer) return;
+    const delay = Math.min(larkRetryCapMs, larkRetryBaseMs * 2 ** larkRetryAttempt);
+    larkRetryAttempt += 1;
+    larkRetryTimer = setTimeout(() => {
+      larkRetryTimer = null;
+      if (!larkConsumer && !shutdownInProgress) {
+        launchLarkConsumer();
+      }
+    }, delay);
+  };
+
+  const startLarkConsumer = async (): Promise<void> => {
+    state = await opts.stateManager.load();
+    state.larkConfigured = larkConfigured();
+    if (state.larkError === undefined) state.larkError = null;
+    if (state.quotaResetAt === undefined) state.quotaResetAt = null;
+    await opts.stateManager.save(state);
+
+    if (!state.larkConfigured) {
+      process.stdout.write(
+        "[orchestrator] Lark not configured; chat routing unavailable\n",
+      );
+      return;
+    }
+
+    if (larkConsumer || larkRetryTimer) return;
+    launchLarkConsumer();
   };
 
   const evaluateStatus = async (): Promise<void> => {
@@ -243,17 +319,27 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
     const sessions = await opts.stateManager.scanSessions();
     const sessionByRole = new Map(sessions.map((s) => [s.role, s]));
 
-    // Detect quota pause from any primary role session.
-    let anyPaused = false;
+    // Keep the persisted session mirror truthful for /status consumers.
+    const sessionsChanged =
+      JSON.stringify(state.sessions) !== JSON.stringify(sessions);
+    if (sessionsChanged) {
+      state.sessions = sessions;
+      await opts.stateManager.save(state);
+    }
+
+    // Detect quota pause from any primary role session and latch the reset
+    // window from the structured CLI signal (or the default window).
+    let pausedSession: SessionState | undefined;
     for (const role of PRIMARY_ROLES) {
       const s = sessionByRole.get(role);
       if (s?.status === "paused") {
-        anyPaused = true;
+        pausedSession = s;
         break;
       }
     }
-    if (anyPaused && !state.quotaPaused) {
+    if (pausedSession && !state.quotaPaused) {
       state.quotaPaused = true;
+      state.quotaResetAt = computeQuotaResetAt(new Date(), pausedSession.quotaResetAt);
       await opts.stateManager.save(state);
     }
 
@@ -262,14 +348,14 @@ export function createSupervisor(opts: SupervisorOptions): Supervisor {
       return;
     }
 
-    // Require a running real session for every primary role.
-    for (const role of PRIMARY_ROLES) {
-      const s = sessionByRole.get(role);
-      const child = children.get(role);
-      if (s?.status !== "running" || !child) {
-        updateStatus("degraded");
-        return;
-      }
+    const liveness: RoleLiveness[] = PRIMARY_ROLES.map((role) => ({
+      role,
+      session: sessionByRole.get(role),
+      childAlive: children.has(role),
+    }));
+    if (evaluatePrimaryRoles(liveness) !== "ready") {
+      updateStatus("degraded");
+      return;
     }
 
     if (state.larkConfigured && !state.larkConsumerReady) {

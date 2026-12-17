@@ -59,9 +59,17 @@ export function createServer(deps: ServerDependencies): http.Server {
           repository: deps.cfg.repository,
           state_dir: deps.cfg.stateDir,
           session_count: state?.sessions.length ?? 0,
+          sessions: (state?.sessions ?? []).map((s) => ({
+            role: s.role,
+            status: s.status,
+            session_id: s.sessionId,
+            last_heartbeat_at: s.lastHeartbeatAt,
+          })),
           quota_paused: state?.quotaPaused ?? false,
+          quota_reset_at: state?.quotaResetAt ?? null,
           lark_configured: state?.larkConfigured ?? false,
           lark_ready: state?.larkConsumerReady ?? false,
+          lark_error: state?.larkError ?? null,
           checked_at: new Date().toISOString(),
         }),
       );

@@ -57,7 +57,10 @@ setTimeout(() => process.exit(0), 10);
       consumer.child.once("exit", () => resolve());
     });
 
-    assert.equal(error, null);
+    // The mock exits shortly after the ready marker; the consumer truthfully
+    // reports the post-ready exit so the supervisor can restart the stream.
+    assert.notEqual(error, null);
+    assert.ok(error!.includes("exited after ready marker"));
     assert.equal(ready, true);
     assert.equal(events.length, 2);
     assert.equal(events[0]!.message_id, "om_1");
@@ -134,6 +137,41 @@ process.stdin.on("end", () => process.exit(1));
 
     assert.notEqual(error, null);
     assert.ok(error!.includes("exited before ready marker"));
+  });
+
+  it("surfaces the actual structured CLI error when exiting before ready", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "q2-lark-"));
+    const bin = await createMockLarkCli(
+      tmpDir,
+      `
+console.error(JSON.stringify({ ok: false, error: { type: "config", subtype: "not_configured", hint: "run lark-cli config init --new" } }));
+process.exit(1);
+`,
+    );
+
+    let error: string | null = null;
+
+    const consumer = createLarkConsumer({
+      larkBin: bin,
+      appId: "cli_test",
+      appSecret: "secret",
+      callbacks: {
+        onReady: () => {},
+        onEvent: () => {},
+        onError: (msg) => {
+          error = msg;
+        },
+      },
+    });
+
+    await new Promise<void>((resolve) => {
+      consumer.child.once("exit", () => resolve());
+    });
+
+    assert.notEqual(error, null);
+    assert.ok(error!.includes("exited before ready marker"));
+    assert.ok(error!.includes("not_configured"), `error must surface the CLI subtype, got: ${error}`);
+    assert.ok(error!.includes("config"), "error must surface the CLI error type");
   });
 
   it("stops gracefully with SIGTERM", async () => {
