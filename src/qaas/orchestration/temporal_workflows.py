@@ -232,9 +232,12 @@ class DeterministicRunWorkflow:
                     retry_policy=self._transient_retry_policy(),
                 ),
             )
-            if run_state.get("state") not in ("FAILED", "QUARANTINED", "REJECTED"):
-                raise fatal
-            return run_state
+            # finalize_run re-reads durable shard state, runs ARTIFACT_FINALIZE,
+            # and applies all_mandatory_gates_passed; its terminal gate verdict
+            # (including PROPOSED after reconciliation) is authoritative.
+            if run_state.get("state") in _TERMINAL_STATE_VALUES:
+                return run_state
+            raise fatal
         return None
 
     async def _wait_for_capacity(self, inp: RunWorkflowInput) -> str:
@@ -358,7 +361,7 @@ class DeterministicRunWorkflow:
             state = await self._wait_for_approval(inp)
             if state == "CANCELLED":
                 return await self._cancel_cleanup(inp)
-            if state in ("REJECTED", "FAILED", "DORMANT"):
+            if state in ("REJECTED", "FAILED", "DORMANT", "PROPOSED"):
                 self._stage = state
                 return {"state": state, "run_id": inp.run_id}
 

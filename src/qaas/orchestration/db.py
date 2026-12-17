@@ -330,7 +330,7 @@ def compute_audit_digest(
             "instance_id": instance_id,
             "sequence": sequence,
             "actor": actor,
-            "roles": sorted(roles),
+            "roles": sorted(set(roles)),
             "action": action,
             "target_id": target_id,
             "outcome": outcome,
@@ -356,6 +356,7 @@ def _build_audit_record(
     previous_digest: Sha256Digest | None,
     occurred_at: str,
 ) -> AuditRecord:
+    normalized_roles = sorted(set(roles))
     audit_id = deterministic_id(
         "audit", instance_id, str(sequence), actor, action, target_id, request_digest
     )
@@ -364,7 +365,7 @@ def _build_audit_record(
         instance_id=instance_id,
         sequence=sequence,
         actor=actor,
-        roles=roles,
+        roles=normalized_roles,
         action=action,
         target_id=target_id,
         outcome=outcome,
@@ -378,7 +379,7 @@ def _build_audit_record(
         instance_id=instance_id,
         sequence=sequence,
         actor=actor,
-        roles=sorted(set(roles)),
+        roles=normalized_roles,
         action=action,
         target_id=target_id,
         outcome=outcome,  # type: ignore[arg-type]
@@ -388,6 +389,26 @@ def _build_audit_record(
         record_digest=digest,
         occurred_at=occurred_at,
     )
+
+
+def _select_duplicate_submission_id(
+    existing: RunRecord, requested_id: str, used_ids: Collection[str]
+) -> str:
+    """Preserve a non-colliding caller ID or derive the shared duplicate ID."""
+    if requested_id not in used_ids:
+        return requested_id
+    ordinal = 2
+    while True:
+        candidate = deterministic_id(
+            "submission",
+            existing.instance_id,
+            existing.intent_id,
+            existing.idempotency_key,
+            str(ordinal),
+        )
+        if candidate not in used_ids:
+            return candidate
+        ordinal += 1
 
 
 def verify_audit_chain(records: Sequence[AuditRecord]) -> bool:
@@ -642,15 +663,11 @@ class InMemoryOrchestrationStore:
                 entries = self._submissions.setdefault(
                     (run.instance_id, existing_run_id), []
                 )
-                dup_id = deterministic_id(
-                    "submission",
-                    run.instance_id,
-                    run.intent_id,
-                    run.idempotency_key,
-                    str(len(entries) + 1),
+                dup_id = _select_duplicate_submission_id(
+                    existing,
+                    submission.submission_id,
+                    {e.submission_id for e in entries},
                 )
-                while any(e.submission_id == dup_id for e in entries):
-                    dup_id = deterministic_id("submission", dup_id, "retry")
                 dup = submission.model_copy(
                     update={
                         "submission_id": dup_id,
@@ -1226,21 +1243,13 @@ class SqlAlchemyOrchestrationStore:
         for attempt in range(8):
             try:
                 async with self.transaction() as session:
-                    count_stmt = select(
-                        func.count(OrchestrationSubmissionRow.submission_id)
-                    ).where(
+                    ids_stmt = select(OrchestrationSubmissionRow.submission_id).where(
                         OrchestrationSubmissionRow.instance_id == existing.instance_id,
                         OrchestrationSubmissionRow.run_id == existing.run_id,
                     )
-                    count = int((await session.execute(count_stmt)).scalar_one()) + 1
-                    dup_id = deterministic_id(
-                        "submission",
-                        existing.instance_id,
-                        existing.intent_id,
-                        existing.idempotency_key,
-                        submission.submitted_by,
-                        str(count),
-                        str(attempt),
+                    used_ids = set((await session.execute(ids_stmt)).scalars().all())
+                    dup_id = _select_duplicate_submission_id(
+                        existing, submission.submission_id, used_ids
                     )
                     dup = submission.model_copy(
                         update={

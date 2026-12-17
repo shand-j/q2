@@ -373,19 +373,10 @@ def build_orchestration_router(
             check_adapter_version(body.contract_version)
             if body.identity.instance_id != caller.instance_id:
                 raise CrossInstanceAccessError("identity crosses instance boundary")
+            # service.cancel owns the single run.cancel audit record; denials
+            # are recorded by _audit_error below.
             result = await service.cancel(
                 body, requested_by=caller.subject, roles=caller.roles
-            )
-            await service.store.append_audit(
-                instance_id=service.instance_id,
-                actor=caller.subject,
-                roles=caller.roles,
-                action="run.cancel",
-                target_id=body.identity.run_id,
-                outcome="allowed",
-                reason=body.reason,
-                request_digest=canonical_sha256(body.model_dump(mode="json")),
-                occurred_at=service.clock.now_iso(),
             )
             return JSONResponse(content=result.model_dump(mode="json"))
         except Exception as exc:

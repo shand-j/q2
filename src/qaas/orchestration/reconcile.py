@@ -165,7 +165,24 @@ async def terminate_and_cleanup_shard(
         if not prior_destroys:
             vms_destroyed += 1
 
-    if not preserve_phase and shard.phase not in (
+    stats = {
+        "term_signals": term_signals,
+        "kill_signals": kill_signals,
+        "vms_destroyed": vms_destroyed,
+        "credentials_revoked": credentials_revoked,
+        "queued_stopped": stopped,
+    }
+    if preserve_phase:
+        await store.upsert_shard(
+            shard.model_copy(
+                update={
+                    "evidence_refs": evidence_refs,
+                    "cleanup_stats": {**shard.cleanup_stats, **stats},
+                    "updated_at": now,
+                }
+            )
+        )
+    elif shard.phase not in (
         ShardPhase.COMPLETED,
         ShardPhase.INCOMPLETE,
         ShardPhase.CANCELLED,
@@ -179,13 +196,7 @@ async def terminate_and_cleanup_shard(
                 "sandbox_vm_id": None,
                 "credential_id": None,
                 "evidence_refs": evidence_refs,
-                "cleanup_stats": {
-                    "term_signals": term_signals,
-                    "kill_signals": kill_signals,
-                    "vms_destroyed": vms_destroyed,
-                    "credentials_revoked": credentials_revoked,
-                    "queued_stopped": stopped,
-                },
+                "cleanup_stats": stats,
                 "updated_at": now,
             }
         )
@@ -356,15 +367,19 @@ class OrchestrationReconciler:
         provisioned_at: str | None,
         now: str,
         instance_config: InstanceConfig | None,
+        ttl_override: int | None = None,
     ) -> bool:
         if provisioned_at is None:
             return False
         spec = RunSpec.model_validate(run.run_spec)
-        exec_timeout = (
+        config_timeout = (
             instance_config.execution_policy.timeout_seconds
             if instance_config is not None
             else 3600
         )
+        # ttl_override may only extend the backstop floor, never shorten a
+        # healthy shard's configured execution timeout.
+        exec_timeout = max(config_timeout, ttl_override or 0)
         run_deadline = spec.resources.deadline or shift_iso(
             run.created_at,
             seconds=spec.resources.deadline_seconds or exec_timeout,
@@ -503,35 +518,12 @@ class OrchestrationReconciler:
                         now=now,
                         preserve_phase=True,
                     )
-                    run = await self._store.get_run(instance_id, effect.run_id)
-                    if run is not None and run.state == RunState.EXECUTING:
-                        await self._state.transition(
-                            instance_id=instance_id,
-                            run_id=run.run_id,
-                            to_state=RunState.EVALUATING,
-                            actor="temporal",
-                            causation_id=f"{run.causation_id}:reconciled_shards:{effect.attempt}",
-                            policy_version=run.policy_version,
-                        )
-                        await self._state.transition(
-                            instance_id=instance_id,
-                            run_id=run.run_id,
-                            to_state=(
-                                RunState.PROPOSED
-                                if classification == ShardStatus.PASSED
-                                else RunState.REJECTED
-                            ),
-                            actor=(
-                                "proposal_publisher"
-                                if classification == ShardStatus.PASSED
-                                else "acceptance_service"
-                            ),
-                            causation_id=f"{run.causation_id}:reconciled_gate:{effect.attempt}",
-                            policy_version=run.policy_version,
-                        )
                 if updates:
                     updates["updated_at"] = now
                     await self._store.upsert_shard(shard.model_copy(update=updates))
+        # Run-level gate evaluation (EXECUTING -> EVALUATING -> PROPOSED/REJECTED)
+        # and ARTIFACT_FINALIZE belong exclusively to the owning workflow's
+        # finalize_run join, which verifies all shards of the attempt.
         return resolved
 
     async def reconcile_run(
@@ -810,6 +802,7 @@ class OrchestrationReconciler:
                 provisioned_at=shard.provisioned_at,
                 now=started_at,
                 instance_config=instance_config,
+                ttl_override=ttl_seconds,
             )
             if (run_terminal or expired or lifetime_exceeded) and shard.phase not in (
                 ShardPhase.COMPLETED,

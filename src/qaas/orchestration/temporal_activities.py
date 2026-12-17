@@ -444,11 +444,14 @@ class OrchestrationActivities:
             in (RunState.PROVISIONING, RunState.AUTHORING, RunState.EVALUATING)
             and not run.cancel_requested
         ):
+            wait_actor = (
+                "acceptance_service" if run.state == RunState.EVALUATING else "temporal"
+            )
             await self._deps.state.transition(
                 instance_id=self.instance_id,
                 run_id=run_id,
                 to_state=RunState.WAITING_APPROVAL,
-                actor="temporal",
+                actor=wait_actor,
                 causation_id=f"{run.causation_id}:approval_required:{run.version}",
                 policy_version=run.policy_version,
             )
@@ -555,21 +558,28 @@ class OrchestrationActivities:
         elif wait_kind == WaitKind.APPROVAL and run.state == RunState.WAITING_APPROVAL:
             if decision == "approved" and not expired:
                 resume = wait.resume_state if wait else RunState.PROVISIONING
-                if resume == RunState.AUTHORING:
-                    resume = RunState.AUTHORING
-                elif resume == RunState.EXECUTING:
-                    resume = RunState.EXECUTING
+                if resume == RunState.PROPOSED:
+                    await self._deps.state.transition(
+                        instance_id=self.instance_id,
+                        run_id=run_id,
+                        to_state=RunState.PROPOSED,
+                        actor="proposal_publisher",
+                        causation_id=f"{run.causation_id}:approved_publish:{decided_by}",
+                        policy_version=run.policy_version,
+                    )
+                    resolution = "approved_publish"
                 else:
-                    resume = RunState.PROVISIONING
-                await self._deps.state.transition(
-                    instance_id=self.instance_id,
-                    run_id=run_id,
-                    to_state=resume,
-                    actor="authenticated_approver",
-                    causation_id=f"{run.causation_id}:approved:{decided_by}",
-                    policy_version=run.policy_version,
-                )
-                resolution = f"approved_resume_{resume.value.lower()}"
+                    if resume not in (RunState.AUTHORING, RunState.EXECUTING):
+                        resume = RunState.PROVISIONING
+                    await self._deps.state.transition(
+                        instance_id=self.instance_id,
+                        run_id=run_id,
+                        to_state=resume,
+                        actor="authenticated_approver",
+                        causation_id=f"{run.causation_id}:approved:{decided_by}",
+                        policy_version=run.policy_version,
+                    )
+                    resolution = f"approved_resume_{resume.value.lower()}"
             elif decision == "rejected" or (
                 expired and timeout_action == WaitTimeoutAction.REJECT
             ):
@@ -682,49 +692,76 @@ class OrchestrationActivities:
                 )
             )
         activity_attempt = activity.info().attempt if activity.in_activity() else 1
-        record, outcome = await self._run_effect(
-            run=run,
-            kind=SideEffectKind.SANDBOX_CREATE,
-            identity=identity,
-            request_digest=run.input_digest,
-            activity_attempt=activity_attempt,
-            call=lambda: self._deps.provider.provision_sandbox(
+        try:
+            record, outcome = await self._run_effect(
+                run=run,
+                kind=SideEffectKind.SANDBOX_CREATE,
                 identity=identity,
-                run_spec=run.run_spec,
-                shard_id=shard_id,
-            ),
-        )
-        vm_id = (
-            outcome.provider_handle if outcome is not None else record.provider_handle
-        )
-        if vm_id is None:
-            raise ApplicationError(
-                "sandbox provider returned no VM handle",
-                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                request_digest=run.input_digest,
+                activity_attempt=activity_attempt,
+                call=lambda: self._deps.provider.provision_sandbox(
+                    identity=identity,
+                    run_spec=run.run_spec,
+                    shard_id=shard_id,
+                ),
             )
+            vm_id = (
+                outcome.provider_handle
+                if outcome is not None
+                else record.provider_handle
+            )
+            if vm_id is None:
+                raise ApplicationError(
+                    "sandbox provider returned no VM handle",
+                    type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                    non_retryable=True,
+                )
 
-        cred_identity = IdempotencyIdentity(
-            instance_id=self.instance_id,
-            run_id=run_id,
-            attempt=attempt,
-            shard_id=shard_id,
-            idempotency_key=f"{idem_key}:cred",
-            request_sha256=canonical_sha256(
-                {"shard_key": shard_key, "audience": "artifact-upload"}
-            ),
-        )
-        cred_record, cred_outcome = await self._run_effect(
-            run=run,
-            kind=SideEffectKind.CREDENTIAL_ISSUE,
-            identity=cred_identity,
-            request_digest=cred_identity.request_sha256 or run.input_digest,
-            call=lambda: self._deps.provider.issue_credentials(
-                identity=cred_identity,
+            cred_identity = IdempotencyIdentity(
+                instance_id=self.instance_id,
+                run_id=run_id,
+                attempt=attempt,
                 shard_id=shard_id,
-                audience="artifact-upload",
-                ttl_seconds=900,
-            ),
-        )
+                idempotency_key=f"{idem_key}:cred",
+                request_sha256=canonical_sha256(
+                    {"shard_key": shard_key, "audience": "artifact-upload"}
+                ),
+            )
+            cred_record, cred_outcome = await self._run_effect(
+                run=run,
+                kind=SideEffectKind.CREDENTIAL_ISSUE,
+                identity=cred_identity,
+                request_digest=cred_identity.request_sha256 or run.input_digest,
+                activity_attempt=activity_attempt,
+                call=lambda: self._deps.provider.issue_credentials(
+                    identity=cred_identity,
+                    shard_id=shard_id,
+                    audience="artifact-upload",
+                    ttl_seconds=900,
+                ),
+            )
+        except ApplicationError as exc:
+            if exc.non_retryable:
+                # Close the PROVISIONING shard row so finalize_run can settle the
+                # run without waiting on a dead provisioning attempt.
+                current_shard = await self._deps.store.get_shard(
+                    self.instance_id, run_id, attempt, shard_id
+                )
+                if current_shard is not None and current_shard.phase not in (
+                    ShardPhase.COMPLETED,
+                    ShardPhase.INCOMPLETE,
+                    ShardPhase.CANCELLED,
+                ):
+                    await self._deps.store.upsert_shard(
+                        current_shard.model_copy(
+                            update={
+                                "phase": ShardPhase.INCOMPLETE,
+                                "classification": ShardStatus.INFRASTRUCTURE_FAILED,
+                                "updated_at": self._deps.clock.now_iso(),
+                            }
+                        )
+                    )
+            raise
         cred_id = (
             cred_outcome.provider_handle
             if cred_outcome is not None
@@ -866,14 +903,22 @@ class OrchestrationActivities:
             await asyncio.gather(watch_task, return_exceptions=True)
 
     async def _cleanup_one_shard(
-        self, run: RunRecord, shard: ShardState, reason: str
+        self,
+        run: RunRecord,
+        shard: ShardState,
+        reason: str,
+        *,
+        preserve_phase: bool = False,
     ) -> None:
+        # Reload the durable run so mid-flight cancellation observes the caller's
+        # persisted cancel_term_grace_seconds rather than the pre-cancel snapshot.
+        durable = await self._deps.store.get_run(self.instance_id, run.run_id)
         default_grace = (
             self._deps.instance_config.execution_policy.cancellation.term_grace_seconds
         )
         grace = (
-            run.cancel_term_grace_seconds
-            if run.cancel_term_grace_seconds is not None
+            durable.cancel_term_grace_seconds
+            if durable is not None and durable.cancel_term_grace_seconds is not None
             else default_grace
         )
         await terminate_and_cleanup_shard(
@@ -886,8 +931,9 @@ class OrchestrationActivities:
             shard_id=shard.shard_id,
             reason=reason,
             term_grace_seconds=grace,
-            cancelled=True,
+            cancelled=not preserve_phase,
             now=self._deps.clock.now_iso(),
+            preserve_phase=preserve_phase,
         )
 
     @activity.defn(name="orchestration.execute_shard")
@@ -1121,8 +1167,14 @@ class OrchestrationActivities:
                     causation_id=f"{run.causation_id}:security_signal:{shard.shard_id}",
                     policy_version=run.policy_version,
                 )
+            # Persist QUARANTINED before cleanup and preserve it during TERM/KILL,
+            # credential revocation, and VM destruction.
+            await self._deps.store.upsert_shard(failed_shard)
             await self._cleanup_one_shard(
-                current, failed_shard, "security_signal_quarantine"
+                current,
+                failed_shard,
+                "security_signal_quarantine",
+                preserve_phase=True,
             )
         else:
             await self._release_completed_shard_resources(run, failed_shard)
@@ -1184,6 +1236,26 @@ class OrchestrationActivities:
                             run, shard, f"terminal_cleanup_{run.state.value}"
                         )
             return {"state": run.state.value, "run_id": run_id}
+        attempt_shards = [
+            s
+            for s in await self._deps.store.list_shards(self.instance_id, run_id)
+            if s.attempt == attempt
+        ]
+        if any(
+            s.phase
+            in (
+                ShardPhase.QUEUED,
+                ShardPhase.PROVISIONING,
+                ShardPhase.RUNNING,
+                ShardPhase.TERMINATING,
+            )
+            for s in attempt_shards
+        ):
+            raise ApplicationError(
+                "attempt shards still active; finalize after join",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=False,
+            )
         if run.state == RunState.EXECUTING:
             run = await self._load_run(run_id)
             await self._deps.state.transition(
@@ -1195,7 +1267,7 @@ class OrchestrationActivities:
                 policy_version=run.policy_version,
             )
         run = await self._load_run(run_id)
-        shards = await self._deps.store.list_shards(self.instance_id, run_id)
+        shards = attempt_shards
         identity = IdempotencyIdentity(
             instance_id=self.instance_id,
             run_id=run_id,
@@ -1242,7 +1314,7 @@ class OrchestrationActivities:
                 )
         final = await self._load_run(run_id)
         if final.state != RunState.PROPOSED:
-            for shard in await self._deps.store.list_shards(self.instance_id, run_id):
+            for shard in shards:
                 if shard.phase not in (
                     ShardPhase.COMPLETED,
                     ShardPhase.CANCELLED,
@@ -1251,7 +1323,11 @@ class OrchestrationActivities:
                     await self._cleanup_one_shard(
                         final, shard, f"gate_cleanup_{final.state.value}"
                     )
-            shards = await self._deps.store.list_shards(self.instance_id, run_id)
+            shards = [
+                s
+                for s in await self._deps.store.list_shards(self.instance_id, run_id)
+                if s.attempt == attempt
+            ]
         return {
             "state": final.state.value,
             "run_id": run_id,
