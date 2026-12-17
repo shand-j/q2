@@ -1395,17 +1395,21 @@
       "state": "OPEN",
       "project_status": "In progress"
     },
-    "open_pull_requests": [
+    "recently_merged_pull_requests": [
       {
         "number": 18,
         "url": "https://github.com/shand-j/q2/pull/18",
-        "state": "OPEN",
+        "state": "MERGED",
         "head_ref": "ops/lark-collaboration",
         "head_sha": "0954debc61bf6efe1111d41f1e104984017c6051",
+        "merge_commit": "037bdff7be7e653d4dd9dd51fb18b2d0b3edc06c",
+        "merged_at": "2026-12-17T12:34:57Z",
         "related_issue": null,
         "scope": "Coglabs Lark collaboration contract and routing configuration",
-        "gate_status": "CI green at 0954deb; QA APPROVE (2026-12-17T12:13Z) and Lead APPROVE (2026-12-17T12:23Z) at exact head 0954deb; prior 409d6f7-era approvals stale; merge held on independent developer peer review per issue #40 plus live Lark group scope + app publish qualification"
-      },
+        "gate_status": "Merged at 037bdff (head 0954deb) with green CI, QA APPROVE (2026-12-17T12:13:44Z) and Lead APPROVE (2026-12-17T12:23:34Z) at exact head 0954deb; prior 409d6f7 approvals superseded before merge"
+      }
+    ],
+    "open_pull_requests": [
       {
         "number": 23,
         "url": "https://github.com/shand-j/q2/pull/23",
@@ -1424,7 +1428,7 @@
         "head_sha": "7da8b2cd62aabb080406f0c727fb0c9e1bda9611",
         "related_issue": 22,
         "scope": "Cloud quota monitoring and reset-aware resume scheduler",
-        "gate_status": "CI green at 7da8b2c; QA verdict REQUEST CHANGES at 4f85d47a (2026-12-16T02:55Z; remaining blocking findings F1 PTY-fallback SIGTERM of active continuation turns plus F2/F3 monitor/scheduler state defects); remediation pushed at 7da8b2c with disposition posted 2026-12-16T03:08Z; awaiting independent QA re-review at 7da8b2c"
+        "gate_status": "CI green at 7da8b2c; fresh independent QA review at 7da8b2c (2026-12-17T12:36Z) returned REQUEST CHANGES: B6a legacy-workspace refusal, registered-role restriction, and reset-churn fixes verified, but F1 (PTY fallback SIGTERM of verified-active turns), F2 (transient get_oauth_usage outage cancels/re-anchors jobs), and F3 (stale last_quota_error_at misclassifies manual pause) remain reproducible, B6b same-role/same-workspace supersession guard is missing, and F4/F5 redaction/identity hardening remain open; remediation required before re-review"
       },
       {
         "number": 28,
@@ -1434,7 +1438,7 @@
         "head_sha": "460aeb7146476ce8187c565c7b2492ebcf958b09",
         "related_issue": 6,
         "scope": "PRD-005 evidence bundles, artifact storage, and run history preparation",
-        "gate_status": "CI green at 460aeb7; QA + Lead approved at 460aeb7 (approval extended after pytest basename-collision fix landed); merge held on independent developer peer review per issue #40 and PRD-003 implementation/live spike #16 gates"
+        "gate_status": "CI green at 460aeb7; QA + Lead approved at 460aeb7 (approval extended after pytest basename-collision fix landed); merge held on independent developer peer review per issue #40, PRD-003 implementation/live spike #16 gates, and open security hardening follow-up #37 (constrain export/restore to configured export root before router exposure beyond internal worker)"
       },
       {
         "number": 29,
@@ -1444,7 +1448,7 @@
         "head_sha": "17fe2345d4b22d4aee6c90e8fa9410d6a44252fc",
         "related_issue": 5,
         "scope": "PRD-004 Railway Sandbox broker with fail-closed trust and durable state",
-        "gate_status": "CI green; QA + Lead approved at 17fe234 (2026-12-16T18:45Z/18:47Z); merge blocked on PRD-003 implementation and live spike #16 gates (SPIKE-01..12 blocked on RAILWAY_TOKEN); independent developer peer review per issue #40 also required"
+        "gate_status": "CI green; QA + Lead approved at 17fe234 (2026-12-16T18:45Z/18:47Z); merge blocked on PRD-003 implementation and live spike #16 gates (SPIKE-01..12 blocked on RAILWAY_TOKEN); independent developer peer review per issue #40 and open security hardening follow-ups #35 (PolicyDecision signing / ADR-008 channel trust) and #36 (non-empty approved-targets in strict mode) tracked before production exposure"
       }
     ]
   },
