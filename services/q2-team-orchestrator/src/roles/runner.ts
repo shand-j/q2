@@ -122,13 +122,17 @@ function parseKillGraceMs(raw: string | undefined): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_KILL_GRACE_MS;
 }
 
-function deriveStatus(result: KimiRunResult): SessionState["status"] {
-  if (result.quotaPaused || result.exitCode === 6) return "paused";
+export function deriveStatus(result: KimiRunResult): SessionState["status"] {
+  if (result.exitCode === 6) return "paused";
+  if (result.exitCode === 0) {
+    // A clean exit is never paused by a retry-only observation (cleared in
+    // collectKimiRun); only an explicit terminal quota.pause signal pauses it.
+    if (result.quotaPaused) return "paused";
+    return result.finalContent?.includes("[GOAL_COMPLETED]") ? "completed" : "running";
+  }
+  if (result.quotaPaused) return "paused";
   if (result.exitCode === 3) return "blocked";
   if (result.failed) return "failed";
-  if (result.exitCode === 0 && result.finalContent?.includes("[GOAL_COMPLETED]")) {
-    return "completed";
-  }
   return "running";
 }
 

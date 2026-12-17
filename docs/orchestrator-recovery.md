@@ -170,8 +170,12 @@ Quota exhaustion is detected only from CLI-generated signals: the
 `turn.step.retrying` with `APIProviderQuotaExhaustedError` and top-level
 `type: "error"` messages), the CLI's own `error: failed to run prompt:
 provider.api_error: ...` quota diagnostic on stderr, or exit code 6 — assistant
-prose never triggers a pause. When a primary role pauses (even with no
-`session.resume_hint` on that turn):
+prose never triggers a pause. Transient retryable rate limits (HTTP 429 RPM,
+`APIProviderRateLimitError`, bare `rate limit` in `turn.step.retrying`) are
+handled inside the Kimi CLI retry loop and never pause the fleet — including
+when retries are exhausted (a non-quota failure backs off per role instead).
+Retry-event quota markers only pause when the turn actually exits non-zero.
+When a primary role pauses (even with no `session.resume_hint` on that turn):
 
 1. The runner checkpoints `status: "paused"` (retaining the prior known
    `sessionId`) without carrying forward a stale `quotaResetAt`. The supervisor

@@ -82,11 +82,14 @@ const DEFAULT_KILL_GRACE_MS = 3000;
 const STDERR_TAIL_LINES = 40;
 
 /**
- * Markers that identify a genuine quota/limit error when they appear inside a
- * structured CLI error payload. Assistant prose is never inspected for these.
+ * Markers that identify genuine subscription quota/usage-cap exhaustion inside
+ * a structured CLI error payload. Transient retryable rate limits (HTTP 429
+ * RPM, `APIProviderRateLimitError`, bare "rate limit") are intentionally
+ * excluded: Kimi CLI backs off and retries those internally, often succeeding.
+ * Assistant prose is never inspected for these.
  */
-const QUOTA_ERROR_MARKER_RE =
-  /quota|usage[ _-]?limit|usage[ _-]?cap|rate[ _-]?limit|insufficient[ _-]?quota|exceeded_current_quota|payment[ _-]?required|extra[ _-]?usage/i;
+const QUOTA_EXHAUSTION_MARKER_RE =
+  /quota|usage[ _-]?limit|usage[ _-]?cap|insufficient[ _-]?quota|exceeded_current_quota|payment[ _-]?required|extra[ _-]?usage/i;
 
 /**
  * CLI-generated stderr diagnostics from @moonshot-ai/kimi-code@2.10.0
@@ -139,17 +142,16 @@ function inspectStructuredQuotaError(value: unknown): {
   const type = typeof rec["type"] === "string" ? rec["type"] : "";
 
   // Kimi 2.10.0 PromptJsonWriter.writeRetrying emits error_name / error_message
-  // / status_code rather than an `error` field.
+  // / status_code rather than an `error` field. Only non-retryable quota
+  // exhaustion markers count here; APIProviderRateLimitError does not.
   if (type === "turn.step.retrying") {
     const errorName = typeof rec["error_name"] === "string" ? rec["error_name"] : "";
     const errorMessage =
       typeof rec["error_message"] === "string" ? rec["error_message"] : "";
-    const statusCode = typeof rec["status_code"] === "number" ? rec["status_code"] : undefined;
     const isQuota =
       errorName === "APIProviderQuotaExhaustedError" ||
-      QUOTA_ERROR_MARKER_RE.test(errorName) ||
-      QUOTA_ERROR_MARKER_RE.test(errorMessage) ||
-      (statusCode === 429 && /quota|usage[ _-]?limit|insufficient/i.test(errorMessage));
+      QUOTA_EXHAUSTION_MARKER_RE.test(errorName) ||
+      QUOTA_EXHAUSTION_MARKER_RE.test(errorMessage);
     return { isQuota, resetAt: isQuota ? parseResetHint(rec) : null, structured: true };
   }
 
@@ -158,7 +160,7 @@ function inspectStructuredQuotaError(value: unknown): {
     const haystack = `${typeof rec["code"] === "string" ? rec["code"] : ""} ${
       typeof rec["message"] === "string" ? rec["message"] : ""
     }`;
-    const isQuota = QUOTA_ERROR_MARKER_RE.test(haystack);
+    const isQuota = QUOTA_EXHAUSTION_MARKER_RE.test(haystack);
     return { isQuota, resetAt: isQuota ? parseResetHint(rec) : null, structured: true };
   }
 
@@ -169,7 +171,7 @@ function inspectStructuredQuotaError(value: unknown): {
   }
   const haystack =
     typeof error === "string" ? error : JSON.stringify(error ?? {});
-  const isQuota = QUOTA_ERROR_MARKER_RE.test(haystack);
+  const isQuota = QUOTA_EXHAUSTION_MARKER_RE.test(haystack);
   return { isQuota, resetAt: isQuota ? parseResetHint(error) : null, structured: true };
 }
 
@@ -237,6 +239,10 @@ async function collectKimiRun(
   let finalContent: string | null = null;
   let quotaPaused = false;
   let quotaResetAt: string | null = null;
+  // Retry events (`turn.step.retrying`) are emitted before backoff and may
+  // still recover with exit 0; only honor them if the turn exits non-zero.
+  let retryQuotaPaused = false;
+  let retryQuotaResetAt: string | null = null;
   let spawnError: string | null = null;
   const stderrTail: string[] = [];
 
@@ -330,11 +336,13 @@ async function collectKimiRun(
             quotaPaused = true;
             quotaResetAt = parseResetHint(event) ?? quotaResetAt;
           }
-          if (
-            event.type === "error" ||
-            event.type === "turn.step.retrying" ||
-            event.error !== undefined
-          ) {
+          if (event.type === "turn.step.retrying") {
+            const inspected = inspectStructuredQuotaError(event);
+            if (inspected.isQuota) {
+              retryQuotaPaused = true;
+              retryQuotaResetAt = inspected.resetAt ?? retryQuotaResetAt;
+            }
+          } else if (event.type === "error" || event.error !== undefined) {
             const inspected = inspectStructuredQuotaError(event);
             if (inspected.isQuota) {
               quotaPaused = true;
@@ -364,6 +372,12 @@ async function collectKimiRun(
 
     if (exitResult.code === 6 || inspectCliStderrTail(stderrTail)) {
       quotaPaused = true;
+    } else if (exitResult.code !== null && exitResult.code !== 0 && retryQuotaPaused) {
+      quotaPaused = true;
+      quotaResetAt = quotaResetAt ?? retryQuotaResetAt;
+    }
+    if (exitResult.code === 0 && !quotaPaused) {
+      quotaResetAt = null;
     }
 
     const failed =
