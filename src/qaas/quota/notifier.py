@@ -43,6 +43,10 @@ _SUPPLEMENTAL_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
         re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"),
         REDACTED,
     ),
+    (
+        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*"),
+        REDACTED,
+    ),
 )
 
 
@@ -56,18 +60,24 @@ def redact_secret_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     return redacted
 
 
+def _redact_nested_strings(value: Any, secrets: tuple[str, ...]) -> Any:
+    """Apply span-level secret redaction to every string in a nested value."""
+    if isinstance(value, str):
+        return redact_secret_text(value, secrets)
+    if isinstance(value, dict):
+        return {
+            key: _redact_nested_strings(item, secrets) for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_nested_strings(item, secrets) for item in value]
+    return value
+
+
 def redact_result(payload: Any, extra_secrets: Iterable[str] = ()) -> Any:
     """Recursively redact a structured result payload before persistence."""
     secrets = tuple(s for s in extra_secrets if s)
     cleaned = redact_payload(payload, secrets)
-    if isinstance(cleaned, dict):
-        return {
-            key: redact_secret_text(value, secrets) if isinstance(value, str) else value
-            for key, value in cleaned.items()
-        }
-    if isinstance(cleaned, str):
-        return redact_secret_text(cleaned, secrets)
-    return cleaned
+    return _redact_nested_strings(cleaned, secrets)
 
 
 @dataclass
@@ -194,10 +204,11 @@ class LarkNotifier:
         result: dict[str, Any],
     ) -> dict[str, Any]:
         """Notify Q2 Delivery that a resume job was verified."""
+        safe_result = redact_result(result, self.extra_secrets)
         body = (
             f"Session `{session_id}` resume job `{job_id}` verified.\n"
-            f"Method: `{result.get('method', 'unknown')}`.\n"
-            f"Goal status: `{result.get('goal_status', 'active')}`."
+            f"Method: `{safe_result.get('method', 'unknown')}`.\n"
+            f"Goal status: `{safe_result.get('goal_status', 'active')}`."
         )
         return self.send(
             Notification(

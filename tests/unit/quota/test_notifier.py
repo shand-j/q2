@@ -1,10 +1,16 @@
+import json
 import subprocess
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from qaas.quota.notifier import LarkNotifier, Notification, redact_result
+from qaas.quota.notifier import (
+    LarkNotifier,
+    Notification,
+    redact_result,
+    redact_secret_text,
+)
 
 SYNTHETIC_SECRET = "syntheticcanary9f8e7d6c5b4a"
 
@@ -177,3 +183,92 @@ def test_redact_result_sanitizes_nested_stdout_and_stderr() -> None:
     }
     cleaned = redact_result(payload, (SYNTHETIC_SECRET,))
     assert SYNTHETIC_SECRET not in str(cleaned)
+
+
+def test_redact_result_recurses_into_nested_dicts_lists_and_tuples() -> None:
+    """F4 regression: supplemental credential patterns must be applied at
+    every depth of nested dicts, lists, and tuples, not just top-level."""
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.c2lnbmF0dXJlYnl0ZXM"
+    pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQSynthetic"
+    pem = f"-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"
+    payload = {
+        "detail": {
+            "msg": f"failed password={SYNTHETIC_SECRET} token={jwt} end",
+            "items": [
+                {"note": f"api_key={SYNTHETIC_SECRET}"},
+                ["deep", {"deeper": f"Authorization: Bearer {SYNTHETIC_SECRET}"}],
+                pem,
+            ],
+        },
+        "entries": (f"client_secret={SYNTHETIC_SECRET}", {"ok": True}),
+        "auth": {"accessToken": SYNTHETIC_SECRET},
+    }
+    cleaned = redact_result(payload, (SYNTHETIC_SECRET,))
+    serialized = json.dumps(cleaned)
+    assert SYNTHETIC_SECRET not in serialized
+    assert jwt not in serialized
+    assert pem_body not in serialized
+    assert "failed password=" in cleaned["detail"]["msg"]
+    assert "end" in cleaned["detail"]["msg"]
+    assert cleaned["detail"]["items"][1][1]["deeper"].startswith(
+        "Authorization: Bearer "
+    )
+    assert cleaned["entries"][1] == {"ok": True}
+    assert cleaned["auth"]["accessToken"] == "[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "-----BEGIN PRIVATE KEY-----\nMIItest\n-----END PRIVATE KEY-----",
+        (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n"
+            "-----END OPENSSH PRIVATE KEY-----"
+        ),
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\ntruncatedbodywithoutend",
+    ],
+)
+def test_redact_secret_text_removes_pem_blocks(block: str) -> None:
+    cleaned = redact_secret_text(f"before\n{block}\nafter")
+    assert "MIItest" not in cleaned
+    assert "b3BlbnNzaC1rZXktdjEAAAAA" not in cleaned
+    assert "truncatedbodywithoutend" not in cleaned
+    assert cleaned.startswith("before\n")
+    if "truncatedbodywithoutend" not in block:
+        assert cleaned.endswith("\nafter")
+    assert "[REDACTED]" in cleaned
+
+
+def test_outbound_notification_redacts_pem_and_nested_result() -> None:
+    """Outbound Lark payloads (title/body and recovered result fields) are
+    recursively redacted before the CLI command is constructed."""
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.c2lnbmF0dXJlYnl0ZXM"
+    pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQSynthetic"
+    pem = f"-----BEGIN RSA PRIVATE KEY-----\n{pem_body}\n-----END RSA PRIVATE KEY-----"
+    notifier = LarkNotifier(chat_id="oc_test", extra_secrets=(SYNTHETIC_SECRET,))
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout="ok", stderr=""),
+    ) as mock_run:
+        notifier.send(
+            Notification(
+                event_id="f4",
+                title=f"Recovery {jwt}",
+                body=f"Diagnostics:\n{pem}\npassword={SYNTHETIC_SECRET}",
+                chat_id="oc_test",
+            )
+        )
+        notifier.notify_recovered(
+            event_id="f4b",
+            session_id="session_abc",
+            job_id="qr_abc",
+            result={
+                "method": {"nested": [f"token={jwt}"]},
+                "goal_status": f"active api_key={SYNTHETIC_SECRET}",
+            },
+        )
+    for call in mock_run.call_args_list:
+        sent_text = call.args[0][call.args[0].index("--text") + 1]
+        assert SYNTHETIC_SECRET not in sent_text
+        assert jwt not in sent_text
+        assert pem_body not in sent_text
