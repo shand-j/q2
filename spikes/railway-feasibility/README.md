@@ -200,7 +200,14 @@ NOT sweep the host UID:
   payload readiness and escalate TERM→KILL after a grace period (or rely on `run-bounded.sh` /
   `timeoutSec`). Likewise, lazy `bytearray(64MB)` `mmap` allocations stall in kernel reclaim under
   host CPU throttling; `SPIKE-04` touches every 4 KiB page so cgroup `memory.max` triggers
-  `oom_kill >= 1` deterministically in ~4s.
+  `oom_kill >= 1` deterministically (~4s when idle; supervisor budget `timeoutSec=60` allows
+  slow direct reclaim under host memory contention while the assertion still strictly
+  requires `timedOut=false` and `oom_kill >= 1`).
+- **Durable-session detach/reattach (`SPIKE-09`):** detaching immediately after `sessionName` can
+  race server-side session registration (`sessions()` listing / log replay). The probe waits for
+  the first `tick-1` stdout chunk before `detach()` and polls `sessions()` (up to ~10s) for the
+  session to be listed before reattaching, then asserts unchanged full replay (`tick-1` and `tick-8`
+  present, `exitCode === 0`) and ephemeral `sessionName` rejection.
 - **Asynchronous destroy (`SPIKE-12`):** `Sandbox.destroy()` resolves when the GraphQL mutation is
   accepted; `Sandbox.connect(id)` can still report `DESTROYING` immediately afterward.
   `waitForSandboxDestroyed()` polls (bounded 15s, failing closed on any other status or error) until
