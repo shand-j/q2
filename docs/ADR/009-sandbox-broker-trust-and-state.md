@@ -1,4 +1,4 @@
-# ADR-008: Sandbox Broker Trust Boundary, Durable State, and Crash Recovery
+# ADR-009: Sandbox Broker Trust Boundary, Durable State, and Crash Recovery
 
 ## Status
 
@@ -186,6 +186,7 @@ to the Lead without modifying shared contracts:
 ## References
 
 - [ADR-005: Railway-First Platform](005-railway-first-platform.md)
+- [ADR-008: Durable Orchestration and Side-Effect Ownership on Temporal](008-durable-orchestration.md)
 - [Canonical RunSpec v1](../architecture/runspec-v1.md)
 - [Sandbox Broker Architecture](../architecture/sandbox-broker.md)
 - `prd/Agentic-QE-PRDs.yaml` (PRD-004, INV-007, INV-009, INV-010, INV-013, INV-014)

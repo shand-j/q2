@@ -3,7 +3,7 @@
 **Status:** M1 contract-backed implementation and security remediation complete on
 branch `feat/prd-004-sandbox-broker` (PRD-004 / issue #5). Live unreviewed
 execution on Railway remains hard-gated on PRD-003 integration, spike #16, and
-independent QA/security review of ADR-008.
+independent QA/security review of [ADR-009](../ADR/009-sandbox-broker-trust-and-state.md).
 
 ## 1. Purpose and Ownership Boundary
 
