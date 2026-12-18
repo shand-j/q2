@@ -64,15 +64,34 @@ export async function runSpike08(ctx: ProbeContext): Promise<CheckResult> {
       actual: measurements.termIgnoring,
     });
 
-    const cancelHandle = sb.exec("sleep 60");
+    let readyResolve!: () => void;
+    const cancelReady = new Promise<void>((resolve) => { readyResolve = resolve; });
+    const cancelStart = performance.now();
+    const cancelHandle = sb.exec("sh -c 'echo CANCEL_READY; exec sleep 60'", {
+      onStdout: (chunk) => { if (chunk.includes("CANCEL_READY")) readyResolve(); },
+    });
     await cancelHandle.sessionName;
+    await Promise.race([
+      cancelReady,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("cancel payload did not become ready within 5s")), 5_000)),
+    ]);
     const killed = await cancelHandle.kill("TERM");
-    const cancelResult = await cancelHandle;
+    let escalatedToKill = false;
+    let cancelResult = await Promise.race([
+      cancelHandle,
+      new Promise<"ESCALATE">((resolve) => setTimeout(() => resolve("ESCALATE"), 5_500)),
+    ]);
+    if (cancelResult === "ESCALATE") {
+      escalatedToKill = true;
+      await cancelHandle.kill("KILL");
+      cancelResult = await cancelHandle;
+    }
+    const cancelElapsedMs = Math.round(performance.now() - cancelStart);
     assertions.push({
-      name: "explicit handle.kill('TERM') cancels running exec",
-      ok: killed && cancelResult.exitCode !== 0,
-      expected: "kill=true, exitCode=-1 or 143",
-      actual: { killed, exitCode: cancelResult.exitCode },
+      name: "explicit handle.kill('TERM') (readiness-gated with 5s KILL escalation) cancels running exec promptly",
+      ok: killed && cancelResult.exitCode !== 0 && cancelResult.exitCode !== null && cancelElapsedMs < 12_000,
+      expected: "kill=true, non-zero exit, <12000ms (never 60s natural sleep completion)",
+      actual: { killed, exitCode: cancelResult.exitCode, escalatedToKill, durationMs: cancelElapsedMs },
     });
 
     const controller = new AbortController();

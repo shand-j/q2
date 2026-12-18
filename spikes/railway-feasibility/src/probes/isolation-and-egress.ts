@@ -229,7 +229,13 @@ export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
     const oom = await execHardened(sb, [
       "python3",
       "-c",
-      "chunks=[]\nwhile True: chunks.append(bytearray(64*1024*1024))",
+      [
+        "chunks=[]",
+        "while True:",
+        "    c = bytearray(64*1024*1024)",
+        "    c[::4096] = b'\\x01' * (64*1024*1024 // 4096)",
+        "    chunks.append(c)",
+      ].join("\n"),
     ], { timeoutSec: 30, killAfterSec: 2 });
     const oomEvents = await sb.exec("sh -c 'cat /sys/fs/cgroup/memory.events 2>/dev/null || true'");
     measurements.oomProbe = { exitCode: oom.exitCode, timedOut: oom.timedOut, memoryEvents: oomEvents.stdout.trim() };

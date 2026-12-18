@@ -130,6 +130,13 @@ npm run probe -- --json results/live-report.json
   synthetic `/tmp/pw-probe.html` page and asserts both `<title>synthetic-ok</title>` and JS-rendered
   `pw-js-42` (Chromium's inner sandbox is disabled because `max_user_namespaces=0` and
   `no_new_privs=1` already confine it inside the disposable microVM).
+- **Explicit `ExecHandle.kill()` semantics & OOM probing:** `railway@3.22.1`'s `handle.kill(signal)`
+  sends a **single** signal with no automatic KILL escalation; calling it right after `sessionName`
+  can race process `exec` and let the command run to natural completion. Callers must gate on
+  payload readiness and escalate TERM→KILL after a grace period (or rely on `run-bounded.sh` /
+  `timeoutSec`). Likewise, lazy `bytearray(64MB)` `mmap` allocations stall in kernel reclaim under
+  host CPU throttling; `SPIKE-04` touches every 4 KiB page so cgroup `memory.max` triggers
+  `oom_kill >= 1` deterministically in ~4s.
 
 ## Safety boundary
 
