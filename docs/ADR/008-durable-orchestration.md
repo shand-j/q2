@@ -193,13 +193,30 @@ transitions the run to `CANCELLED` **before** signaling the workflow
   of durable cancellation by active work so `propagation_ms` measures
   persistence-to-stop latency separately from the intentional TERM grace wait.
 - In-flight `execute_shard` activities observe the durable cancellation flag
-  (and Temporal `CancelledError` on shutdown) and **reload the durable run**
-  inside `_cleanup_one_shard` before computing `grace`, so cleanup honors the
-  caller's persisted `term_grace_seconds` (both shorter and longer than the
-  10s default) rather than the stale pre-cancel snapshot: send `TERM`, wait up
-  to `term_grace_seconds` via `provider.wait_command_stopped`, escalate to
-  `KILL` only if the command is still running after the grace period, revoke
-  ephemeral credentials (`INV-009`), and destroy sandbox VMs.
+  and **reload the durable run** inside `_cleanup_one_shard` before computing
+  `grace`, so cleanup honors the caller's persisted `term_grace_seconds` (both
+  shorter and longer than the 10s default) rather than the stale pre-cancel
+  snapshot: send `TERM`, wait up to `term_grace_seconds` via
+  `provider.wait_command_stopped`, escalate to `KILL` only if the command is
+  still running after the grace period, revoke ephemeral credentials
+  (`INV-009`), and destroy sandbox VMs.
+- **Explicit run cancellation vs Temporal worker shutdown:** durable
+  PostgreSQL state (`RunRecord.cancel_requested` / `CANCELLED`) is the
+  authority for domain cancellation, and `activity.cancellation_details()` /
+  `activity.is_worker_shutdown()` distinguish Temporal worker-shutdown
+  cancellation (`worker_shutdown=True`). Explicit run cancellation still runs
+  TERM -> grace -> KILL cleanup via `_watch_run_cancelled` / `cancel_run_work`.
+  Activity cancellation caused by **graceful worker shutdown** (`SIGTERM` /
+  `SIGINT` deploy restart) must **never** cancel the remote broker execution,
+  wipe `sandbox_vm_id` / `credential_id` / `command_handle`, or mark the shard
+  `CANCELLED`: `execute_shard` and `provision_shard` detach without destructive
+  cleanup and raise a retryable `ApplicationError` (`infrastructure_failure`,
+  `non_retryable=False`) so Temporal retries the activity on a live worker.
+  Ledger entries left `IN_FLIGHT` are reconciled by original identity on
+  re-entry (`reconcile_effect(..., force=True)` in a heartbeated bounded poll
+  loop) and reattach to the running/terminal broker shard without re-creating
+  the execution. `execute_tests` polling also emits heartbeats every 5 seconds
+  so `heartbeat_timeout` is not tripped during long broker runs.
 - `cancel` is idempotent after workflow close and on `DORMANT` runs: duplicate
   cancels or signals to an already-completed Temporal execution fall back to
   idempotent `cancel_run_work` cleanup rather than raising `RPCError`.
@@ -207,6 +224,21 @@ transitions the run to `CANCELLED` **before** signaling the workflow
   start) are preserved on `ShardState.evidence_refs`, and every uncompleted or
   unscheduled shard is recorded as `INCOMPLETE`/`CANCELLED`, never `PASSED`
   (`INV-013`). Per-shard `cleanup_stats` make summaries exact across restarts.
+- **Confirmed-only cleanup (fail closed):** `terminate_and_cleanup_shard`,
+  `ledger_revoke`, and `ledger_destroy` count `term_signals`, `kill_signals`,
+  `vms_destroyed`, and `credentials_revoked` and set local `revoked_at` only for
+  provider outcomes positively confirmed (`succeeded` and terminal/stopped or
+  revoked/destroyed confirmation). A failed TERM is never counted and never
+  blindly escalated to KILL. Any unconfirmed termination, revocation, or
+  destruction preserves the corresponding resource handle(s) on the shard row
+  in `TERMINATING` phase with `cleanup_stats["cleanup_unconfirmed"] = 1` (never
+  falsely marking `CANCELLED` or wiping handles for a VM that may still be
+  running). `cancel_run` raises `CleanupUnconfirmedError` (`cleanup_unconfirmed`)
+  when any cleanup is unconfirmed — Temporal retries `cancel_run_work` and the
+  TTL reconciler retries `TERMINATING` shards on later sweeps; no false success
+  audit row is written. `ledger_revoke`/`ledger_destroy` reconcile prior
+  `UNKNOWN` rows via read-only `query_by_identity` before any re-dispatch and
+  link fresh ledger attempts after non-retryable prior `FAILED` rows.
 
 ### 7. Asynchronous reconciliation and TTL backstop
 
@@ -220,6 +252,30 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
   result leaves `run.state` untouched (and sibling shards running) until the
   owning workflow's `finalize_run` join finalizes artifacts and evaluates all
   shards of the attempt.
+- **Strict classification mapping (`INV-013`):** `passed` requires broker shard
+  `outcome == "passed"` and `state == "passed"` with empty `missing_evidence`,
+  zero egress denials, `classification == "passed"`, and exit code `0`/unset
+  (re-checked by `execute_shard` before marking `COMPLETED`/`PASSED`). A
+  `TEST_EXECUTE` outcome's `state == "succeeded"` only means the query/effect
+  completed; its `result["classification"]` is mapped strictly:
+  `infrastructure_failed` uses the bounded infrastructure retry taxonomy and
+  settles `INFRASTRUCTURE_FAILED` (non-passed) at ceiling; `failed` /
+  `product_failed` / `product_failure` -> `FAILED`; `test_failed` /
+  `test_failure` -> `FAILED` (`test_failure`); `security_signal` / `quarantined`
+  -> shard and run `QUARANTINED` with preserve-phase cleanup; `cancelled` ->
+  `CANCELLED` shard and non-retryable failure; `incomplete` / `unknown` /
+  missing / unrecognized classification fails closed non-passed. Reconciled
+  `TEST_EXECUTE` shard rows only receive `ShardPhase.COMPLETED` when their
+  classification is `PASSED` (`INCOMPLETE`/`CANCELLED` otherwise). `finalize_run`
+  computes `all_passed` from persisted shard classifications and settles non-passed
+  attempts to `REJECTED` (or `QUARANTINED`), never `PROPOSED`.
+- **Security signals are never masked or treated as not-applied:**
+  `query_by_identity` converts only transient read/transport/5xx failures to
+  `unknown` and preserves `401`/`403` as `failed` `security_signal` (and other
+  non-transient failures as classified). `reconcile_effect` routes `failed`
+  query outcomes to `ledger.fail` (never `mark_reconciled(applied=False)` which
+  would permit blind re-dispatch) and transitions an eligible running run to
+  `QUARANTINED` on `security_signal`.
 - Recover runs stuck in expired approval/capacity waits.
 - Reclaim orphaned sandboxes, active commands, shards, and credentials
   belonging to missing, terminal, or dormant runs, expired credentials, or
@@ -289,12 +345,16 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
   `HttpBrokerEffectProvider` implements the PRD-003 `EffectProvider` protocol
   over `httpx.AsyncClient` against the PRD-004 broker:
   - **Fail-closed auth and config:** activated only when `BROKER_BASE_URL` is
-    configured (otherwise production retains `UnavailableEffectProvider`).
-    Bearer tokens resolve exclusively from `BROKER_TOKEN_REF`
-    (`env-ref://VAR` or `secret://scope/name`, default
-    `env-ref://BROKER_SERVICE_TOKEN`); plaintext `BROKER_TOKEN`/
+    configured (otherwise production retains `UnavailableEffectProvider`;
+    `qaas.api.providers` documents this split). Bearer tokens resolve
+    exclusively from `BROKER_TOKEN_REF` (`env-ref://VAR` or `secret://scope/name`,
+    default `env-ref://BROKER_SERVICE_TOKEN`); plaintext `BROKER_TOKEN`/
     `QAAS_BROKER_TOKEN`, missing tokens, or non-reference values refuse
-    startup. Token comparison uses SHA-256 pre-hashing + `hmac.compare_digest`
+    startup. `load_broker_provider_config` validates URL, token reference, and
+    resolved token **before** `build_worker_runtime` creates an engine or calls
+    `temporal_client_factory`; `worker.main()` maps both `ConfigValidationError`
+    and `MissingScopedTokenError` to exit code `2` (`worker_startup_refused`).
+    Token comparison uses SHA-256 pre-hashing + `hmac.compare_digest`
     (matching PRD-004 `auth.ts`), and tokens are redacted from all errors.
   - **Gap B/C (execution-scoped lifecycle):** `provision_sandbox` single-flights
     `POST /execution/start` (or `POST /v1/executions` when explicit per-shard
@@ -316,21 +376,89 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
     still active (e.g. cancellation during provisioning).
   - **Gap D (identity and outcome translation):** `terminate_command`,
     `cancel_execution`, and `query_by_identity` resolve the original RunSpec
-    `idempotency_key` (from cached bindings, `GET /v1/executions/{id}`, or the
-    durable `RunRecord` via `run_spec_loader` after a worker restart) rather
-    than `:exec`/`:test` sub-keys or per-shard `idem:` keys, because SPI
-    `cancelRequest` forbids `provider_handle` and the broker indexes executions
-    by `(instance_id, run_id, run_spec.idempotency_key, attempt)`.
+    `idempotency_key` (from cached bindings, `run_spec_loader`, or verified
+    `GET /v1/executions/{id}` view) rather than `:exec`/`:test` sub-keys or
+    per-shard `idem:` keys, because SPI `cancelRequest` forbids `provider_handle`
+    and the broker indexes executions by `(instance_id, run_id,
+    run_spec.idempotency_key, attempt)`. PRD-004 `9541ec2a` additionally
+    requires `provider_handle` on `status`/`reconcile` to match `identity`'s
+    `run_id`/`idempotency_key`/`attempt` (and `cancel` looks up by `identity`
+    alone); the bridge therefore resolves and verifies run-level identity
+    before sending `provider_handle` (and falls back to identity lookup on 404
+    for cleanup/reconcile paths so stale handles never masquerade as absent
+    VMs). `request_sha256` sent to the broker is only ever the verified RunSpec
+    digest (from `run_spec_sha256(spec)` or `view.run_spec_sha256`) or omitted
+    when unknown — `_dump_spi_request` uses `exclude_none=True` on
+    `StatusRequest`/`CancelRequest`/`ReconcileRequest` (which have no required
+    nullable fields) and never on canonical `run_spec` (which keeps explicit
+    `null` for `event_id`, `context_manifest`, `authoring_profile`). Never send
+    `request_sha256: null` (`common.json` types it as optional string).
     Post-dispatch timeouts, transport disconnects, 5xx responses, and broker
     `unknown` states map to `EffectOutcome.state == "unknown"`
     (`outcome_unknown=True`) so the side-effect ledger routes to read-only
     reconciliation; a still-running shard stays `unknown` during
     `TEST_EXECUTE` reconciliation until a terminal classification exists.
+  - **Pre-dispatch and response identity binding (security):** before caching
+    `_run_specs` or emitting any HTTP request, `provision_sandbox` validates
+    `run_spec.instance_id == identity.instance_id == config.instance_id`
+    (plus `source.instance_id` scope), `run_spec.run_id == identity.run_id`,
+    `run_spec.intent_id` against `identity` and durable stored RunSpec when
+    loaded for the same `(instance_id, run_id)`, `request_sha256` when present,
+    and `idempotency_key` (exact RunSpec key / RunSpec sub-key or canonical
+    `idem:<hex>` shard key format with in-range `shard_id` ordinal) — any
+    mismatch fails closed with `failed` `security_signal` and zero HTTP calls.
+    Returned `OperationResult.identity` (`instance_id`, `run_id`, `attempt`,
+    `idempotency_key` when run-level key known, `request_sha256` when present,
+    non-null `shard_id` when present), `OperationResult.provider_handle`, and
+    `GET /v1/executions/{id}` view `run_id`/`attempt` are verified before caching
+    handles or reporting `succeeded`; mismatches return `security_signal`
+    `broker_identity_mismatch` without adopting foreign handles.
+  - **Shard keys, suite digest, and termination confirmation:**
+    `compute_suite_digest` (`src/qaas/orchestration/sharding.py`) mirrors PRD-004
+    `policy.ts` `computeSuiteDigest` (`canonicalSha256({repository, revision,
+    profile_digest, execution_profile, acceptance_profile})` from the canonical
+    wire mapping when `source.suite_digest` is omitted) and is shared by
+    `provision_shard` and `_ensure_execution`. When `execution_profile.sha256`
+    is present, `shard_keys` are canonical `sha256:` keys; when omitted,
+    ordinal keys `"<ordinal>/<total>"` are sent so PRD-004's `planShardInputs`
+    derives broker keys with its own `profileDigest` identically on both
+    `d830e3d9` (`sha256 ?? ""`) and `9541ec2a` (`loaded.digest`). `terminate_command`
+    reports `terminated=True` only when the broker confirms terminal/stopped
+    state (or verified already-terminal/absent execution); `accepted`/`running`
+    cancel responses return `terminated=False` so TERM grace wait and KILL
+    escalation run. `destroy_sandbox` on an active shard confirms execution
+    teardown after cancel (otherwise returns retryable `failed`
+    `sandbox_destroy_unconfirmed` and never false `destroyed=True`), while
+    completed-shard cleanup stays sibling-safe and broker credential revocation
+    is awaited inside PRD-004 `cancelExecution` (`revokeForExecution`).
+  - **Canonical resource handles and restart discovery:** bridge
+    `ShardState.sandbox_vm_id` and `command_handle` are execution-scoped
+    `exec_<id>` handles. `list_active_resources` and `list_resource_owners`
+    report those same canonical `exec_<id>` handles (plus deterministic
+    `credential_id`s and matching owners keys), seed tracked executions from
+    durable store shard handles so listings survive worker restart, and map
+    broker `sbx_...` VM IDs to their owning `exec_<id>` execution so explicit
+    `sbx_...` cleanup resolves the execution rather than returning false
+    `already_absent`.
   - **`PolicyDecision.checked_by`:** the digest-bound embedded
     `run_spec.policy` (`"policy-service"` in the golden fixture) is forwarded
     verbatim so `request_sha256` is unchanged; PRD-003's internal transition
     actor remains `"policy_service"`. `normalize_policy_checked_by` is provided
     only for constructing new policy snapshots prior to hashing.
+  - **M1 completion notifications (`NB-1`):** `load_broker_provider` wires
+    `AuditLogNotifier` (`src/qaas/orchestration/notifications.py`) into
+    `HttpBrokerEffectProvider` so `orchestration.notify_run` after `PROPOSED`
+    (or other terminal gate states) completes cleanly without external channel
+    credentials. M1 has no configured external outbound notification channel;
+    `AuditLogNotifier` persists a `run.notify` audit record (or structured log
+    when no store is wired) and returns `succeeded` with explicit
+    `delivered=False` and `outbound_enabled=False` (it never claims external
+    delivery). Directly constructed `HttpBrokerEffectProvider` instances left
+    with `notifier=None` still fail closed (`notifier_unconfigured`), and
+    `RunExecutionOptions.notify_on_complete` (default `True`) propagates
+    through `build_workflow_input` to `RunWorkflowInput.notify_on_complete` as
+    an explicit opt-out seam. Agents and inference remain disabled and fail
+    closed (`agent_authoring=false`, inference `fail_closed`).
 
 ## Consequences
 
@@ -345,6 +473,23 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
 - Agents and inference remain disabled and fail closed in M0/M1.
 
 ### Trade-offs and shared-file integration boundaries
+
+- **Execution-scoped cancel can interrupt active siblings on early per-shard
+  termination (M1 limitation):** PRD-004 (`d830e3d9` and `9541ec2a`) exposes only
+  execution-scoped `POST /execution/cancel` (`cancelRequest` forbids
+  `provider_handle`). Completed-shard `revoke_credentials` / `destroy_sandbox`
+  is **sibling-safe** (no `/execution/cancel` sent once the target shard or
+  execution is terminal). However, terminating a shard that is **still active**
+  on the broker (single-shard timeout / TTL lifetime backstop before shard
+  terminal, orphan cleanup of an active shard, or security-quarantine cleanup
+  when cleanup is not already terminal) requests `/execution/cancel` for the
+  shared execution, which stops healthy active sibling shards sharing that
+  execution. PRD-003 mitigates the correctness impact by reconciling every
+  sibling's outcome strictly by identity (never marking cancelled/missing
+  sibling results as `passed` — `INV-013` routes them to non-passed `REJECTED`
+  or quarantine outcomes rather than `PROPOSED`). True per-shard cancellation
+  requires a future PRD-004 broker contract addition; changing `contracts/**`
+  or `services/**` is outside PRD-003 ownership.
 
 - Strict path ownership covers `src/qaas/orchestration/**`, `src/qaas/api/**`,
   `src/qaas/workflows/**`, `src/qaas/deployment/migrations/versions/0002_*.py`,
