@@ -22,10 +22,12 @@ class AuditLogNotifier:
     M0/M1 configures no external outbound delivery channel (Slack, email, or
     webhook) and agents/models remain disabled. Rather than failing a workflow
     *after* the run already reached a terminal gate verdict, this notifier
-    records an idempotent, instance-scoped notification audit record and reports
-    explicitly that external delivery did not occur (``delivered=False``,
-    ``outbound_enabled=False``). When no store is available, it writes a
-    structured log line instead.
+    records an instance-scoped ``run.notify`` audit record keyed by
+    ``identity.idempotency_key`` and reports explicitly that external delivery
+    did not occur (``delivered=False``, ``outbound_enabled=False``). With a
+    durable store, repeat invocations for the same notification key are
+    deduplicated by checking for an existing ``run.notify`` audit record before
+    appending; without a store, it writes a structured log line instead.
     """
 
     def __init__(
@@ -38,7 +40,7 @@ class AuditLogNotifier:
     async def __call__(
         self, identity: IdempotencyIdentity, event: str, summary: str
     ) -> EffectOutcome:
-        """Record the notification and return an explicit non-outbound result."""
+        """Record the notification idempotently and report non-outbound result."""
         handle = deterministic_id(
             "notification",
             identity.instance_id,
@@ -54,8 +56,32 @@ class AuditLogNotifier:
                 "summary": summary,
             }
         )
+        marker = f"notify:{identity.idempotency_key}"
         recorded = "structured_log"
         if self._store is not None:
+            list_audits = getattr(self._store, "list_audits", None)
+            if callable(list_audits):
+                existing = await list_audits(identity.instance_id, identity.run_id)
+                prior = next(
+                    (
+                        entry
+                        for entry in existing
+                        if entry.action == "run.notify" and marker in entry.reason
+                    ),
+                    None,
+                )
+                if prior is not None:
+                    return EffectOutcome(
+                        state="succeeded",
+                        provider_handle=handle,
+                        result={
+                            "delivered": False,
+                            "outbound_enabled": False,
+                            "recorded": "audit_log",
+                            "event": event,
+                            "duplicate": True,
+                        },
+                    )
             await self._store.append_audit(
                 instance_id=identity.instance_id,
                 actor="orchestration.notifier",
@@ -63,7 +89,9 @@ class AuditLogNotifier:
                 action="run.notify",
                 target_id=identity.run_id,
                 outcome="succeeded",
-                reason=f"{event}: outbound_delivery=disabled_m1 audit_recorded",
+                reason=(
+                    f"{event}: {marker} outbound_delivery=disabled_m1 audit_recorded"
+                ),
                 request_digest=digest,
                 occurred_at=self._clock.now_iso(),
             )

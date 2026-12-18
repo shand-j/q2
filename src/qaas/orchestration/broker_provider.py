@@ -77,7 +77,7 @@ _ENV_REF_RE = re.compile(r"^env-ref://[A-Za-z_][A-Za-z0-9_]*$")
 _ORDINAL_RE = re.compile(r"^shard-(0*[1-9][0-9]*)-")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _SHARD_IDEM_RE = re.compile(r"^idem:[0-9a-f]{64}$")
-_SHARD_ID_RE = re.compile(r"^shard-(0*[1-9][0-9]*)-[0-9a-f]{12}$")
+_SHARD_ID_RE = re.compile(r"^shard-(0*[1-9][0-9]*)-[0-9a-fA-F]+$")
 _ALLOWED_SUBKEY_RE = re.compile(
     r"^(:cred|:exec|:test|:revoke|:destroy|:finalize:[1-9][0-9]*"
     r"|:notify:[A-Za-z0-9_.-]+)$"
@@ -879,31 +879,49 @@ class HttpBrokerEffectProvider:
                 "or a canonical shard idempotency key",
             )
         ordinal = _ordinal_from_shard_id(identity.shard_id)
-        total = self._shard_plans.get(
-            (spec.instance_id, spec.run_id, identity.attempt),
-            spec.resources.resolved_shard_limit,
+        registered_total = self._shard_plans.get(
+            (spec.instance_id, spec.run_id, identity.attempt)
         )
+        limit = registered_total or spec.resources.resolved_shard_limit
         if (
             ordinal is None
             or identity.shard_id is None
             or not _SHARD_ID_RE.match(identity.shard_id)
             or ordinal < 1
-            or ordinal > total
+            or ordinal > limit
         ):
             return self._security_failure(
                 "idempotency_conflict",
                 "identity.shard_id ordinal is outside the shard plan",
             )
         resolved_profile = self._cached_profile_digest(spec)
-        if resolved_profile is not None:
-            _key, expected_idem, expected_sid = shard_identity_parts(
-                spec,
-                attempt=identity.attempt,
-                ordinal=ordinal,
-                total=total,
-                resolved_profile_digest=resolved_profile,
+        canonical_shard_id = (
+            re.fullmatch(r"shard-0*[1-9][0-9]*-[0-9a-f]{12}", identity.shard_id)
+            is not None
+        )
+        if resolved_profile is not None and (
+            registered_total is not None or canonical_shard_id
+        ):
+            candidate_totals = (
+                (registered_total,)
+                if registered_total is not None
+                else tuple({limit, ordinal})
             )
-            if base_key != expected_idem or identity.shard_id != expected_sid:
+            matched = False
+            for candidate_total in candidate_totals:
+                if candidate_total < ordinal:
+                    continue
+                _key, expected_idem, expected_sid = shard_identity_parts(
+                    spec,
+                    attempt=identity.attempt,
+                    ordinal=ordinal,
+                    total=candidate_total,
+                    resolved_profile_digest=resolved_profile,
+                )
+                if base_key == expected_idem and identity.shard_id == expected_sid:
+                    matched = True
+                    break
+            if not matched:
                 return self._security_failure(
                     "idempotency_conflict",
                     "identity shard key does not match derived RunSpec shard plan",
@@ -946,25 +964,6 @@ class HttpBrokerEffectProvider:
                 spec, resolved_profile_digest=resolved_profile or None
             )
             suite_digest = compute_suite_digest(spec, profile_digest)
-            if not spec.execution_profile.sha256 and resolved_profile:
-                _sk, expected_idem, _expected_sid = shard_identity_parts(
-                    spec,
-                    attempt=identity.attempt,
-                    ordinal=_ordinal_from_shard_id(identity.shard_id) or 1,
-                    total=total,
-                    resolved_profile_digest=resolved_profile,
-                )
-                if (
-                    identity.idempotency_key.startswith("idem:")
-                    and _strip_subkey(identity.idempotency_key) != expected_idem
-                ):
-                    raise _BrokerCallError(
-                        self._security_failure(
-                            "idempotency_conflict",
-                            "identity shard key does not match resolved "
-                            "profile shard plan",
-                        )
-                    )
             wire_spec = spec.canonical_wire_dict()
             parameters = self._shard_parameters.get(
                 spec.execution_profile.profile_id
@@ -1905,6 +1904,7 @@ class HttpBrokerEffectProvider:
                     result={"destroyed": True, "already_absent": True},
                 )
             shard = self._find_shard(view.shards, identity)
+            cancel_requested = False
             if self._vm_confirmed_destroyed(view, shard):
                 return EffectOutcome(
                     state="succeeded",
@@ -1920,6 +1920,7 @@ class HttpBrokerEffectProvider:
                 )
                 if cancelled.state != "succeeded":
                     return cancelled
+                cancel_requested = True
             elif view.state == "reconciling" or view.outcome == "unknown":
                 await self._reconcile_execution(identity, execution_id, "destroy")
         except _BrokerCallError as exc:
@@ -1949,7 +1950,11 @@ class HttpBrokerEffectProvider:
                 return EffectOutcome(
                     state="succeeded",
                     provider_handle=sandbox_vm_id,
-                    result={"destroyed": True, "broker_managed": True},
+                    result={
+                        "destroyed": True,
+                        "broker_managed": True,
+                        "cancel_requested": cancel_requested,
+                    },
                 )
             if self._clock.monotonic() >= deadline:
                 return failed_outcome(
@@ -1988,6 +1993,7 @@ class HttpBrokerEffectProvider:
                     result={"revoked": True, "already_absent": True},
                 )
             shard = self._find_shard(view.shards, identity)
+            cancel_requested = False
             if self._shard_terminal(view, shard):
                 return EffectOutcome(
                     state="succeeded",
@@ -2003,6 +2009,7 @@ class HttpBrokerEffectProvider:
             )
             if cancelled.state != "succeeded":
                 return cancelled
+            cancel_requested = True
         except _BrokerCallError as exc:
             return exc.outcome
 
@@ -2029,7 +2036,11 @@ class HttpBrokerEffectProvider:
                 return EffectOutcome(
                     state="succeeded",
                     provider_handle=credential_id,
-                    result={"revoked": True, "broker_managed": True},
+                    result={
+                        "revoked": True,
+                        "broker_managed": True,
+                        "cancel_requested": cancel_requested,
+                    },
                 )
             if self._clock.monotonic() >= deadline:
                 return failed_outcome(
@@ -2074,11 +2085,14 @@ class HttpBrokerEffectProvider:
         self, identity: IdempotencyIdentity
     ) -> EffectOutcome:
         """Verify notification audit persistence without consulting the broker."""
-        if self._store is not None:
+        list_audits = (
+            getattr(self._store, "list_audits", None)
+            if self._store is not None
+            else None
+        )
+        if callable(list_audits):
             try:
-                audits = await self._store.list_audits(
-                    self.instance_id, identity.run_id
-                )
+                audits = await list_audits(self.instance_id, identity.run_id)
             except Exception:
                 return self._unknown(identity.idempotency_key)
             marker = f"notify:{identity.idempotency_key}"
@@ -2116,7 +2130,7 @@ class HttpBrokerEffectProvider:
                 retryable=False,
             )
         try:
-            execution_id, status, key_authoritative = await self._resolve_execution(
+            execution_id, status, _key_authoritative = await self._resolve_execution(
                 identity, provider_handle
             )
             if (
@@ -2132,8 +2146,6 @@ class HttpBrokerEffectProvider:
         except _BrokerCallError as exc:
             return self._post_dispatch_outcome(exc, provider_handle)
 
-        if status is None and not key_authoritative:
-            return self._unknown(provider_handle)
         if execution_id is None or status is None:
             applied = kind in (
                 SideEffectKind.SANDBOX_DESTROY,
@@ -2370,6 +2382,21 @@ class HttpBrokerEffectProvider:
                     cred_id = self._shard_credential_handle(view, shard)
                     owners[cred_id] = view.run_id
         return owners
+
+    async def resolve_resource_attempt(self, resource_id: str) -> int | None:
+        """Return the broker execution attempt for a tracked resource handle."""
+        async with self._state_lock:
+            resolved = self._sandbox_to_execution.get(resource_id, resource_id)
+            for (iid, _rid, attempt), exec_id in self._executions.items():
+                if exec_id == resolved and iid == self.instance_id:
+                    return attempt
+        if resolved.startswith("exec_"):
+            try:
+                view = await self._get_execution(resolved)
+            except _BrokerCallError:
+                return None
+            return view.attempt if view is not None else None
+        return None
 
     async def health(self, contract_version: str = CONTRACT_VERSION) -> HealthResult:
         """Query the broker's authenticated SPI health endpoint."""
