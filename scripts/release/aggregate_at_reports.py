@@ -9,9 +9,10 @@ from the PRD bundle (``prd/Agentic-QE-PRDs.yaml`` — the single source of
 truth): every ``acceptance_tests[].id`` of the PRDs in milestones M0 and M1.
 All required IDs must be present and passed, and every contributing pytest
 session must be healthy (``exit_status == 0``, ``status == "passed"``, and no
-``summary.invalid_ids``), for a passing exit status. Missing, failed, or
-skipped required IDs and unhealthy source sessions are recorded in the report
-(never fabricated) and cause a nonzero exit unless ``--allow-partial`` is given.
+``summary.invalid_ids``), for a passing exit status. Missing, failed, skipped,
+or partially skipped (``incomplete``: both passed and skipped cases) required
+IDs and unhealthy source sessions are recorded in the report (never fabricated)
+and cause a nonzero exit unless ``--allow-partial`` is given.
 
 The combined report is deterministic: sources are processed in sorted
 filename order, cases are keyed by nodeid, and nodeid-level conflicts keep
@@ -338,12 +339,19 @@ def merge_cases(
 
 
 def derive_status(cases: dict[str, dict[str, str]]) -> str:
-    """Derive an AT status from merged nodeid outcomes."""
+    """Derive an AT status from merged nodeid outcomes.
+
+    Returns ``missing`` (no cases), ``failed`` (any failure), ``incomplete``
+    (at least one passed and one skipped case, no failures), ``passed`` (all
+    cases passed), or ``skipped`` (all cases skipped).
+    """
     outcomes = [c["outcome"] for c in cases.values()]
     if not outcomes:
         return "missing"
     if "failed" in outcomes:
         return "failed"
+    if "passed" in outcomes and "skipped" in outcomes:
+        return "incomplete"
     if "passed" in outcomes:
         return "passed"
     return "skipped"
@@ -407,10 +415,19 @@ def aggregate(
     missing_required = [
         e["at_id"] for e in acceptance_tests if e["status"] == "missing"
     ]
+    incomplete_required = [
+        e["at_id"] for e in acceptance_tests if e["status"] == "incomplete"
+    ]
     extra_ids = sorted(at for at in cases_by_at if at not in set(required))
     extra_tests = [build_entry(at_id, cases_by_at[at_id]) for at_id in extra_ids]
 
-    status_counts = {"passed": 0, "failed": 0, "skipped": 0, "missing": 0}
+    status_counts = {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0,
+        "missing": 0,
+        "incomplete": 0,
+    }
     for entry in acceptance_tests:
         status_counts[entry["status"]] += 1
 
@@ -439,7 +456,7 @@ def aggregate(
 
     if status_counts["failed"] or status_counts["missing"] or unhealthy_sources:
         overall = "failed"
-    elif status_counts["skipped"]:
+    elif status_counts["skipped"] or status_counts["incomplete"]:
         overall = "partial"
     else:
         overall = "passed"
@@ -453,12 +470,14 @@ def aggregate(
         "scope_warnings": scope_warnings,
         "required_at_ids": required,
         "missing_required_at_ids": missing_required,
+        "incomplete_required_at_ids": incomplete_required,
         "summary": {
             "required_total": len(required),
             "passed": status_counts["passed"],
             "failed": status_counts["failed"],
             "skipped": status_counts["skipped"],
             "missing": status_counts["missing"],
+            "incomplete": status_counts["incomplete"],
             "extra": len(extra_tests),
             "conflicts": len(conflicts),
             "unhealthy_sources": len(unhealthy_sources),
@@ -511,7 +530,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "Exit 0 while recording 'partial'/'failed' status when required "
-            "ATs are missing, failed, or skipped, or a source session is unhealthy"
+            "ATs are missing, failed, skipped, or incomplete (partially "
+            "skipped), or a source session is unhealthy"
         ),
     )
     return parser.parse_args(argv)
@@ -540,7 +560,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  - {source['file']} (status={source['status']})")
     print(
         "Required ATs: {passed} passed, {failed} failed, {skipped} skipped, "
-        "{missing} missing of {required_total}".format(**summary)
+        "{missing} missing, {incomplete} incomplete of {required_total}".format(
+            **summary
+        )
     )
     if combined["conflicts"]:
         print(
@@ -554,6 +576,7 @@ def main(argv: list[str] | None = None) -> int:
         summary["failed"] > 0
         or summary["missing"] > 0
         or summary["skipped"] > 0
+        or summary["incomplete"] > 0
         or bool(combined["unhealthy_sources"])
     )
     if unmet:
@@ -566,6 +589,12 @@ def main(argv: list[str] | None = None) -> int:
         if combined["missing_required_at_ids"]:
             missing = ", ".join(combined["missing_required_at_ids"])
             print(f"Missing required ATs: {missing}", file=sys.stderr)
+        if combined["incomplete_required_at_ids"]:
+            incomplete = ", ".join(combined["incomplete_required_at_ids"])
+            print(
+                f"Incomplete required ATs (passed + skipped cases): {incomplete}",
+                file=sys.stderr,
+            )
     if unmet and args.allow_partial:
         print("Acceptance unmet but --allow-partial given; exiting 0")
         return EXIT_OK

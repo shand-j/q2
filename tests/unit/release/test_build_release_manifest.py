@@ -1224,3 +1224,261 @@ def test_describe_signature_invalid_when_keys_missing(
     assert proc.returncode == 1
     assert "Signature: invalid" in proc.stdout
     assert "Signature: unsigned" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("acceptance_evidence", id="acceptance-evidence"),
+        pytest.param("live_qualification", id="live-qualification"),
+        pytest.param("review_provenance", id="review-provenance"),
+    ],
+)
+@pytest.mark.parametrize(
+    "bad_status",
+    [
+        pytest.param([], id="list-status"),
+        pytest.param({}, id="dict-status"),
+        pytest.param(["attached"], id="list-of-attached-status"),
+    ],
+)
+def test_check_rejects_unhashable_section_status_without_traceback(
+    repo_root: Path, tmp_path: Path, section: str, bad_status: Any
+) -> None:
+    """Regression (R1): status []/{} in a manifest section must be a clean [FAIL]."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest[section]["status"] = bad_status
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL]" in proc.stderr
+    assert f"{section}.status must be 'attached' or 'blocked'" in proc.stderr
+    assert "TypeError" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "bad_status",
+    [
+        pytest.param([], id="list-status"),
+        pytest.param({}, id="dict-status"),
+    ],
+)
+def test_check_rejects_unhashable_gate_and_attached_report_status(
+    repo_root: Path, tmp_path: Path, bad_status: Any
+) -> None:
+    """Regression (R1): unhashable gate or attached AT report status -> [FAIL]."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    manifest["quality_gates"]["ruff-check"]["status"] = bad_status
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL]" in proc.stderr
+    assert "ruff-check" in proc.stderr
+    assert "TypeError" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    at_report = synth / "docs/release/at-all-report.json"
+    at_report.parent.mkdir(parents=True)
+    at_report.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+    out2 = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--at-all-report",
+        "docs/release/at-all-report.json",
+    )
+    manifest2 = load_manifest(out2)
+    payload = passing_at_report()
+    payload["status"] = bad_status
+    at_report.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    manifest2["acceptance_evidence"]["aggregated_report"]["sha256"] = sha256(at_report)
+    write_canonical(out2, manifest2)
+    proc2 = run_manifest(synth, "--check", str(out2), script_root=repo_root)
+    assert proc2.returncode == 1, proc2.stderr
+    assert "[FAIL]" in proc2.stderr
+    assert "aggregated AT report status must be 'passed'" in proc2.stderr
+    assert "TypeError" not in proc2.stderr
+    assert "Traceback" not in proc2.stderr
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("acceptance_evidence", id="acceptance-evidence"),
+        pytest.param("live_qualification", id="live-qualification"),
+        pytest.param("review_provenance", id="review-provenance"),
+    ],
+)
+@pytest.mark.parametrize(
+    "nul_path",
+    [
+        pytest.param("docs/release/evidence.json\x00", id="trailing-nul"),
+        pytest.param("docs/\x00/evidence.json", id="middle-nul"),
+        pytest.param("\x00", id="only-nul"),
+    ],
+)
+def test_check_rejects_nul_byte_in_recorded_evidence_paths(
+    repo_root: Path, tmp_path: Path, section: str, nul_path: str
+) -> None:
+    """Regression (R2): embedded NUL in a recorded path must be a clean [FAIL]."""
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    evidence = synth / "docs/release/evidence.json"
+    evidence.parent.mkdir(parents=True)
+    if section == "acceptance_evidence":
+        evidence.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+        flag = ["--at-all-report", "docs/release/evidence.json"]
+    elif section == "live_qualification":
+        evidence.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
+        flag = ["--live-evidence", "spike=docs/release/evidence.json"]
+    else:
+        evidence.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
+        flag = ["--review-provenance", "docs/release/evidence.json"]
+
+    out = build(tmp_path, repo_root, "--repo-root", str(synth), *flag)
+    manifest = load_manifest(out)
+    if section == "acceptance_evidence":
+        manifest["acceptance_evidence"]["aggregated_report"]["path"] = nul_path
+    elif section == "live_qualification":
+        manifest["live_qualification"]["reports"]["spike"]["path"] = nul_path
+    else:
+        manifest["review_provenance"]["path"] = nul_path
+    write_canonical(out, manifest)
+
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL]" in proc.stderr
+    assert "NUL" in proc.stderr
+    assert "embedded null byte" not in proc.stderr
+    assert "ValueError" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b'{"release": "M1\x00"}\n', id="nul-inside-string"),
+        pytest.param(b'{"release": "M1"}\x00\n', id="nul-after-document"),
+        pytest.param(b"\x00", id="nul-only"),
+    ],
+)
+def test_check_rejects_raw_nul_bytes_in_manifest(
+    repo_root: Path, tmp_path: Path, raw: bytes
+) -> None:
+    """Regression (R2): raw NUL bytes in the manifest file fail cleanly (exit 1)."""
+    target = tmp_path / "nul-manifest.json"
+    target.write_bytes(raw)
+    proc = run_manifest(repo_root, "--check", str(target))
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL] unable to load manifest" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+def test_check_rejects_lone_surrogate_escape_without_traceback(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Escaped lone surrogates must not crash canonical UTF-8 re-encoding."""
+    target = tmp_path / "surrogate-manifest.json"
+    target.write_bytes(b'{"release": "\\ud800"}\n')
+    proc = run_manifest(repo_root, "--check", str(target))
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL]" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        pytest.param(
+            lambda m: m["safety_attestations"].pop("release_signature"),
+            id="missing-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature="signed"),
+            id="wrong-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature=None),
+            id="null-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m.update(safety_attestations={}),
+            id="empty-safety-attestations",
+        ),
+        pytest.param(
+            lambda m: m.pop("safety_attestations"),
+            id="absent-safety-attestations",
+        ),
+    ],
+)
+def test_check_failed_without_blocked_attestation_does_not_print_bare_unsigned(
+    repo_root: Path, tmp_path: Path, mutation: Any
+) -> None:
+    """Regression (R3): CHECK FAILED without a valid release_signature attestation
+    must not print 'Signature: unsigned (blocked: no release key provisioned)'."""
+    out = build(tmp_path, repo_root)
+    manifest = load_manifest(out)
+    mutation(manifest)
+    write_canonical(out, manifest)
+    proc = run_manifest(repo_root, "--check", str(out))
+    assert proc.returncode == 1, proc.stderr
+    assert "CHECK FAILED" in proc.stdout
+    assert (
+        "Signature: unsigned (blocked: no release key provisioned)" not in proc.stdout
+    )
+    assert "Signature: unsigned (unattested:" in proc.stdout
+    assert "release_signature" in proc.stderr
+
+
+def test_attach_rejects_incomplete_summary_count_at_build_and_check(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """An aggregated report recording incomplete > 0 cannot pass acceptance."""
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    at_report = synth / "docs/release/at-all-report.json"
+    at_report.parent.mkdir(parents=True)
+    payload = passing_at_report()
+    payload["summary"]["incomplete"] = 1
+    at_report.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    build_proc = run_manifest(
+        synth,
+        "--repo-root",
+        str(synth),
+        "--at-all-report",
+        "docs/release/at-all-report.json",
+        "--output",
+        str(tmp_path / "m.json"),
+        script_root=repo_root,
+    )
+    assert build_proc.returncode == 2
+    assert "incomplete" in build_proc.stderr
+    assert "Traceback" not in build_proc.stderr
+
+    payload["summary"]["incomplete"] = 0
+    at_report.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    out = build(
+        tmp_path,
+        repo_root,
+        "--repo-root",
+        str(synth),
+        "--at-all-report",
+        "docs/release/at-all-report.json",
+    )
+    manifest = load_manifest(out)
+    payload["summary"]["incomplete"] = 1
+    at_report.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    manifest["acceptance_evidence"]["aggregated_report"]["sha256"] = sha256(at_report)
+    write_canonical(out, manifest)
+    check_proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert check_proc.returncode == 1
+    assert "incomplete" in check_proc.stderr
+    assert "CHECK OK" not in check_proc.stdout

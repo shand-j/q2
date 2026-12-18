@@ -129,9 +129,12 @@ repository.
   `status == "passed"`, `missing_required_at_ids == []`, `unhealthy_sources
   == []`, and `summary` counts `required_total > 0`, `passed == required_total`,
   and `failed == skipped == missing == unhealthy_sources == 0` (strict
-  integers). A partial/failed report written via `--allow-partial` cannot be
-  attached as passing release acceptance evidence (build exits `2`; a
-  manifest pointing at one fails `--check` with exit `1`).
+  integers). Reports emitted by `aggregate_at_reports.py` also record
+  `summary.incomplete` and `incomplete_required_at_ids`; when present, both
+  must be empty/zero (`summary.incomplete` strict integer `0` — already implied
+  by `passed == required_total`). A partial/failed report written via
+  `--allow-partial` cannot be attached as passing release acceptance evidence
+  (build exits `2`; a manifest pointing at one fails `--check` with exit `1`).
 - Not attached: `{"status": "blocked", "aggregated_report": null, "reason": ...}`.
   Blocked means the input does not exist yet; it is never fabricated, and
   `--check` requires `aggregated_report` to be `null`.
@@ -198,12 +201,15 @@ is, `--check` fails closed (exit `1`) if **any** of `algorithm`,
 non-null (`[FAIL] non-null signature block present (...) but no release
 verification key is provisioned`). The `Signature:` line printed by `--check`
 is derived from the manifest itself: `unsigned (blocked: no release key
-provisioned)` only when all four fields are present and null (and the blocked
-attestation is verified), `unverified (non-null ...)` when any signature field
-is populated, and `invalid (missing required fields: ...)` / `invalid
-(unrecognized fields: ...)` / `invalid (signature block is not a JSON object)`
-when the block is structurally invalid. Never treat a manifest carrying
-unverified signature fields as signed.
+provisioned)` only when all four fields are present and null **and**
+`safety_attestations.release_signature` equals `blocked: no release key
+provisioned`; `unsigned (unattested: ...)` when the four fields are null but
+that blocked attestation is missing or invalid (which also fails `--check`);
+`unverified (non-null ...)` when any signature field is populated; and
+`invalid (missing required fields: ...)` / `invalid (unrecognized fields: ...)`
+/ `invalid (signature block is not a JSON object)` when the block is
+structurally invalid. Never treat a manifest carrying unverified signature
+fields as signed.
 
 The signature hook for release time (choose one, implement offline
 verification in `--check`, and record it in `governance/` before signing):
@@ -228,12 +234,15 @@ filename order. When the same nodeid appears with different outcomes, the
 highest-severity outcome wins regardless of filename order (`failed` >
 `passed` > `skipped`), so a later `passed` can never mask an earlier `failed`;
 every conflict is recorded in `conflicts` (`kept` and `discarded` outcomes and
-sources). Per-AT status is recomputed from merged cases: `failed` if any case
-failed, else `passed` if any passed, else `skipped`; a required AT with no
-cases (absent or `cases: []`) is `missing` and listed in
-`missing_required_at_ids`. Entry `at_id` values must full-match
-`\AAT-[0-9]{3}-[0-9]{2}\Z` (a trailing newline such as `"AT-001-01\n"` is
-rejected) and be unique within a report; case `nodeid` values must be
+sources). Per-AT status is recomputed deterministically from merged cases:
+`missing` if no cases are present (absent or `cases: []`, listed in
+`missing_required_at_ids`), `failed` if any case failed, `incomplete` if at
+least one case passed and at least one was skipped with no failures (listed in
+`incomplete_required_at_ids` and counted in `summary.incomplete`), `passed` if
+every case passed, and `skipped` if every case was skipped. Partial skips fail
+closed: an `incomplete` required AT never aggregates as `passed`. Entry `at_id`
+values must full-match `\AAT-[0-9]{3}-[0-9]{2}\Z` (a trailing newline such as
+`"AT-001-01\n"` is rejected) and be unique within a report; case `nodeid` values must be
 non-empty strings and case `outcome` values must be strings in
 `{passed, failed, skipped}`. Reports are parsed as strict RFC 8259 JSON:
 `NaN`/`Infinity`/float overflows and duplicate JSON object keys are rejected
@@ -277,15 +286,17 @@ Exit codes:
 
 - `0` — every required AT is present and passed, and every source session is
   healthy.
-- `1` — at least one required AT is `missing`, `failed`, or `skipped`, or at
-  least one source session is unhealthy (`exit_status != 0`,
-  `status != "passed"`, or non-empty `summary.invalid_ids`); the combined
-  report is still written. **Partial runs** (e.g. only the at-001 and at-002
-  reports present while at-003..at-005 reports are produced by other
-  workstreams) exit `1` with the absent ATs recorded as `missing` in
-  `missing_required_at_ids`. Use `--allow-partial` to write the same report
-  and exit `0` for release-prep scripting; the recorded `status` stays
-  `failed`/`partial` so unmet acceptance is visible in the artifact itself.
+- `1` — at least one required AT is `missing`, `failed`, `skipped`, or
+  `incomplete` (partially skipped), or at least one source session is
+  unhealthy (`exit_status != 0`, `status != "passed"`, or non-empty
+  `summary.invalid_ids`); the combined report is still written. **Partial
+  runs** (e.g. only the at-001 and at-002 reports present while at-003..at-005
+  reports are produced by other workstreams) exit `1` with the absent ATs
+  recorded as `missing` in `missing_required_at_ids`. Use `--allow-partial` to
+  write the same report and exit `0` for release-prep scripting; the recorded
+  `status` stays `failed` (any `failed`/`missing` required AT or unhealthy
+  source) or `partial` (only `skipped`/`incomplete` required ATs) so unmet
+  acceptance is visible in the artifact itself.
 - `2` — input error: unreadable/missing/malformed PRD bundle (required IDs
   are derived from it and fail closed, including missing/empty M0 or M1
   milestones or duplicate release-scope AT IDs), no reports found, unreadable
@@ -329,8 +340,10 @@ Reads raw manifest bytes (no universal-newline normalization) and verifies:
   [`signature`](#signature) above).
 
 All type/structure violations produce clean `[FAIL]` diagnostics instead of
-tracebacks. `source_identity.ofs.provenance_path` must equal
-`templates/ofs/v0.2.0/upstream/PROVENANCE.json`.
+tracebacks — including non-string/unhashable `status` values (`[]`, `{}`),
+embedded NUL (`\x00`) bytes in recorded paths or raw manifest bytes, and
+non-encodable escaped lone surrogates. `source_identity.ofs.provenance_path`
+must equal `templates/ofs/v0.2.0/upstream/PROVENANCE.json`.
 Because `tree_clean` is verified, `--check` only passes when the manifest
 lives in a tree as clean as the one it was built in — build outside the repo
 for pre-commit verification, or commit the in-repo default output before

@@ -909,3 +909,169 @@ def test_manifest_schema_scoped_pytest_examples_use_no_cov(repo_root: Path) -> N
     assert len(scoped) >= 2
     for line in scoped:
         assert "--no-cov" in line, line
+
+
+@pytest.mark.parametrize(
+    "outcomes,expected",
+    [
+        pytest.param({}, "missing", id="no-cases"),
+        pytest.param({"a": "passed"}, "passed", id="single-passed"),
+        pytest.param({"a": "skipped"}, "skipped", id="single-skipped"),
+        pytest.param({"a": "skipped", "b": "skipped"}, "skipped", id="all-skipped"),
+        pytest.param({"a": "passed", "b": "passed"}, "passed", id="all-passed"),
+        pytest.param(
+            {"a": "passed", "b": "skipped"}, "incomplete", id="pass-plus-skip"
+        ),
+        pytest.param(
+            {"a": "skipped", "b": "passed"}, "incomplete", id="skip-plus-pass"
+        ),
+        pytest.param({"a": "failed", "b": "skipped"}, "failed", id="fail-plus-skip"),
+        pytest.param(
+            {"a": "failed", "b": "passed", "c": "skipped"},
+            "failed",
+            id="fail-plus-pass-plus-skip",
+        ),
+    ],
+)
+def test_derive_status_outcome_combinations(
+    outcomes: dict[str, str], expected: str
+) -> None:
+    """Partial skips are 'incomplete'; failures dominate; only all-pass passes."""
+    cases = {node: {"outcome": outcome} for node, outcome in outcomes.items()}
+    assert AGG.derive_status(cases) == expected
+
+
+def test_mixed_passed_and_skipped_required_at_is_incomplete_and_exits_nonzero(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (TDM N7): passed + skipped cases in a required AT must not
+    aggregate as 'passed' with exit 0."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    partial_id = REQUIRED_IDS[0]
+    first[partial_id] = {
+        "tests/synthetic/test_ok.py::test_ok": "passed",
+        "tests/synthetic/test_skip.py::test_skip": "skipped",
+    }
+    write_report(reports_dir / "at-001-report.json", first)
+    write_report(reports_dir / "at-002-report.json", second)
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1, proc.stdout
+    assert "Traceback" not in proc.stderr
+    assert "1 incomplete" in proc.stdout
+    assert "Incomplete required ATs" in proc.stderr
+    assert partial_id in proc.stderr
+
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    assert combined["status"] == "partial"
+    assert combined["summary"]["incomplete"] == 1
+    assert combined["summary"]["passed"] == len(REQUIRED_IDS) - 1
+    assert combined["summary"]["failed"] == 0
+    assert combined["summary"]["skipped"] == 0
+    assert combined["summary"]["missing"] == 0
+    assert combined["incomplete_required_at_ids"] == [partial_id]
+    assert combined["missing_required_at_ids"] == []
+    by_id = {e["at_id"]: e for e in combined["acceptance_tests"]}
+    entry = by_id[partial_id]
+    assert entry["status"] == "incomplete"
+    assert entry["passed"] == 1
+    assert entry["skipped"] == 1
+    assert entry["failed"] == 0
+
+    partial_out = tmp_path / "partial.json"
+    proc2 = run_aggregator(repo_root, reports_dir, partial_out, "--allow-partial")
+    assert proc2.returncode == 0, proc2.stderr
+    combined2 = json.loads(partial_out.read_text(encoding="utf-8"))
+    assert combined2["status"] == "partial"
+    assert combined2["summary"]["incomplete"] == 1
+
+
+def test_cross_report_mixed_passed_and_skipped_is_incomplete(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """A node passed in one report and a sibling skipped in another is incomplete."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    target_id = REQUIRED_IDS[0]
+    first[target_id] = {"tests/synthetic/test_a.py::test_a": "passed"}
+    second[target_id] = {"tests/synthetic/test_b.py::test_b": "skipped"}
+    write_report(reports_dir / "at-001-report.json", first)
+    write_report(reports_dir / "at-002-report.json", second)
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1, proc.stdout
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    by_id = {e["at_id"]: e for e in combined["acceptance_tests"]}
+    assert by_id[target_id]["status"] == "incomplete"
+    assert combined["summary"]["incomplete"] == 1
+    assert combined["incomplete_required_at_ids"] == [target_id]
+
+
+@pytest.mark.parametrize(
+    "bad_status",
+    [
+        pytest.param([], id="list-status"),
+        pytest.param({}, id="dict-status"),
+        pytest.param(["passed"], id="list-of-passed-status"),
+    ],
+)
+def test_unhashable_source_status_fails_closed_without_traceback(
+    repo_root: Path, tmp_path: Path, bad_status: Any
+) -> None:
+    """Regression (R1): non-string/unhashable source status must exit 1 cleanly."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(reports_dir / "at-001-report.json", first)
+    target = reports_dir / "at-002-report.json"
+    write_report(target, second)
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    doc["status"] = bad_status
+    target.write_text(
+        json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    out = tmp_path / "at-all-report.json"
+    proc = run_aggregator(repo_root, reports_dir, out)
+    assert proc.returncode == 1, proc.stderr
+    assert "Unhealthy source reports" in proc.stderr
+    assert "TypeError" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+    combined = json.loads(out.read_text(encoding="utf-8"))
+    assert combined["status"] == "failed"
+    assert len(combined["unhealthy_sources"]) == 1
+
+
+def test_embedded_nul_bytes_in_report_and_bundle_fail_cleanly(
+    repo_root: Path, tmp_path: Path
+) -> None:
+    """Regression (R2): raw NUL bytes in reports or bundle YAML exit 2 cleanly."""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    first, second = all_passed_entries()
+    write_report(reports_dir / "at-001-report.json", first)
+    target = reports_dir / "at-002-report.json"
+    write_report(target, second)
+    target.write_bytes(target.read_bytes().replace(b'"passed"', b'"pass\x00ed"', 1))
+    proc = run_aggregator(repo_root, reports_dir, tmp_path / "out.json")
+    assert proc.returncode == 2
+    assert "invalid JSON" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_bytes((repo_root / BUNDLE).read_bytes() + b"\n# bad\x00comment\n")
+    proc2 = run_aggregator(
+        repo_root,
+        repo_root / FIXTURE_REPORTS,
+        tmp_path / "out2.json",
+        "--bundle",
+        str(bundle),
+    )
+    assert proc2.returncode == 2
+    assert "unable to load PRD bundle" in proc2.stderr
+    assert "Traceback" not in proc2.stderr
