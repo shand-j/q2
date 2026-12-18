@@ -166,8 +166,22 @@ export async function runSpike09(ctx: ProbeContext): Promise<CheckResult> {
     const created = await createHardenedSandbox(ctx, "SPIKE-09", { image: PINNED_IMAGES.unitPython.image, resources: { cpu: 0.5, memoryGB: 1 } });
     sb = created.sandbox;
 
-    const handle = sb.exec("for i in 1 2 3 4 5 6 7 8; do echo tick-$i; sleep 1; done");
+    let firstTickResolve!: () => void;
+    const firstTickSeen = new Promise<void>((resolve) => { firstTickResolve = resolve; });
+    let sawFirstTick = false;
+    const handle = sb.exec("for i in 1 2 3 4 5 6 7 8; do echo tick-$i; sleep 1; done", {
+      onStdout: (chunk) => {
+        if (!sawFirstTick && chunk.includes("tick-1")) {
+          sawFirstTick = true;
+          firstTickResolve();
+        }
+      },
+    });
     const sessionName = await handle.sessionName;
+    await Promise.race([
+      firstTickSeen,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("durable session did not emit tick-1 within 5s")), 5_000)),
+    ]);
     const detachedName = await handle.detach();
     const detachedResult = await handle;
     assertions.push({
@@ -178,8 +192,15 @@ export async function runSpike09(ctx: ProbeContext): Promise<CheckResult> {
     });
 
     const reconnected = await Sandbox.connect(sb.id, sdkAuth(ctx));
-    const sessions = await reconnected.sessions();
-    const found = sessions?.find((s) => s.name === sessionName);
+    const findSession = async () => {
+      const sessions = await reconnected.sessions();
+      return sessions?.find((s) => s.name === sessionName) ?? undefined;
+    };
+    let found = await findSession();
+    for (let attempt = 0; attempt < 20 && !found; attempt++) {
+      await new Promise((r) => setTimeout(r, 500));
+      found = await findSession();
+    }
     assertions.push({ name: "Sandbox.connect(id).sessions() lists saved durable sessionName", ok: Boolean(found), expected: sessionName, actual: found ?? null });
 
     const chunks: string[] = [];

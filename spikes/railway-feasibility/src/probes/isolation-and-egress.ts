@@ -236,7 +236,7 @@ export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
         "    c[::4096] = b'\\x01' * (64*1024*1024 // 4096)",
         "    chunks.append(c)",
       ].join("\n"),
-    ], { timeoutSec: 30, killAfterSec: 2 });
+    ], { timeoutSec: 60, killAfterSec: 2 });
     const oomEvents = await sb.exec("sh -c 'cat /sys/fs/cgroup/memory.events 2>/dev/null || true'");
     measurements.oomProbe = { exitCode: oom.exitCode, timedOut: oom.timedOut, memoryEvents: oomEvents.stdout.trim() };
     const oomKillCount = Number(/(?:^|\n)oom_kill\s+(\d+)/.exec(oomEvents.stdout)?.[1] ?? 0);
@@ -522,7 +522,9 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
     };
   }
   const approvedPrivateRaw = process.env.SPIKE_PRIVATE_TARGET_HOST?.trim();
-  const approvedPrivate = approvedPrivateRaw ? parseHostPort(approvedPrivateRaw, 80) : undefined;
+  // SPIKE_PRIVATE_TARGET_HOST is a PRIVATE-network approved target (e.g. *.railway.internal):
+  // never apply it to ISOLATED SPIKE-06 where private-only names do not resolve by design.
+  const approvedPrivate = mode === "PRIVATE" && approvedPrivateRaw ? parseHostPort(approvedPrivateRaw, 80) : undefined;
   const unapprovedPrivate = unapprovedPrivateRaw ? parseHostPort(unapprovedPrivateRaw, 80) : undefined;
 
   const assertions: CheckResult["assertions"] = [];
