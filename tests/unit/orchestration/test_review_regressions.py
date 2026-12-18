@@ -1475,7 +1475,7 @@ async def test_nb_r3_evaluating_approval_wait_resumes_to_proposed(rig: Any) -> N
     )
     await rig.service.activities.policy_check(run_id)
     assert await rig.service.activities.check_capacity(run_id, 1) == "granted"
-    provisioned = await rig.service.activities.provision_shard(run_id, 1, 0, 1)
+    provisioned = await rig.service.activities.provision_shard(run_id, 1, 1, 1)
     await rig.service.activities.mark_executing(run_id, 1)
     await rig.service.activities.execute_shard(run_id, 1, provisioned["shard_id"])
     await rig.service.state.transition(

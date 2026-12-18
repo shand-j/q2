@@ -124,6 +124,7 @@ async def build_worker_runtime(
         service = build_orchestration_service(
             settings,
             engine=resolved_engine,
+            env=source,
             provider=provider,
             workflow_starter=TemporalClientWorkflowStarter(
                 resolved_client,
@@ -234,6 +235,9 @@ async def run_worker(
             loop.remove_signal_handler(sig)
         if runtime.dispose_engine:
             await runtime.engine.dispose()
+        aclose = getattr(runtime.service.provider, "aclose", None)
+        if callable(aclose):
+            await aclose()
         _emit_log(
             logging.INFO,
             "worker_stopped",

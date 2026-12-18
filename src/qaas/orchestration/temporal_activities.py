@@ -638,6 +638,10 @@ class OrchestrationActivities:
             )
         spec = RunSpec.model_validate(run.run_spec)
 
+        register_plan = getattr(self._deps.provider, "register_shard_plan", None)
+        if callable(register_plan):
+            register_plan(run_id=run_id, attempt=attempt, shard_count=total)
+
         profile_digest = spec.execution_profile.sha256 or spec.runner_image_digest
         suite_digest = spec.source.suite_digest or run.input_digest
         shard_key = compute_shard_key(

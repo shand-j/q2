@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -26,7 +27,14 @@ from qaas.deployment.migrations import build_database_url
 from qaas.deployment.render import load_instance_config
 from qaas.deployment.secrets import SigningContext, collect_config_secret_refs
 from qaas.orchestration.api import HmacBearerAuthenticator
+from qaas.orchestration.broker_provider import (
+    DEFAULT_BROKER_TOKEN_REF,
+    BrokerProviderConfig,
+    HttpBrokerEffectProvider,
+    RunSpecLoader,
+)
 from qaas.orchestration.db import (
+    OrchestrationStore,
     SqlAlchemyOrchestrationStore,
     build_async_engine,
     build_session_factory,
@@ -342,10 +350,84 @@ def load_authenticator(
     )
 
 
+def _broker_token_ref_from_secret_refs(raw: str) -> str:
+    if not raw.strip():
+        return ""
+    try:
+        parsed: Any = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        msg = "QAAS_SECRET_REFS_JSON is not valid JSON"
+        raise RuntimeConfigError(msg) from exc
+    if not isinstance(parsed, dict):
+        msg = "QAAS_SECRET_REFS_JSON must be a JSON object"
+        raise RuntimeConfigError(msg)
+    for key in ("broker_service_token", "broker_token"):
+        value = parsed.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def load_broker_provider(
+    settings: RuntimeSettings,
+    env: Mapping[str, str] | None = None,
+    *,
+    store: OrchestrationStore | None = None,
+) -> EffectProvider | None:
+    """Build the PRD-004 HTTP broker provider when ``BROKER_BASE_URL`` is set.
+
+    Returns ``None`` when no broker endpoint is configured so callers keep the
+    fail-closed ``UnavailableEffectProvider`` default. When an endpoint is
+    configured, missing or plaintext bearer tokens fail closed at startup.
+    """
+    source = os.environ if env is None else env
+    for plain_name in ("BROKER_TOKEN", "QAAS_BROKER_TOKEN"):
+        if plain_name in source:
+            msg = (
+                f"{plain_name} is forbidden; configure BROKER_TOKEN_REF "
+                "as an env-ref:// or secret:// reference"
+            )
+            raise PlaintextSecretError(msg)
+    base_url = (
+        source.get("BROKER_BASE_URL", "").strip()
+        or source.get("QAAS_BROKER_URL", "").strip()
+    )
+    if not base_url:
+        return None
+    token_ref = (
+        source.get("BROKER_TOKEN_REF", "").strip()
+        or _broker_token_ref_from_secret_refs(source.get("QAAS_SECRET_REFS_JSON", ""))
+        or DEFAULT_BROKER_TOKEN_REF
+    )
+    try:
+        config = BrokerProviderConfig(
+            base_url=base_url,
+            instance_id=settings.instance_id,
+            token_ref=token_ref,
+        )
+    except ValidationError as exc:
+        msg = f"invalid broker configuration ({exc.error_count()} field error(s))"
+        raise RuntimeConfigError(msg) from exc
+
+    run_spec_loader: RunSpecLoader | None = None
+    if store is not None:
+
+        async def _load_run_spec(
+            instance_id: str, run_id: str
+        ) -> dict[str, Any] | None:
+            run = await store.get_run(instance_id, run_id)
+            return run.run_spec if run is not None else None
+
+        run_spec_loader = _load_run_spec
+
+    return HttpBrokerEffectProvider(config, env=source, run_spec_loader=run_spec_loader)
+
+
 def build_orchestration_service(
     settings: RuntimeSettings,
     *,
     engine: AsyncEngine | None = None,
+    env: Mapping[str, str] | None = None,
     provider: EffectProvider | None = None,
     workflow_starter: WorkflowStarter | None = None,
     telemetry: OrchestrationTelemetry | None = None,
@@ -355,9 +437,11 @@ def build_orchestration_service(
     Args:
         settings: Validated runtime settings.
         engine: Optional pre-built async engine (otherwise created from settings).
-        provider: Optional ``EffectProvider`` override. Defaults to
-            ``DeterministicFakeProvider`` only in ``QAAS_ENV=test``/``fake``
-            and ``UnavailableEffectProvider`` otherwise.
+        env: Optional environment mapping used to resolve broker configuration.
+        provider: Optional ``EffectProvider`` override. Defaults to the PRD-004
+            HTTP broker client when ``BROKER_BASE_URL`` is configured,
+            ``DeterministicFakeProvider`` in ``QAAS_ENV=test``/``fake`` without
+            a broker URL, and ``UnavailableEffectProvider`` otherwise.
         workflow_starter: Optional Temporal workflow starter override.
         telemetry: Optional telemetry override.
 
@@ -366,10 +450,17 @@ def build_orchestration_service(
     """
     resolved_engine = engine or build_async_engine(settings.database_url)
     store = SqlAlchemyOrchestrationStore(build_session_factory(resolved_engine))
-    resolved_provider: EffectProvider = provider or (
-        DeterministicFakeProvider()
-        if settings.test_mode
-        else UnavailableEffectProvider()
+    broker_provider = (
+        load_broker_provider(settings, env, store=store) if provider is None else None
+    )
+    resolved_provider: EffectProvider = (
+        provider
+        or broker_provider
+        or (
+            DeterministicFakeProvider()
+            if settings.test_mode
+            else UnavailableEffectProvider()
+        )
     )
     return TemporalOrchestrationService(
         instance_config=settings.instance_config,
@@ -410,6 +501,7 @@ __all__ = [
     "build_orchestration_service",
     "is_test_environment",
     "load_authenticator",
+    "load_broker_provider",
     "load_runtime_settings",
     "redact_log_text",
     "redacted_runtime_summary",

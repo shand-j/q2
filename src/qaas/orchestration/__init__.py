@@ -14,7 +14,15 @@ from __future__ import annotations
 from typing import Any
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "BrokerProviderConfig": (
+        "qaas.orchestration.broker_provider",
+        "BrokerProviderConfig",
+    ),
     "EFFECT_POLICIES": ("qaas.orchestration.ledger", "EFFECT_POLICIES"),
+    "HttpBrokerEffectProvider": (
+        "qaas.orchestration.broker_provider",
+        "HttpBrokerEffectProvider",
+    ),
     "BudgetDecision": ("qaas.orchestration.models", "BudgetDecision"),
     "BudgetEnforcer": ("qaas.orchestration.budgets", "BudgetEnforcer"),
     "BudgetLimits": ("qaas.orchestration.models", "BudgetLimits"),

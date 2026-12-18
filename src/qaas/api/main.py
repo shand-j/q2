@@ -83,6 +83,9 @@ def _attach_lifespan(
             finally:
                 if dispose_engine and engine is not None:
                     await engine.dispose()
+                aclose = getattr(service.provider, "aclose", None)
+                if callable(aclose):
+                    await aclose()
                 if settings is not None:
                     _emit_log(
                         logging.INFO,
@@ -133,6 +136,7 @@ def create_app_from_env(
     resolved_service = service or build_orchestration_service(
         settings,
         engine=resolved_engine,
+        env=source,
         provider=provider,
         workflow_starter=workflow_starter,
         telemetry=telemetry or configure_from_env(source),
