@@ -71,7 +71,10 @@ export interface SandboxHandleLike {
   exec(command: string, options?: ExecOptions): ExecHandleLike;
   reattach(sessionName: string, options?: ExecOptions): ExecHandleLike;
   readFileText(path: string, range?: FileReadRange): Promise<string>;
-  readFileStream(path: string, options?: { maxBytes?: number }): Promise<ReadableStream<Uint8Array>>;
+  readFileStream(
+    path: string,
+    options?: { maxBytes?: number; signal?: AbortSignal },
+  ): Promise<ReadableStream<Uint8Array>>;
   writeFile(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void>;
   listFiles(path: string): Promise<SandboxFileEntry[]>;
   statFile(path: string): Promise<SandboxFileEntry>;

@@ -1288,7 +1288,7 @@ test("RB-1 / R2-3: real-client runner exit 143 and exit 0 on TERM finalize cance
               return (cmd: string, o?: ExecOptions) =>
                 String(cmd).includes("# qaas-runner-exec-v1") ? realHandle.exec(cmd, o) : target.exec(cmd, o);
             }
-            const v = Reflect.get(target, prop, receiver) as unknown;
+            const v = Reflect.get(target, prop, target) as unknown;
             return typeof v === "function" ? (v as (...args: unknown[]) => unknown).bind(target) : v;
           },
         });
@@ -1375,7 +1375,7 @@ test("R2-4: real-client cancel during runner _mint sends no init_exec after canc
             return (cmd: string, o?: ExecOptions) =>
               String(cmd).includes("# qaas-runner-exec-v1") ? realHandle.exec(cmd, o) : target.exec(cmd, o);
           }
-          const v = Reflect.get(target, prop, receiver) as unknown;
+          const v = Reflect.get(target, prop, target) as unknown;
           return typeof v === "function" ? (v as (...args: unknown[]) => unknown).bind(target) : v;
         },
       });
@@ -1497,7 +1497,7 @@ test("R2-4: create abort before response and after response never start runner a
               return target.exec(cmd, o);
             };
           }
-          const v = Reflect.get(target, prop, receiver) as unknown;
+          const v = Reflect.get(target, prop, target) as unknown;
           return typeof v === "function" ? (v as (...args: unknown[]) => unknown).bind(target) : v;
         },
       });

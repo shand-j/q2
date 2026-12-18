@@ -174,6 +174,8 @@ export class BrokerService {
   readonly #logger: (event: Record<string, unknown>) => void;
   #initialized = false;
   #closing = false;
+  #storeClosed = false;
+  #closePromise: Promise<void> | null = null;
   readonly metrics: BrokerMetrics = {
     executions_started_total: 0,
     duplicate_starts_total: 0,
@@ -233,6 +235,7 @@ export class BrokerService {
               : {}),
             endpoint: options.config.railwayEndpoint,
             killGraceMs: options.config.killGraceMs,
+            readinessTimeoutMs: options.config.readinessTimeoutMs ?? 300_000,
             ...(options.config.execSettleTimeoutMs !== undefined
               ? { execSettleTimeoutMs: options.config.execSettleTimeoutMs }
               : {}),
@@ -329,15 +332,46 @@ export class BrokerService {
     throw new BrokerError("INFRASTRUCTURE_FAILURE", "Broker did not become idle within timeout");
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    this.#closePromise ??= this.#closeInternal();
+    return this.#closePromise;
+  }
+
+  async #closeInternal(): Promise<void> {
     this.#closing = true;
-    while (this.#inFlight.size > 0) {
-      await Promise.allSettled([...this.#inFlight]);
+    const reason = new CancelledError("broker shutting down");
+    for (const active of this.#activeHandles.values()) {
+      active.cancelled = true;
+      if (!active.controller.signal.aborted) active.controller.abort(reason);
+      const handle = active.handle;
+      if (handle) void handle.kill("TERM").catch(() => undefined);
+    }
+    for (const controller of this.#reattachControllers.values()) {
+      if (!controller.signal.aborted) controller.abort(reason);
+    }
+    this.capacity.cancelAllQueued();
+    const drainTasks = [...this.#inFlight, ...this.#reconcileInFlight.values()];
+    if (drainTasks.length > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(drainTasks),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 75);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
     for (const active of this.#activeHandles.values()) {
       if (active.killTimer) clearTimeout(active.killTimer);
+      active.killTimer = null;
     }
     this.#activeHandles.clear();
+    this.#reattachControllers.clear();
+    this.capacity.releaseAll();
+    this.#storeClosed = true;
     await this.store.close();
   }
 
@@ -662,16 +696,44 @@ export class BrokerService {
       draft.cancellation_requested = true;
       draft.cancellation_reason = reason;
     });
-    await this.#log(id, "", record.attempt, "broker", `cancellation requested: ${reason}`);
-    this.metrics.cancellations_total += 1;
+
     const graceMs = termGraceMs ?? this.config.killGraceMs;
+    for (const active of this.#activeHandles.values()) {
+      if (active.executionId !== id) continue;
+      active.cancelled = true;
+      if (!active.controller.signal.aborted) active.controller.abort(new CancelledError(reason));
+      const handle = active.handle;
+      if (handle) {
+        void handle.kill("TERM").catch(() => undefined);
+        if (active.killTimer) clearTimeout(active.killTimer);
+        active.killTimer = setTimeout(() => {
+          void handle.kill("KILL").catch((error: unknown) => {
+            this.#logger({ level: "warn", event: "kill_signal_failed", execution_id: id, error: safeErrorMessage(error) });
+          });
+        }, graceMs);
+        active.killTimer.unref();
+      }
+    }
+    for (const [key, controller] of this.#reattachControllers) {
+      let matchesExecution = false;
+      try {
+        const parsed = JSON.parse(key) as unknown;
+        matchesExecution = Array.isArray(parsed) && parsed[0] === id;
+      } catch {
+        matchesExecution = false;
+      }
+      if (matchesExecution && !controller.signal.aborted) {
+        controller.abort(new CancelledError(reason));
+      }
+    }
+
     const removed = this.capacity.cancelQueued(id);
-    if (removed > 0) {
+    if (removed > 0 && !this.#storeClosed) {
       await this.store.updateExecution(id, (draft) => {
         for (const shard of draft.shards) {
           if (shard.state === "queued") {
             const attempt = latestAttempt(shard);
-            if (attempt) {
+            if (attempt && !isTerminalState(attempt.state)) {
               Object.assign(attempt, {
                 state: "cancelled",
                 outcome: "cancelled",
@@ -680,6 +742,9 @@ export class BrokerService {
                 message: `Cancelled before start: ${reason}`,
                 ended_at: new Date().toISOString(),
               });
+              if (attempt.provision_intent) {
+                attempt.provision_intent = { ...attempt.provision_intent, state: "destroyed" };
+              }
             }
             shard.state = "cancelled";
             shard.outcome = "cancelled";
@@ -688,28 +753,18 @@ export class BrokerService {
         this.#refreshExecutionSummary(draft);
       });
     }
-    await this.credentials.revokeForExecution(id);
-    const kills: Array<Promise<void>> = [];
-    for (const active of this.#activeHandles.values()) {
-      if (active.executionId !== id || active.cancelled) continue;
-      active.cancelled = true;
-      active.controller.abort(new CancelledError(reason));
-      const handle = active.handle;
-      if (handle) {
-        kills.push(
-          (async () => {
-            await handle.kill("TERM");
-            active.killTimer = setTimeout(() => {
-              void handle.kill("KILL").catch((error: unknown) => {
-                this.#logger({ level: "warn", event: "kill_signal_failed", execution_id: id, error: safeErrorMessage(error) });
-              });
-            }, graceMs);
-            active.killTimer.unref();
-          })(),
-        );
-      }
+    try {
+      await this.#log(id, "", record.attempt, "broker", `cancellation requested: ${reason}`);
+    } catch (error) {
+      this.#logger({
+        level: "warn",
+        event: "cancel_log_failed",
+        execution_id: id,
+        error: safeErrorMessage(error),
+      });
     }
-    await Promise.all(kills);
+    this.metrics.cancellations_total += 1;
+    await this.credentials.revokeForExecution(id);
     return this.getExecution(id);
   }
 
@@ -1586,6 +1641,7 @@ export class BrokerService {
       const bootResult = await sandbox.exec(shard.bootstrapScript, {
         cwd: "/",
         timeoutSec: 180,
+        idleTimeoutMs: 60_000,
         maxOutputBytes: 65536,
         captureOutput: true,
         ephemeral: true,
@@ -1614,9 +1670,7 @@ export class BrokerService {
         state: "running",
         outcome: null,
       });
-      if (active.cancelled || controller.signal.aborted) {
-        throw new CancelledError(execution.cancellation_reason ?? "cancelled");
-      }
+      await this.#throwIfCancelled(executionId, active);
       let runnerTimeoutSec = profile.timeout_sec;
       if (execution.deadline_at) {
         const remainingSec = Math.floor((Date.parse(execution.deadline_at) - Date.now()) / 1000);
@@ -1625,10 +1679,12 @@ export class BrokerService {
         }
         runnerTimeoutSec = Math.min(runnerTimeoutSec, remainingSec);
       }
+      await this.#throwIfCancelled(executionId, active);
       const handle = sandbox.exec(shard.runnerCommand, {
         cwd: "/",
         env: {},
         timeoutSec: runnerTimeoutSec,
+        idleTimeoutMs: Math.max(60_000, Math.min(runnerTimeoutSec * 1000, 120_000)),
         maxOutputBytes: profile.max_output_bytes,
         captureOutput: true,
         ephemeral: false,
@@ -1652,6 +1708,7 @@ export class BrokerService {
       }
       const result = await handle;
       await sink.flush();
+      await this.#throwIfCancelled(executionId, active);
       await this.#finalizeFromSandbox(executionId, shard.shardKey, attemptNumber, sandbox, result);
     } catch (error) {
       if (
@@ -1689,6 +1746,16 @@ export class BrokerService {
           error_code: "INFRASTRUCTURE_FAILURE",
           message: `Exec failed before command start: ${safeErrorMessage(error)}`,
           retryable: true,
+        });
+      } else if (error instanceof ExecInterruptedError && error.timedOut) {
+        await this.#setShardOutcome(executionId, shard.shardKey, attemptNumber, {
+          state: "infrastructure_failed",
+          outcome: "infrastructure_failed",
+          classification: "infrastructure_failure",
+          error_code: "INFRASTRUCTURE_FAILURE",
+          message: "Command deadline exceeded (TERM then KILL)",
+          retryable: true,
+          timed_out: true,
         });
       } else if (error instanceof ExecInterruptedError || error instanceof RailwayConnectionError) {
         if (error instanceof ExecInterruptedError) {
@@ -1740,10 +1807,11 @@ export class BrokerService {
     } finally {
       if (active) {
         if (active.killTimer) clearTimeout(active.killTimer);
+        active.killTimer = null;
         this.#activeHandles.delete(key);
       }
       await this.credentials.revokeForExecution(executionId);
-      if (sandbox && !keepForReconcile) {
+      if (sandbox && !keepForReconcile && !this.#storeClosed) {
         const latest = await this.getExecution(executionId);
         const destroyedAlready = latest.shards
           .find((s) => s.shard_key === shard.shardKey)
@@ -1835,6 +1903,7 @@ export class BrokerService {
     text: string,
     truncated = false,
   ): Promise<void> {
+    if (this.#storeClosed) return;
     const bytes = Buffer.from(text, "utf8");
     const overCap = bytes.byteLength > 65536;
     await this.store.appendLog({
@@ -1887,6 +1956,7 @@ export class BrokerService {
     patch: Partial<ShardAttemptRecord> & { state: ShardAttemptRecord["state"] },
     options?: { onlyIfNonTerminal?: boolean; requireUnbound?: boolean; requireCurrentAttempt?: boolean },
   ): Promise<boolean> {
+    if (this.#storeClosed) return false;
     let applied = false;
     await this.store.updateExecution(executionId, (draft) => {
       const shard = draft.shards.find((s) => s.shard_key === shardKey);
@@ -1914,6 +1984,7 @@ export class BrokerService {
   }
 
   async #markSandboxDestroyedById(sandboxId: string): Promise<void> {
+    if (this.#storeClosed) return;
     for (const execution of await this.store.listExecutions()) {
       let found = false;
       for (const shard of execution.shards) {
@@ -1947,6 +2018,7 @@ export class BrokerService {
   ): Promise<void> {
     try {
       await sandbox.destroy();
+      if (this.#storeClosed) return;
       this.metrics.sandboxes_destroyed_total += 1;
       await this.#markSandboxDestroyedById(sandbox.id);
       await this.#log(executionId, shardKey, attemptNumber, "broker", `sandbox ${sandbox.id} destroyed`);

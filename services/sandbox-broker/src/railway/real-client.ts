@@ -57,6 +57,8 @@ export interface RealRailwayClientOptions {
   readinessTimeoutMs?: number;
   killGraceMs?: number;
   execSettleTimeoutMs?: number;
+  execStartTimeoutMs?: number;
+  graphqlTimeoutMs?: number;
   destroyTimeoutMs?: number;
   destroyPollMs?: number;
   filesTimeoutMs?: number;
@@ -118,6 +120,8 @@ export class RealRailwayClient implements SandboxClient {
   readonly #readinessTimeoutMs: number;
   readonly #killGraceMs: number;
   readonly #execSettleTimeoutMs: number;
+  readonly #execStartTimeoutMs: number;
+  readonly #graphqlTimeoutMs: number;
   readonly #destroyTimeoutMs: number;
   readonly #destroyPollMs: number;
   readonly #filesTimeoutMs: number;
@@ -157,9 +161,12 @@ export class RealRailwayClient implements SandboxClient {
     this.#killGraceMs = options.killGraceMs ?? 5_000;
     this.#execSettleTimeoutMs =
       options.execSettleTimeoutMs ?? Math.min(this.#killGraceMs, 5_000);
+    this.#execStartTimeoutMs =
+      options.execStartTimeoutMs ?? Math.min(this.#readinessTimeoutMs, 60_000);
     this.#destroyTimeoutMs = options.destroyTimeoutMs ?? 15_000;
     this.#destroyPollMs = options.destroyPollMs ?? 250;
     this.#filesTimeoutMs = options.filesTimeoutMs ?? 30_000;
+    this.#graphqlTimeoutMs = options.graphqlTimeoutMs ?? this.#filesTimeoutMs;
   }
 
   async #resolveEnvironmentId(): Promise<string> {
@@ -188,18 +195,41 @@ export class RealRailwayClient implements SandboxClient {
     }
   }
 
-  async #graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  async #graphql<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<T> {
     let response: Response;
+    const timeoutMs = options?.timeoutMs ?? this.#graphqlTimeoutMs;
+    const signals: AbortSignal[] = [];
+    if (options?.signal) signals.push(options.signal);
+    if (timeoutMs > 0) signals.push(AbortSignal.timeout(timeoutMs));
+    const fetchSignal =
+      signals.length === 0
+        ? undefined
+        : signals.length === 1
+          ? signals[0]
+          : AbortSignal.any(signals);
     try {
-      response = await this.#fetch(this.#endpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${this.#token}`,
-        },
-        body: JSON.stringify({ query, variables }),
-      });
+      response = await this.#withSignal(
+        this.#fetch(this.#endpoint, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${this.#token}`,
+          },
+          body: JSON.stringify({ query, variables }),
+          signal: fetchSignal ?? null,
+        }),
+        options?.signal,
+      );
     } catch (error) {
+      if (options?.signal?.aborted) {
+        throw options.signal.reason instanceof Error
+          ? options.signal.reason
+          : new RailwayConnectionError("Railway GraphQL request aborted", { cause: error });
+      }
       throw new RailwayConnectionError("Railway GraphQL transport failed", { cause: error });
     }
     if (response.status === 429) {
@@ -212,8 +242,11 @@ export class RealRailwayClient implements SandboxClient {
     }
     let payload: GraphQLResponse<T>;
     try {
-      payload = (await response.json()) as GraphQLResponse<T>;
+      payload = (await this.#withSignal(response.json() as Promise<unknown>, options?.signal)) as GraphQLResponse<T>;
     } catch (error) {
+      if (options?.signal?.aborted) {
+        throw options.signal.reason instanceof Error ? options.signal.reason : error;
+      }
       throw new RailwayGraphQLError(`Railway GraphQL returned non-JSON (HTTP ${response.status})`, response.status);
     }
     if (!response.ok || (payload.errors && payload.errors.length > 0) || !payload.data) {
@@ -223,16 +256,47 @@ export class RealRailwayClient implements SandboxClient {
     return payload.data;
   }
 
+  async #withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    promise.catch(() => undefined);
+    if (signal.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new RailwayConnectionError("Railway GraphQL request aborted");
+    }
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new RailwayConnectionError("Railway GraphQL request aborted"),
+        );
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([promise, abortPromise]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   async #mintShellToken(
     sandboxId: string,
     scope: "shell" | "files:read" | "files:read files:write",
+    signal?: AbortSignal,
   ): Promise<string> {
     const environmentId = await this.#resolveEnvironmentId();
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("Shell token mint aborted");
+    }
     const data = await this.#graphql<{ generateShellToken?: string }>(
       `mutation RailwayGenerateShellToken($input: ShellTokenInput!) {
         generateShellToken(input: $input)
       }`,
       { input: { environmentId, instanceId: sandboxId, kind: "sandbox", scope } },
+      { ...(signal ? { signal } : {}), timeoutMs: this.#filesTimeoutMs },
     );
     if (!data.generateShellToken) {
       throw new RailwayGraphQLError("Railway did not return a shell token", 200);
@@ -258,7 +322,13 @@ export class RealRailwayClient implements SandboxClient {
     if (!/^sha256:[0-9a-f]{64}$/.test(options.image.split("@")[1] ?? "")) {
       throw new SandboxFailedError("uncreated", "FAILED", "IMAGE_NOT_DIGEST_PINNED");
     }
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error ? options.signal.reason : new Error("Sandbox create aborted");
+    }
     const environmentId = await this.#resolveEnvironmentId();
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error ? options.signal.reason : new Error("Sandbox create aborted");
+    }
     const input: Record<string, unknown> = {
       environmentId,
       image: options.image,
@@ -273,6 +343,10 @@ export class RealRailwayClient implements SandboxClient {
         sandboxCreate(input: $input) { ${SANDBOX_FIELDS} }
       }`,
       { input },
+      {
+        ...(options.signal ? { signal: options.signal } : {}),
+        timeoutMs: this.#readinessTimeoutMs,
+      },
     );
     try {
       const ready = await this.#waitForRunning(data.sandboxCreate, options.signal);
@@ -401,8 +475,12 @@ export class RealRailwayClient implements SandboxClient {
     return this.#WebSocketImpl;
   }
 
-  _mint(sandboxId: string, scope: "shell" | "files:read" | "files:read files:write"): Promise<string> {
-    return this.#mintShellToken(sandboxId, scope);
+  _mint(
+    sandboxId: string,
+    scope: "shell" | "files:read" | "files:read files:write",
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return this.#mintShellToken(sandboxId, scope, signal);
   }
 
   async _destroy(id: string): Promise<void> {
@@ -486,6 +564,18 @@ export class RealRailwayClient implements SandboxClient {
   get filesTimeoutMs(): number {
     return this.#filesTimeoutMs;
   }
+
+  get execStartTimeoutMs(): number {
+    return this.#execStartTimeoutMs;
+  }
+
+  get readinessTimeoutMs(): number {
+    return this.#readinessTimeoutMs;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function headerValue(pairs: readonly unknown[], name: string): string | undefined {
@@ -621,6 +711,10 @@ class RealSandboxHandle implements SandboxHandleLike {
       throw new ExecNotStartedError("Ephemeral execs cannot specify a durable sessionName");
     }
     const sandbox = this;
+    const abortReason = (): unknown =>
+      options.signal?.reason ??
+      new ExecInterruptedError("Exec aborted", { stdout, stderr, timedOut: false });
+
     let socket: WebSocket | null = null;
     let sessionResolve!: (name: string) => void;
     let sessionReject!: (error: unknown) => void;
@@ -628,9 +722,33 @@ class RealSandboxHandle implements SandboxHandleLike {
       sessionResolve = resolve;
       sessionReject = reject;
     });
+    sessionName.catch(() => undefined);
     let started = false;
     let finished = false;
     let armSettleDeadline: (() => void) | undefined;
+    let stdout = "";
+    let stderr = "";
+
+    const closeSocketQuietly = (): void => {
+      try {
+        socket?.close(1000, "");
+      } catch {
+        // already closed
+      }
+    };
+
+    if (options.signal?.aborted) {
+      const reason = abortReason();
+      const rejectedResult = Promise.reject(reason) as Promise<ExecResult>;
+      return new RealExecHandle({
+        sessionName: Promise.reject(reason),
+        result: rejectedResult,
+        kill: async () => false,
+        detach: async () => {
+          throw reason;
+        },
+      });
+    }
 
     const kill = async (signal: ExecSignal = "TERM"): Promise<boolean> => {
       if (finished || !socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -652,9 +770,10 @@ class RealSandboxHandle implements SandboxHandleLike {
       let idleTimer: NodeJS.Timeout | undefined;
       let settled = false;
       let terminating = false;
+      let terminationKind: "timeout" | "abort" | "idle" | null = null;
       let timedOut = false;
-      let stdout = "";
-      let stderr = "";
+      let initSent = false;
+      let abortRequested = false;
 
       const cleanup = (): void => {
         armSettleDeadline = undefined;
@@ -675,23 +794,36 @@ class RealSandboxHandle implements SandboxHandleLike {
         fn();
       };
 
+      const protocolFail = (message: string): void => {
+        const err = new RailwayConnectionError(message);
+        finish(() => {
+          closeSocketQuietly();
+          if (started || initSent) sessionResolve(options.sessionName ?? "unknown");
+          else sessionReject(err);
+          reject(err);
+        });
+      };
+
+      const settleErrorFor = (kind: "timeout" | "abort" | "idle" | "kill", settleMsText: string): Error => {
+        const reason = options.signal?.reason;
+        if (kind === "abort" && reason instanceof Error && reason.name === "CancelledError") {
+          return reason;
+        }
+        return new ExecInterruptedError(`Exec did not settle within ${settleMsText}ms (${kind})`, {
+          stdout,
+          stderr,
+          timedOut: kind === "timeout" ? true : timedOut,
+        });
+      };
+
       armSettleDeadline = () => {
         if (settled || settleTimer) return;
         const settleMs = sandbox.#client.execSettleTimeoutMs;
         settleTimer = setTimeout(() => {
           finish(() => {
-            try {
-              socket?.close(1000, "");
-            } catch {
-              // already closed
-            }
+            closeSocketQuietly();
             sessionResolve(options.sessionName ?? "unknown");
-            reject(
-              new ExecInterruptedError(
-                `Exec did not settle within ${settleMs}ms after KILL`,
-                { stdout, stderr, timedOut },
-              ),
-            );
+            reject(settleErrorFor(terminationKind ?? "kill", String(settleMs)));
           });
         }, settleMs);
         settleTimer.unref();
@@ -700,41 +832,107 @@ class RealSandboxHandle implements SandboxHandleLike {
       const beginTermination = (kind: "timeout" | "abort" | "idle"): void => {
         if (settled || terminating) return;
         terminating = true;
+        terminationKind = kind;
         if (kind === "timeout") timedOut = true;
+        if (!initSent) {
+          finish(() => {
+            closeSocketQuietly();
+            if (kind === "abort") {
+              sessionReject(abortReason());
+              reject(abortReason());
+            } else {
+              const err = new ExecInterruptedError(
+                `Exec timed out before init_exec was sent (${kind})`,
+                { stdout, stderr, timedOut },
+              );
+              sessionReject(err);
+              reject(err);
+            }
+          });
+          return;
+        }
         void kill("TERM");
         const graceMs = sandbox.#client.killGraceMs;
         killTimer = setTimeout(() => {
           void kill("KILL");
         }, graceMs);
         killTimer.unref();
+        const settleWindow = graceMs + sandbox.#client.execSettleTimeoutMs;
+        if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(() => {
           finish(() => {
-            try {
-              socket?.close(1000, "");
-            } catch {
-              // already closed
-            }
+            closeSocketQuietly();
             sessionResolve(options.sessionName ?? "unknown");
-            reject(
-              new ExecInterruptedError(
-                `Exec did not settle within ${graceMs + sandbox.#client.execSettleTimeoutMs}ms after TERM/KILL escalation (${kind})`,
-                { stdout, stderr, timedOut },
-              ),
-            );
+            reject(settleErrorFor(kind, String(settleWindow)));
           });
-        }, graceMs + sandbox.#client.execSettleTimeoutMs);
+        }, settleWindow);
         settleTimer.unref();
       };
 
       const onAbort = (): void => {
+        abortRequested = true;
+        if (settled) return;
+        if (!initSent) {
+          beginTermination("abort");
+          return;
+        }
         beginTermination("abort");
       };
 
+      const resetIdleTimer = (): void => {
+        const idleMs = options.idleTimeoutMs;
+        if (!idleMs || idleMs <= 0 || settled || terminating) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => beginTermination("idle"), idleMs);
+        idleTimer.unref();
+      };
+
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted) {
+        onAbort();
+        return;
+      }
+
+      const startDeadlineMs =
+        options.timeoutSec && options.timeoutSec > 0
+          ? options.timeoutSec * 1000
+          : sandbox.#client.execStartTimeoutMs;
+      timeoutTimer = setTimeout(() => {
+        if (options.timeoutSec === undefined && initSent) return;
+        beginTermination("timeout");
+      }, startDeadlineMs);
+      timeoutTimer.unref();
+      hardDeadlineTimer = setTimeout(() => {
+        if (settled) return;
+        if (options.timeoutSec === undefined && initSent && !terminating) return;
+        finish(() => {
+          closeSocketQuietly();
+          sessionResolve(options.sessionName ?? "unknown");
+          reject(
+            new ExecInterruptedError("Exec exceeded total hard settle deadline from start", {
+              stdout,
+              stderr,
+              timedOut: true,
+            }),
+          );
+        });
+      }, startDeadlineMs + sandbox.#client.killGraceMs + sandbox.#client.execSettleTimeoutMs + 50);
+      hardDeadlineTimer.unref();
+
       void (async () => {
         try {
-          const jwt = await sandbox.#client._mint(sandbox.id, "shell");
+          const jwt = await sandbox.#client._mint(sandbox.id, "shell", options.signal);
+          if (settled || options.signal?.aborted) {
+            if (!settled) onAbort();
+            return;
+          }
           const activeWatch = sandbox.#client._watchHandshake("exec");
           watch = activeWatch;
+          if (settled || options.signal?.aborted) {
+            activeWatch.dispose();
+            if (!settled) onAbort();
+            return;
+          }
           const WS = sandbox.#client.WebSocketCtor;
           const ws = new WS(sandbox.#client._wsEndpoint("exec"), [
             SHELL_SUBPROTOCOL,
@@ -743,121 +941,151 @@ class RealSandboxHandle implements SandboxHandleLike {
           ]);
           socket = ws;
           ws.binaryType = "arraybuffer";
+          if (settled || options.signal?.aborted) {
+            closeSocketQuietly();
+            if (!settled) onAbort();
+            return;
+          }
           const maxBytes = Math.max(0, options.maxOutputBytes ?? MAX_CAPTURE_BYTES_DEFAULT);
           const stdoutDecoder = new TextDecoder();
           const stderrDecoder = new TextDecoder();
           let captured = 0;
           let truncated = false;
 
-          const resetIdleTimer = (): void => {
-            const idleMs = options.idleTimeoutMs;
-            if (!idleMs || idleMs <= 0 || settled || terminating) return;
-            if (idleTimer) clearTimeout(idleTimer);
-            idleTimer = setTimeout(() => beginTermination("idle"), idleMs);
-            idleTimer.unref();
-          };
-
-          options.signal?.addEventListener("abort", onAbort, { once: true });
           resetIdleTimer();
 
           ws.onopen = () => {
+            if (settled || options.signal?.aborted) {
+              if (!settled) onAbort();
+              closeSocketQuietly();
+              return;
+            }
             activeWatch.dispose();
-            ws.send(JSON.stringify({ type: "exec_hello" }));
+            try {
+              ws.send(JSON.stringify({ type: "exec_hello" }));
+            } catch {
+              protocolFail("Failed to send exec_hello on exec WebSocket");
+            }
           };
 
           ws.onmessage = (event: MessageEvent) => {
             if (settled) return;
-            resetIdleTimer();
-            const data: unknown = event.data;
-            if (data instanceof ArrayBuffer) {
-              const view = new Uint8Array(data);
-              if (view.length <= 1) return;
-              const isStdout = view[0] === STDOUT_FRAME;
-              const isStderr = view[0] === STDERR_FRAME;
-              if (!isStdout && !isStderr) return;
-              const remaining = maxBytes - captured;
-              if (remaining <= 0) {
-                truncated = true;
-                return;
-              }
-              const rawBytes = view.subarray(1);
-              const slice = rawBytes.byteLength > remaining ? rawBytes.subarray(0, remaining) : rawBytes;
-              if (slice.byteLength < rawBytes.byteLength) truncated = true;
-              captured += slice.byteLength;
-              if (isStdout) {
-                const text = stdoutDecoder.decode(slice, { stream: true });
-                stdout += text;
-                if (text) options.onStdout?.(text);
-              } else {
-                const text = stderrDecoder.decode(slice, { stream: true });
-                stderr += text;
-                if (text) options.onStderr?.(text);
-              }
-              return;
-            }
-            if (typeof data !== "string") return;
-            let frame: { type?: string; data?: Record<string, unknown> };
             try {
-              frame = JSON.parse(data) as { type?: string; data?: Record<string, unknown> };
-            } catch {
-              return;
-            }
-            if (frame.type === "exec_capabilities") {
-              const initData: Record<string, unknown> = { command };
-              if (options.cwd) initData["cwd"] = options.cwd;
-              if (options.env && Object.keys(options.env).length > 0) initData["env"] = options.env;
-              if (options.sessionName) initData["durable_session_name"] = options.sessionName;
-              if (options.resumeFromLastRead) initData["resume_from_last_read"] = true;
-              if (options.ephemeral) initData["ephemeral"] = true;
-              ws.send(JSON.stringify({ type: "init_exec", data: initData }));
-              if (settled) return;
-              if (options.sessionName) sessionResolve(options.sessionName);
-              if (options.signal?.aborted) {
-                beginTermination("abort");
+              resetIdleTimer();
+              const data: unknown = event.data;
+              if (data instanceof ArrayBuffer) {
+                const view = new Uint8Array(data);
+                if (view.length <= 1) return;
+                const isStdout = view[0] === STDOUT_FRAME;
+                const isStderr = view[0] === STDERR_FRAME;
+                if (!isStdout && !isStderr) return;
+                const remaining = maxBytes - captured;
+                if (remaining <= 0) {
+                  truncated = true;
+                  return;
+                }
+                const rawBytes = view.subarray(1);
+                const slice = rawBytes.byteLength > remaining ? rawBytes.subarray(0, remaining) : rawBytes;
+                if (slice.byteLength < rawBytes.byteLength) truncated = true;
+                captured += slice.byteLength;
+                if (isStdout) {
+                  const text = stdoutDecoder.decode(slice, { stream: true });
+                  stdout += text;
+                  if (text) options.onStdout?.(text);
+                } else {
+                  const text = stderrDecoder.decode(slice, { stream: true });
+                  stderr += text;
+                  if (text) options.onStderr?.(text);
+                }
                 return;
               }
-              if (!terminating && options.timeoutSec && options.timeoutSec > 0) {
-                const timeoutMs = options.timeoutSec * 1000;
-                timeoutTimer = setTimeout(() => beginTermination("timeout"), timeoutMs);
-                timeoutTimer.unref();
-                hardDeadlineTimer = setTimeout(
-                  () => beginTermination("timeout"),
-                  timeoutMs + sandbox.#client.killGraceMs + sandbox.#client.execSettleTimeoutMs,
-                );
-                hardDeadlineTimer.unref();
+              if (typeof data !== "string") return;
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(data);
+              } catch {
+                protocolFail("Malformed exec WebSocket JSON frame");
+                return;
               }
-              return;
-            }
-            if (frame.type === "durable_session" && typeof frame.data?.["durable_session_name"] === "string") {
-              sessionResolve(frame.data["durable_session_name"]);
-              return;
-            }
-            if (frame.type === "exec_started") {
-              started = true;
-              return;
-            }
-            if (frame.type === "exit") {
-              const code = typeof frame.data?.["exit_code"] === "number" ? frame.data["exit_code"] : null;
-              finish(() => {
-                if (!truncated) {
-                  stdout += stdoutDecoder.decode();
-                  stderr += stderrDecoder.decode();
+              if (!isRecord(parsed)) {
+                protocolFail("Malformed exec WebSocket frame: expected JSON object");
+                return;
+              }
+              const type = typeof parsed["type"] === "string" ? parsed["type"] : undefined;
+              const dataObj = isRecord(parsed["data"]) ? parsed["data"] : undefined;
+              if (type === "exec_capabilities") {
+                if (initSent || terminating) return;
+                if (options.signal?.aborted || abortRequested) {
+                  onAbort();
+                  return;
                 }
+                const initData: Record<string, unknown> = { command };
+                if (options.cwd) initData["cwd"] = options.cwd;
+                if (options.env && Object.keys(options.env).length > 0) initData["env"] = options.env;
+                if (options.sessionName) initData["durable_session_name"] = options.sessionName;
+                if (options.resumeFromLastRead) initData["resume_from_last_read"] = true;
+                if (options.ephemeral) initData["ephemeral"] = true;
+                initSent = true;
                 try {
-                  ws.close(1000, "");
+                  ws.send(JSON.stringify({ type: "init_exec", data: initData }));
                 } catch {
-                  // already closed
+                  initSent = false;
+                  protocolFail("Failed to send init_exec on exec WebSocket");
+                  return;
                 }
-                resolve({ exitCode: code, stdout, stderr, truncated, timedOut });
-              });
-              return;
-            }
-            if (frame.type === "error") {
-              const detail = typeof frame.data?.["message"] === "string" ? frame.data["message"] : "exec error";
-              finish(() => {
-                if (!started) sessionReject(new ExecNotStartedError(detail));
-                reject(new ExecInterruptedError(detail, { stdout, stderr, timedOut }));
-              });
+                if (options.signal?.aborted || abortRequested) {
+                  beginTermination("abort");
+                  return;
+                }
+                if (settled) return;
+                if (options.sessionName) sessionResolve(options.sessionName);
+                return;
+              }
+              if (type === "durable_session" && dataObj && typeof dataObj["durable_session_name"] === "string") {
+                sessionResolve(dataObj["durable_session_name"]);
+                return;
+              }
+              if (type === "exec_started") {
+                started = true;
+                return;
+              }
+              if (type === "exit") {
+                const code = typeof dataObj?.["exit_code"] === "number" ? dataObj["exit_code"] : null;
+                if (abortRequested || options.signal?.aborted || terminationKind === "abort") {
+                  finish(() => {
+                    closeSocketQuietly();
+                    sessionResolve(options.sessionName ?? "unknown");
+                    reject(abortReason());
+                  });
+                  return;
+                }
+                finish(() => {
+                  if (!truncated) {
+                    stdout += stdoutDecoder.decode();
+                    stderr += stderrDecoder.decode();
+                  }
+                  closeSocketQuietly();
+                  sessionResolve(options.sessionName ?? "unknown");
+                  resolve({ exitCode: code, stdout, stderr, truncated, timedOut });
+                });
+                return;
+              }
+              if (type === "error") {
+                const detail = dataObj && typeof dataObj["message"] === "string" ? dataObj["message"] : "exec error";
+                finish(() => {
+                  closeSocketQuietly();
+                  if (abortRequested || options.signal?.aborted) {
+                    sessionResolve(options.sessionName ?? "unknown");
+                    reject(abortReason());
+                    return;
+                  }
+                  if (!started && !initSent) sessionReject(new ExecNotStartedError(detail));
+                  else sessionResolve(options.sessionName ?? "unknown");
+                  reject(new ExecInterruptedError(detail, { stdout, stderr, timedOut }));
+                });
+              }
+            } catch {
+              protocolFail("Unhandled error processing exec WebSocket frame");
             }
           };
 
@@ -865,12 +1093,19 @@ class RealSandboxHandle implements SandboxHandleLike {
             if (settled) return;
             const rateLimited = watch?.rateLimit();
             finish(() => {
-              if (rateLimited) {
+              if (abortRequested || options.signal?.aborted || terminationKind === "abort") {
+                const err = abortReason();
+                if (!initSent && !started) sessionReject(err);
+                else sessionResolve(options.sessionName ?? "unknown");
+                reject(err);
+                return;
+              }
+              if (rateLimited && !terminating) {
                 sessionReject(rateLimited);
                 reject(rateLimited);
                 return;
               }
-              if (!started) {
+              if (!started && !terminating) {
                 const err = new ExecNotStartedError(
                   `Exec socket closed before command started (code ${event.code}${event.reason ? `: ${event.reason}` : ""})`,
                 );
@@ -893,15 +1128,33 @@ class RealSandboxHandle implements SandboxHandleLike {
             if (settled) return;
             const rateLimited = watch?.rateLimit();
             finish(() => {
-              const err = rateLimited ?? new ExecNotStartedError("Exec WebSocket connection failed before start");
-              sessionReject(err);
+              closeSocketQuietly();
+              if (abortRequested || options.signal?.aborted) {
+                sessionReject(abortReason());
+                reject(abortReason());
+                return;
+              }
+              const err: Error =
+                rateLimited && !started && !initSent
+                  ? rateLimited
+                  : !started && !initSent
+                    ? new ExecNotStartedError("Exec WebSocket connection failed before start")
+                    : new ExecInterruptedError("Exec WebSocket connection failed mid-command", {
+                        stdout,
+                        stderr,
+                        timedOut,
+                      });
+              if (err instanceof ExecNotStartedError) sessionReject(err);
+              else sessionResolve(options.sessionName ?? "unknown");
               reject(err);
             });
           };
         } catch (error) {
           finish(() => {
-            sessionReject(error);
-            reject(error);
+            closeSocketQuietly();
+            const err = options.signal?.aborted ? abortReason() : error;
+            sessionReject(err);
+            reject(err);
           });
         }
       })();
@@ -964,31 +1217,54 @@ class RealSandboxHandle implements SandboxHandleLike {
         const id = String(nextId);
         nextId = nextId >= 65535 ? 1 : nextId + 1;
         return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
+          const cleanup = (): void => {
+            clearTimeout(timer);
             ws.removeEventListener("message", onMessage);
-            reject(new RailwayConnectionError(`Files RPC ${type} timed out after ${timeoutMs}ms`));
+            ws.removeEventListener("close", onClose);
+            ws.removeEventListener("error", onError);
+          };
+          const fail = (error: RailwayConnectionError): void => {
+            cleanup();
+            reject(error);
+          };
+          const timer = setTimeout(() => {
+            fail(new RailwayConnectionError(`Files RPC ${type} timed out after ${timeoutMs}ms`));
           }, timeoutMs);
           timer.unref();
+          const onClose = (): void => {
+            fail(new RailwayConnectionError(`Files WebSocket closed during ${type} RPC`));
+          };
+          const onError = (): void => {
+            fail(new RailwayConnectionError(`Files WebSocket error during ${type} RPC`));
+          };
           const onMessage = (event: MessageEvent): void => {
-            if (typeof event.data !== "string") return;
             try {
-              const frame = JSON.parse(event.data) as { id?: string; type?: string; data?: unknown };
-              if (frame.id !== id) return;
-              clearTimeout(timer);
-              ws.removeEventListener("message", onMessage);
-              if (frame.type === "error") {
-                reject(new RailwayConnectionError(`Remote files error: ${JSON.stringify(frame.data)}`));
+              if (typeof event.data !== "string") return;
+              const frame: unknown = JSON.parse(event.data);
+              if (!isRecord(frame)) {
+                fail(new RailwayConnectionError(`Malformed files ${type} response frame`));
+                return;
+              }
+              if (frame["id"] !== id) return;
+              if (frame["type"] === "error") {
+                fail(new RailwayConnectionError(`Remote files error: ${JSON.stringify(frame["data"] ?? null)}`));
               } else {
-                resolve(frame.data);
+                cleanup();
+                resolve(frame["data"]);
               }
             } catch {
-              clearTimeout(timer);
-              ws.removeEventListener("message", onMessage);
-              reject(new RailwayConnectionError(`Malformed files ${type} response frame`));
+              fail(new RailwayConnectionError(`Malformed files ${type} response frame`));
             }
           };
           ws.addEventListener("message", onMessage);
-          ws.send(JSON.stringify({ type, id, data }));
+          ws.addEventListener("close", onClose);
+          ws.addEventListener("error", onError);
+          try {
+            ws.send(JSON.stringify({ type, id, data }));
+          } catch (error) {
+            cleanup();
+            reject(error instanceof Error ? error : new RailwayConnectionError(`Failed to send ${type} RPC`));
+          }
         });
       };
       return await fn(call, ws);
@@ -1012,65 +1288,79 @@ class RealSandboxHandle implements SandboxHandleLike {
       return new Promise<void>((resolve, reject) => {
         const id = "1";
         const timeoutMs = this.#client.filesTimeoutMs;
-        const timer = setTimeout(() => {
-          cleanup();
-          reject(new RailwayConnectionError(`File read timed out after ${timeoutMs}ms: ${path}`));
-        }, timeoutMs);
-        timer.unref();
         const cleanup = (): void => {
           clearTimeout(timer);
           ws.removeEventListener("message", onMessage);
           ws.removeEventListener("close", onClose);
+          ws.removeEventListener("error", onError);
         };
-        const onClose = (): void => {
+        const failRead = (message: string): void => {
           cleanup();
-          reject(new RailwayConnectionError(`Files WebSocket closed while reading ${path}`));
+          reject(new RailwayConnectionError(message));
+        };
+        const timer = setTimeout(() => {
+          failRead(`File read timed out after ${timeoutMs}ms: ${path}`);
+        }, timeoutMs);
+        timer.unref();
+        const onClose = (): void => {
+          failRead(`Files WebSocket closed while reading ${path}`);
+        };
+        const onError = (): void => {
+          failRead(`Files WebSocket error while reading ${path}`);
         };
         const onMessage = (event: MessageEvent): void => {
-          if (event.data instanceof ArrayBuffer) {
-            const view = new DataView(event.data);
-            if (view.byteLength < 12) return;
-            const frameType = view.getUint16(2);
-            const len = Math.min(view.getUint32(8), event.data.byteLength - 12);
-            if (received + len > maxBytes) {
-              cleanup();
-              reject(
-                new RailwayConnectionError(
-                  `Remote file ${path} exceeds read bound of ${maxBytes} bytes`,
-                ),
-              );
-              return;
+          try {
+            if (event.data instanceof ArrayBuffer) {
+              if (event.data.byteLength < 12) {
+                failRead("Malformed binary files frame: shorter than 12-byte header");
+                return;
+              }
+              const view = new DataView(event.data);
+              const frameType = view.getUint16(2);
+              const declared = view.getUint32(8);
+              if (declared !== event.data.byteLength - 12) {
+                failRead("Malformed binary files frame: declared length mismatch");
+                return;
+              }
+              const len = declared;
+              if (received + len > maxBytes) {
+                failRead(`Remote file ${path} exceeds read bound of ${maxBytes} bytes`);
+                return;
+              }
+              if (len > 0) {
+                chunks.push(new Uint8Array(event.data.slice(12, 12 + len)));
+                received += len;
+              }
+              if (frameType === FILES_READ_END) {
+                cleanup();
+                resolve();
+              }
+            } else if (typeof event.data === "string") {
+              const frame: unknown = JSON.parse(event.data);
+              if (!isRecord(frame)) {
+                failRead("Malformed files WebSocket frame: expected JSON object");
+                return;
+              }
+              if (frame["id"] === id && frame["type"] === "error") {
+                failRead(`File not found or unreadable: ${path}`);
+              }
             }
-            if (len > 0) {
-              chunks.push(new Uint8Array(event.data.slice(12, 12 + len)));
-              received += len;
-            }
-            if (frameType === FILES_READ_END) {
-              cleanup();
-              resolve();
-            }
-          } else if (typeof event.data === "string") {
-            let frame: { id?: string; type?: string };
-            try {
-              frame = JSON.parse(event.data) as { id?: string; type?: string };
-            } catch {
-              cleanup();
-              reject(new RailwayConnectionError("Malformed files WebSocket frame"));
-              return;
-            }
-            if (frame.id === id && frame.type === "error") {
-              cleanup();
-              reject(new RailwayConnectionError(`File not found or unreadable: ${path}`));
-            }
+          } catch {
+            failRead(`Malformed files WebSocket frame while reading ${path}`);
           }
         };
         ws.addEventListener("message", onMessage);
         ws.addEventListener("close", onClose);
+        ws.addEventListener("error", onError);
         const reqData: Record<string, unknown> = { path };
         if (range?.offset !== undefined) reqData["offset"] = range.offset;
         if (range?.fromEnd !== undefined) reqData["fromEnd"] = range.fromEnd;
         reqData["length"] = maxBytes;
-        ws.send(JSON.stringify({ type: "read", id, data: reqData }));
+        try {
+          ws.send(JSON.stringify({ type: "read", id, data: reqData }));
+        } catch (error) {
+          failRead(`Failed to send read request: ${error instanceof Error ? error.message : "error"}`);
+        }
       });
     });
     const merged = new Uint8Array(received);
@@ -1082,10 +1372,15 @@ class RealSandboxHandle implements SandboxHandleLike {
     return new TextDecoder().decode(merged);
   }
 
-  async readFileStream(path: string, options?: { maxBytes?: number }): Promise<ReadableStream<Uint8Array>> {
-    const stat = await this.statFile(path);
+  async readFileStream(
+    path: string,
+    options?: { maxBytes?: number; signal?: AbortSignal },
+  ): Promise<ReadableStream<Uint8Array>> {
     const maxBytes =
-      options?.maxBytes !== undefined ? Math.max(0, Math.floor(options.maxBytes)) : undefined;
+      options?.maxBytes !== undefined
+        ? Math.max(0, Math.floor(options.maxBytes))
+        : MAX_FILE_TEXT_BYTES_DEFAULT;
+    const stat = await this.statFile(path);
     if (stat.size === 0) {
       return new ReadableStream<Uint8Array>({
         start(controller) {
@@ -1093,7 +1388,10 @@ class RealSandboxHandle implements SandboxHandleLike {
         },
       });
     }
-    const limit = maxBytes !== undefined ? Math.min(stat.size, maxBytes + 1) : stat.size;
+    const limit = Math.min(stat.size, maxBytes + 1);
+    if (options?.signal?.aborted) {
+      throw options.signal.reason ?? new RailwayConnectionError("File stream read aborted");
+    }
     const jwt = await this.#client._mint(this.id, "files:read");
     const watch = this.#client._watchHandshake("files");
     const WS = this.#client.WebSocketCtor;
@@ -1102,6 +1400,7 @@ class RealSandboxHandle implements SandboxHandleLike {
     let received = 0;
     let ended = false;
     let idleTimer: NodeJS.Timeout | undefined;
+    let removeAbortListener = (): void => undefined;
     const closeWs = (): void => {
       if (ws.readyState === 3) return;
       try {
@@ -1124,64 +1423,106 @@ class RealSandboxHandle implements SandboxHandleLike {
           if (ended) return;
           ended = true;
           if (idleTimer) clearTimeout(idleTimer);
+          removeAbortListener();
           watch.dispose();
           closeWs();
-          controller.error(error);
+          try {
+            controller.error(error);
+          } catch {
+            // stream already errored/closed
+          }
         };
+        const finishClean = (): void => {
+          if (ended) return;
+          ended = true;
+          if (idleTimer) clearTimeout(idleTimer);
+          removeAbortListener();
+          watch.dispose();
+          closeWs();
+          controller.close();
+        };
+        const onAbort = (): void => {
+          fail(
+            options?.signal?.reason ??
+              new RailwayConnectionError(`File stream read aborted: ${path}`),
+          );
+        };
+        removeAbortListener = () => {
+          options?.signal?.removeEventListener("abort", onAbort);
+        };
+        options?.signal?.addEventListener("abort", onAbort, { once: true });
+        if (options?.signal?.aborted) {
+          onAbort();
+          return;
+        }
         armIdle();
         ws.onopen = () => {
+          if (ended) return;
           watch.dispose();
-          ws.send(JSON.stringify({ type: "read", id: "1", data: { path, offset: 0, length: limit } }));
+          try {
+            ws.send(JSON.stringify({ type: "read", id: "1", data: { path, offset: 0, length: limit } }));
+          } catch {
+            fail(new RailwayConnectionError(`Failed to send stream read request: ${path}`));
+          }
         };
         ws.onmessage = (event: MessageEvent) => {
           if (ended) return;
-          armIdle();
-          if (event.data instanceof ArrayBuffer) {
-            if (event.data.byteLength < 12) return;
-            const view = new DataView(event.data);
-            const frameType = view.getUint16(2);
-            const len = Math.min(view.getUint32(8), event.data.byteLength - 12);
-            if (len > 0 && received < limit) {
-              const take = Math.min(len, limit - received);
-              controller.enqueue(new Uint8Array(event.data.slice(12, 12 + take)));
-              received += take;
-            }
-            if (frameType === FILES_READ_END || received >= limit) {
-              ended = true;
-              if (idleTimer) clearTimeout(idleTimer);
-              watch.dispose();
-              closeWs();
-              controller.close();
-            }
-            return;
-          }
-          if (typeof event.data === "string") {
-            let frame: { id?: string; type?: string };
-            try {
-              frame = JSON.parse(event.data) as { id?: string; type?: string };
-            } catch {
-              fail(new RailwayConnectionError("Malformed files WebSocket frame"));
+          try {
+            armIdle();
+            if (event.data instanceof ArrayBuffer) {
+              if (event.data.byteLength < 12) {
+                fail(new RailwayConnectionError("Malformed binary stream frame: shorter than 12-byte header"));
+                return;
+              }
+              const view = new DataView(event.data);
+              const frameType = view.getUint16(2);
+              const declared = view.getUint32(8);
+              if (declared !== event.data.byteLength - 12) {
+                fail(new RailwayConnectionError("Malformed binary stream frame: declared length mismatch"));
+                return;
+              }
+              const len = declared;
+              if (len > 0 && received < limit) {
+                const take = Math.min(len, limit - received);
+                controller.enqueue(new Uint8Array(event.data.slice(12, 12 + take)));
+                received += take;
+              }
+              if (frameType === FILES_READ_END || received >= limit) {
+                finishClean();
+              }
               return;
             }
-            if (frame.id === "1" && frame.type === "error") {
-              fail(new RailwayConnectionError(`File not found or unreadable: ${path}`));
+            if (typeof event.data === "string") {
+              const frame: unknown = JSON.parse(event.data);
+              if (!isRecord(frame)) {
+                fail(new RailwayConnectionError("Malformed files WebSocket frame: expected JSON object"));
+                return;
+              }
+              if (frame["id"] === "1" && frame["type"] === "error") {
+                fail(new RailwayConnectionError(`File not found or unreadable: ${path}`));
+              }
             }
+          } catch (error) {
+            fail(
+              error instanceof RailwayConnectionError
+                ? error
+                : new RailwayConnectionError(`Malformed file stream frame: ${path}`),
+            );
           }
         };
         ws.onerror = () => {
-          watch.dispose();
           fail(new RailwayConnectionError(`Files WebSocket failed reading ${path}`));
         };
         ws.onclose = (event: { code: number; reason: string }) => {
           if (ended) return;
           const limited = watch.rateLimit();
-          watch.dispose();
           fail(limited ?? new RailwayConnectionError(`Files WebSocket closed mid-read (${event.code})`));
         };
       },
       cancel: () => {
         ended = true;
         if (idleTimer) clearTimeout(idleTimer);
+        removeAbortListener();
         watch.dispose();
         closeWs();
       },
@@ -1191,70 +1532,102 @@ class RealSandboxHandle implements SandboxHandleLike {
   async writeFile(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void> {
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
     await this.#withFiles("files:read files:write", async (_call, ws) => {
-      const ready = new Promise<void>((resolve, reject) => {
-        const onMessage = (event: MessageEvent): void => {
-          if (typeof event.data !== "string") return;
-          let frame: { id?: string; type?: string };
-          try {
-            frame = JSON.parse(event.data) as { id?: string; type?: string };
-          } catch {
+      const timeoutMs = this.#client.filesTimeoutMs;
+      const waitPhase = (expectedType: string, label: string, sendInit?: () => void): Promise<void> =>
+        new Promise<void>((resolve, reject) => {
+          let phaseSettled = false;
+          const cleanup = (): void => {
+            clearTimeout(timer);
             ws.removeEventListener("message", onMessage);
-            reject(new RailwayConnectionError("Malformed files WebSocket frame"));
-            return;
+            ws.removeEventListener("close", onClose);
+            ws.removeEventListener("error", onError);
+          };
+          const failPhase = (error: unknown): void => {
+            if (phaseSettled) return;
+            phaseSettled = true;
+            cleanup();
+            reject(error instanceof Error ? error : new RailwayConnectionError(`Write failed during ${label}`));
+          };
+          const timer = setTimeout(() => {
+            failPhase(new RailwayConnectionError(`Write ${label} timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          const onClose = (): void => {
+            failPhase(new RailwayConnectionError(`Files WebSocket closed during write ${label}`));
+          };
+          const onError = (): void => {
+            failPhase(new RailwayConnectionError(`Files WebSocket error during write ${label}`));
+          };
+          const onMessage = (event: MessageEvent): void => {
+            if (phaseSettled) return;
+            try {
+              if (typeof event.data !== "string") return;
+              const frame: unknown = JSON.parse(event.data);
+              if (!isRecord(frame)) {
+                failPhase(new RailwayConnectionError("Malformed files WebSocket frame: expected JSON object"));
+                return;
+              }
+              if (frame["id"] !== "1") return;
+              if (frame["type"] === expectedType) {
+                phaseSettled = true;
+                cleanup();
+                resolve();
+              } else if (frame["type"] === "error") {
+                failPhase(new RailwayConnectionError(`Remote write failed during ${label}`));
+              }
+            } catch {
+              failPhase(new RailwayConnectionError(`Malformed files WebSocket frame during write ${label}`));
+            }
+          };
+          ws.addEventListener("message", onMessage);
+          ws.addEventListener("close", onClose);
+          ws.addEventListener("error", onError);
+          if (sendInit) {
+            try {
+              sendInit();
+            } catch (error) {
+              failPhase(error);
+            }
           }
-          if (frame.id !== "1") return;
-          if (frame.type === "write_ready") {
-            ws.removeEventListener("message", onMessage);
-            resolve();
-          } else if (frame.type === "error") {
-            ws.removeEventListener("message", onMessage);
-            reject(new RailwayConnectionError("Remote write_start failed"));
-          }
-        };
-        ws.addEventListener("message", onMessage);
-        ws.send(JSON.stringify({ type: "write_start", id: "1", data: { path, mode: options?.mode ?? 0, size: bytes.byteLength } }));
+        });
+
+      await waitPhase("write_ready", "write_ready", () => {
+        ws.send(
+          JSON.stringify({
+            type: "write_start",
+            id: "1",
+            data: { path, mode: options?.mode ?? 0, size: bytes.byteLength },
+          }),
+        );
       });
-      await ready;
-      const done = new Promise<void>((resolve, reject) => {
-        const onMessage = (event: MessageEvent): void => {
-          if (typeof event.data !== "string") return;
-          let frame: { id?: string; type?: string };
-          try {
-            frame = JSON.parse(event.data) as { id?: string; type?: string };
-          } catch {
-            ws.removeEventListener("message", onMessage);
-            reject(new RailwayConnectionError("Malformed files WebSocket frame"));
-            return;
-          }
-          if (frame.id !== "1") return;
-          if (frame.type === "ok") {
-            ws.removeEventListener("message", onMessage);
-            resolve();
-          } else if (frame.type === "error") {
-            ws.removeEventListener("message", onMessage);
-            reject(new RailwayConnectionError("Remote file write failed"));
-          }
-        };
-        ws.addEventListener("message", onMessage);
-      });
-      for (let offset = 0; offset < bytes.byteLength; offset += 65536) {
-        const chunk = bytes.subarray(offset, Math.min(offset + 65536, bytes.byteLength));
-        const isLast = offset + 65536 >= bytes.byteLength;
-        const frame = new Uint8Array(12 + chunk.byteLength);
-        const view = new DataView(frame.buffer);
-        view.setUint16(0, 1);
-        view.setUint16(2, isLast ? FILES_WRITE_END : FILES_WRITE_CHUNK);
-        view.setUint32(4, offset / 65536);
-        view.setUint32(8, chunk.byteLength);
-        frame.set(chunk, 12);
-        ws.send(frame);
-      }
-      if (bytes.byteLength === 0) {
-        const frame = new Uint8Array(12);
-        const view = new DataView(frame.buffer);
-        view.setUint16(0, 1);
-        view.setUint16(2, FILES_WRITE_END);
-        ws.send(frame);
+      const done = waitPhase("ok", "ok");
+      try {
+        for (let offset = 0; offset < bytes.byteLength; offset += 65536) {
+          const chunk = bytes.subarray(offset, Math.min(offset + 65536, bytes.byteLength));
+          const isLast = offset + 65536 >= bytes.byteLength;
+          const frame = new Uint8Array(12 + chunk.byteLength);
+          const view = new DataView(frame.buffer);
+          view.setUint16(0, 1);
+          view.setUint16(2, isLast ? FILES_WRITE_END : FILES_WRITE_CHUNK);
+          view.setUint32(4, offset / 65536);
+          view.setUint32(8, chunk.byteLength);
+          frame.set(chunk, 12);
+          ws.send(frame);
+        }
+        if (bytes.byteLength === 0) {
+          const frame = new Uint8Array(12);
+          const view = new DataView(frame.buffer);
+          view.setUint16(0, 1);
+          view.setUint16(2, FILES_WRITE_END);
+          ws.send(frame);
+        }
+      } catch (error) {
+        done.catch(() => undefined);
+        try {
+          ws.close(1000, "");
+        } catch {
+          // already closed
+        }
+        throw error;
       }
       await done;
     });

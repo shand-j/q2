@@ -139,6 +139,17 @@ export class CapacityController {
     return removed;
   }
 
+  cancelAllQueued(): number {
+    const removed = this.#queued.length;
+    this.#queued.length = 0;
+    return removed;
+  }
+
+  releaseAll(): void {
+    this.#active.clear();
+    this.#queued.length = 0;
+  }
+
   activeForInstance(instanceId: string): number {
     let count = 0;
     for (const active of this.#active.values()) {
