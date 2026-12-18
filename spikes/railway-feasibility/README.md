@@ -8,13 +8,15 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
 
 - `runner/egress.nft.template` — VM-level `inet qaas_egress` default-deny ruleset template using
   concatenated `(ip, proto, port)` sets (`ipv4_addr . inet_service` / `ipv6_addr . inet_service`).
-  Atomic `add table` + `delete table` replace; cloud metadata denies come first; when
-  `preservePlatformAgent` is set (Railway live runs), a root-only (`meta skuid 0`) exemption for
-  Railway's `rlwy-init` health/control probes and `fd12::10` host services follows; Railway
-  control-plane denies then precede explicit destination tuples; explicit tuples precede
-  RFC1918/loopback denies; IPv6 is default-denied unless explicitly allowed; `ct state
-  established,related` sits after all destination denies. Every rule carries packet/byte counters;
-  `log prefix` is optional and auto-detected at boot.
+  Atomic `add table` + `delete table` replace; IPv4 cloud metadata denies come first; when
+  `preservePlatformAgent` is set (Railway live runs), a single root-only (`meta skuid 0 oifname
+  "eth0" counter accept`) exemption follows — placed **after** IPv4 metadata denies
+  (`@metadata_exact_v4`, `@metadata_cidr_v4`) and **before** the IPv6 ULA reject (`fc00::/7`, which
+  covers `fd12::10` host services and AWS IPv6 metadata `fd00:ec2::254`), Railway control-plane
+  denies (`@denied_control_v4/v6`), and `@private_v4`; explicit destination tuples then precede
+  RFC1918/loopback denies; IPv6 is default-denied for non-exempt UIDs unless explicitly allowed;
+  `ct state established,related` sits after all destination denies. Every rule carries packet/byte
+  counters; `log prefix` is optional and auto-detected at boot.
 - `runner/seccomp-exec.c` — dependency-free static classic-BPF launcher installed with
   `PR_SET_NO_NEW_PRIVS=1` before `setpriv`. Kills non-x86_64 arch and x32 ABI syscalls
   (`nr >= 0x40000000`); blocks `unshare`, `setns`, `clone(CLONE_NEW*)`, `clone3`
@@ -26,24 +28,51 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
   `policy drop` via numeric `nft -n list table` (never stalls on reverse-DNS lookups once external
   DNS is blocked), enforces user-namespace lockdown (`user.max_user_namespaces=0` + `/proc/sys`
   read-only when writable, else mandatory `seccomp-exec`, else fails closed with exit `78`),
-  optionally resolves `QAAS_BOOTSTRAP_ALLOW_TCP` private targets as root, remounts `/etc`, `/usr`,
-  `/bin`, `/sbin`, `/lib`, `/lib64` read-only (`--rbind` so `/etc/hosts` and `/etc/resolv.conf`
-  submounts stay visible), keeps `/run/qaas/out` on the root filesystem (visible to Railway's
-  host-side SFTP `/writeable/merged`) with a size-capped `/run/qaas/scratch` tmpfs for FIFOs/head
-  buffers, and drops to `uid=10001` via `setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all
-  --bounding-set=-all`.
+  resolves `QAAS_BOOTSTRAP_ALLOW_TCP` private targets as root **before** `nft -f`, and is fully
+  idempotent across repeat invocations on the same microVM:
+  - **Read-only-safe staged `/etc/hosts` pins:** pins from `QAAS_HOSTS_PIN_FILE` and resolved
+    `QAAS_BOOTSTRAP_ALLOW_TCP` `ip host` pairs are merged (exact-line deduplicated via `grep -qxF`)
+    into root-owned `0644` `/run/qaas/hosts.staged` on rootfs (`/run/qaas`, outside `/etc`). Missing
+    pins are appended to a temp copy and written **in place** to `hosts.staged` (same inode, so an
+    existing bind mount updates immediately). `hosts.staged` is bind-mounted over `/etc/hosts` only
+    when `stat -L -c '%d:%i'` device:inode differs (never stacks duplicate bind mounts) and then
+    `mount -o remount,bind,ro /etc/hosts` is enforced strictly. Bootstrap **never** appends to
+    `/etc/hosts` directly and **never** remounts `/etc` or `/etc/hosts` read-write — even after
+    untrusted code ran on a prior exec. Every `QAAS_BOOTSTRAP_ALLOW_TCP` host is re-verified with
+    `getent ahostsv4` **before** `nft -f` (resolves from staged pins even when DNS is unreachable on
+    repeat bootstrap), nft `allowed_tcp_v4` tuples are inserted idempotently after `nft -f` (which
+    resets prior per-exec allows to the base policy), and `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`,
+    `/lib64` are remounted read-only (`--rbind` + `remount,bind,ro`, including `/etc/hosts`).
+    Every failure path in root bootstrap fails closed via `fail_closed` (exit `78` with
+    `bootstrap-runner: FAIL_CLOSED: ...` on stderr), never a bare `set -e` exit `2`. Note: retained
+    `hosts.staged` pins from an earlier exec only affect name resolution; they grant no network
+    access because nft `policy drop` and `@private_v4` still deny any tuple not allowed for the
+    current exec.
+  - **Scratch tmpfs `mountpoint` guard:** `mount -t tmpfs ... mode=0700,nosuid,nodev` on
+    `/run/qaas/scratch` runs only when `mountpoint -q "$SCRATCH_DIR"` is false; repeat bootstrap
+    never falls through to `chmod 0777` on an already-mounted `0700` scratch tmpfs and never
+    falls back to a world-writable scratch dir on rootfs (tmpfs mount failure fails closed with
+    exit `78`; `0700` and `uid:gid` are re-asserted on an existing mount).
+  - **Privilege drop & provenance:** keeps `/run/qaas/out` on rootfs (SFTP-visible) with `0700`
+    `uid=10001`, records `"execId":"$QAAS_EXEC_ID"` in `/run/qaas/isolation.json` immediately before
+    dropping privileges via `setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all
+    --bounding-set=-all` to `uid=10001`.
 - `runner/run-bounded.sh` — POSIX-sh exec supervisor: process-group `timeout` (TERM, then KILL after
   `QAAS_KILL_AFTER_SEC`) with an explicit deadline sentinel so `timedOut=true` only on actual
-  deadline expiry (cgroup OOM SIGKILL `137` is `timedOut=false`), per-file payload size cap via
-  `prlimit --fsize=$QAAS_MAX_ARTIFACT_BYTES`, `TERM`/`INT`/`HUP`/`EXIT` traps forwarding signals and
-  escalating to KILL, `/proc`-based runner-UID reaper that kills `setsid`/daemonized grandchildren on
-  cancel, timeout, and normal exit before waiting on stdio FIFOs (no inherited-pipe stall; spares
-  supervisor, ancestors, readers, escalator, watchdog, PID 1, and pre-existing same-UID processes),
-  concurrent bounded pipes (no SIGPIPE, no >64 KiB pipe deadlock), disk-bounded artifact capture
-  (ENOSPC-safe `result.json`), actual captured byte counts, exact exit-code preservation, and
-  optional `QAAS_READY_FILE` notification once traps are armed and the payload is spawned (assumes
-  one active `run-bounded.sh` per `uid=10001` at a time; concurrent same-UID execs require per-exec
-  cgroups).
+  deadline expiry (cgroup OOM SIGKILL `137` is `timedOut=false`), **per-file** payload size cap via
+  `prlimit --fsize=$QAAS_MAX_ARTIFACT_BYTES` (soft+hard `RLIMIT_FSIZE` inherited across fork/exec —
+  caps each file individually, **not** aggregate bytes written to rootfs), `TERM`/`INT`/`HUP`/`EXIT`
+  traps forwarding signals and escalating to KILL, `/proc`-based runner-UID reaper that kills
+  `setsid`/daemonized grandchildren on cancel, timeout, and normal exit before waiting on stdio
+  FIFOs (no inherited-pipe stall; spares supervisor, ancestors, readers, escalator, watchdog, PID 1,
+  and pre-existing same-UID processes), concurrent bounded pipes (no SIGPIPE, no >64 KiB pipe
+  deadlock), disk-bounded artifact capture (ENOSPC-safe result file), actual captured byte counts,
+  exact exit-code preservation, `"execId":"$QAAS_EXEC_ID"` in the result JSON, startup removal of
+  stale `result*.json` / `stdout.captured` / `stderr.captured` in `QAAS_WORK_DIR`, and optional
+  `QAAS_READY_FILE` notification once traps are armed and the payload is spawned. `QAAS_RESULT_PATH`
+  defaults to `$QAAS_WORK_DIR/result.json` (used by direct/local-proof callers); `execHardened`
+  always supplies a unique per-exec path. Assumes one active `run-bounded.sh` per `uid=10001` at a
+  time; concurrent same-UID execs require per-exec cgroups and per-exec capture paths.
 - `src/cli.ts` + `src/suite-status.ts` — `preflight`, `probe`, and `list-checks` commands emitting
   machine-readable JSON keyed by `SPIKE-01`..`SPIKE-12` and mapped to `AT-002-01` / `AT-004-01..05`.
 - `local/` — Docker proof harness (`--cap-add=NET_ADMIN --cap-add=SYS_ADMIN` on disposable
@@ -54,7 +83,7 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
 ```bash
 npm ci
 npm run typecheck
-npm test                 # 17 unit tests (policy, tuples, counters-only fallback, platform-agent rule, hypervisor CPU cap, egress script, helpers, 9.9 MB scrollback bytes, x32 seccomp, async destroy polling, PARTIAL, pagination, supervisor + scratch/fsize + setsid)
+npm test                 # 21 unit tests (policy, tuples, counters-only fallback, platform-agent single skuid rule & order, hypervisor CPU cap, egress script, helpers, 9.9 MB scrollback bytes, x32 seccomp [skips without gcc], async destroy polling, PARTIAL, pagination, supervisor + scratch/fsize + setsid, repeat bootstrap staged /etc/hosts + scratch 0700 + exit 78, execHardened stale-result/execId freshness)
 
 # Fail-closed preflight (exit 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS when no token is set)
 npm run preflight
@@ -102,7 +131,16 @@ npm run probe -- --json results/live-report.json
   `meta skuid 0` on `eth0` (matching Railway's own `railway_idle` `chain local` "core" rule; guest
   `socket cgroupv2` path lookup fails because cgroup paths are not mounted for `nft`). Untrusted
   payloads run as `uid=10001` with `no_new_privs=1` and `max_user_namespaces=0` and can never match
-  `skuid=0`; cloud metadata denies still precede the exemption.
+  `skuid=0`; IPv4 cloud metadata denies (`@metadata_exact_v4`, `@metadata_cidr_v4`) and `ct state
+  invalid` still precede the exemption.
+  **Exact `skuid=0` scope:** because the single `meta skuid 0 oifname "eth0" counter accept` rule sits
+  *before* `ip6 daddr { ..., fc00::/7, ... } reject`, `@denied_control_v4/v6` (Railway control-plane
+  443/2226), and `@private_v4` (RFC1918/private), any `uid=0` process on `eth0` — including Railway's
+  native raw `sandbox.exec()` — **bypasses those IPv6 ULA (incl. `fd00:ec2::254`), control-plane, and
+  private denies** (and is otherwise accepted on `eth0`). Raw `sandbox.exec()` runs as `uid=0` and is
+  therefore reserved strictly for trusted broker diagnostics (e.g. `nft -n list table` readback) —
+  **untrusted code must always go through `bootstrap-runner.sh` + `setpriv` as `uid=10001`**, never
+  raw `sandbox.exec()`.
 - **CPU vs memory ceilings (`SPIKE-04`):** Railway provisions `max(1, ceil(cpu))` vCPUs at the
   Firecracker hypervisor layer (`cpu: 0.5` → 1 guest vCPU; `cpu: 2` → 2 guest vCPUs, verified via
   `cpuset.cpus.effective`, `nproc`, and `/proc/cpuinfo`). Guest `/sys/fs/cgroup/cpu.max` is
@@ -120,8 +158,13 @@ npm run probe -- --json results/live-report.json
 - **PRIVATE mode DNS & approved private targets:** `PRIVATE` sandboxes resolve `*.railway.internal`
   via `nameserver fd12::10` (IPv6 ULA, on `eth0`), and Railway's private fabric routes to deployed
   services rather than peer sandbox `eth0` IPs. `bootstrap-runner.sh` resolves
-  `QAAS_BOOTSTRAP_ALLOW_TCP` as trusted root **before** applying `policy drop`, then inserts the
-  resolved `(ip, port)` tuples idempotently and pins `/etc/hosts`. With `preservePlatformAgent`,
+  `QAAS_BOOTSTRAP_ALLOW_TCP` as trusted root **before** applying `nft -f`, stages `ip host` pins via
+  the root-owned `hosts.staged` bind mount over `/etc/hosts` (works on first and Nth bootstrap without
+  touching read-only `/etc`), verifies `getent ahostsv4` before `nft -f`, and then inserts the
+  resolved `(ip, port)` tuples idempotently into `allowed_tcp_v4` after `nft -f`. When
+  `SPIKE_PRIVATE_TARGET_HOST` is set, `SPIKE_UNAPPROVED_PRIVATE_TARGET` must point to a **different,
+  unapproved** `(host, port)` destination (an approved tuple is allowed by definition and would fail
+  `UNAPPROVED_PRIVATE_PEER=DENIED` if given as its own unapproved target). With `preservePlatformAgent`,
   the `meta skuid 0` rule precedes the IPv6 ULA reject so `rlwy-init` DNS/control stays healthy.
 - **Representative browser image (`SPIKE-11`):** `mcr.microsoft.com/playwright:v1.49.1-noble` ships
   browser binaries (`/ms-playwright/chromium-*/chrome-linux/chrome`) without the `playwright` npm
@@ -141,6 +184,47 @@ npm run probe -- --json results/live-report.json
   accepted; `Sandbox.connect(id)` can still report `DESTROYING` immediately afterward.
   `waitForSandboxDestroyed()` polls (bounded 15s, failing closed on any other status or error) until
   `DESTROYED` or `SandboxNotFoundError`.
+
+## Hardened exec & broker security contract
+
+- **Untrusted code always runs as `uid=10001`, never raw `sandbox.exec()`:** raw Railway
+  `sandbox.exec()` executes as `uid=0` (root) on the microVM and matches `meta skuid 0 oifname "eth0"`
+  when `preservePlatformAgent` is enabled (bypassing IPv6 ULA, control-plane, and private denies).
+  Untrusted payloads must only be launched through `execHardened` / `bootstrap-runner.sh` (and
+  PRD-004's broker must use `setpriv` `uid=10001` + `no_new_privs` + empty bounding caps). Even with
+  pinned `/etc/hosts` entries, only the current exec's `QAAS_BOOTSTRAP_ALLOW_TCP` tuples (plus base
+  `allowedTcp` tuples) survive `nft -f`, so an allow pin from an earlier exec cannot be reached from
+  a later exec that did not request it.
+- **Per-exec result freshness (`execHardened` fails closed on stale artifacts):** each `execHardened`
+  call generates a fresh `QAAS_EXEC_ID` (`randomUUID()`) and sets
+  `QAAS_RESULT_PATH=/run/qaas/out/result-<QAAS_EXEC_ID>.json` (forced after `opts.env` and
+  `opts.exec.env` so callers cannot override them). `bootstrap-runner.sh` writes `"execId"` into
+  `/run/qaas/isolation.json` immediately before `exec setpriv` privilege drop; `run-bounded.sh` writes
+  `"execId"` into `QAAS_RESULT_PATH` after the payload finishes. After `sandbox.exec` returns,
+  `execHardened` requires **both** a readable result JSON at that unique path with `result.execId === execId`
+  and numeric `result.exitCode` **and** `isolation.json` with `isolation.execId === execId`. It throws a
+  descriptive error (including `raw.exitCode`, `raw.timedOut`, and stderr tail) on missing files,
+  invalid JSON, missing/mismatched `execId`, non-numeric `exitCode`, bootstrap exit `78`/`2`, or any
+  other pre-`run-bounded.sh` failure — it **never** falls back to a stale default `result.json`
+  reporting `exitCode: 0`. Payload runs that genuinely reach `run-bounded.sh` and exit non-zero
+  (e.g. `exit 42`, timeout `124`/`137`, OOM `137`) have fresh matching `result.json` and return normally
+  with that `exitCode`. `stdout.captured`, `stderr.captured`, `stdout.full`, and `stderr.full` keep their
+  existing `/run/qaas/out/` paths (read only after freshness verification; `SPIKE-10` continues to read
+  `/run/qaas/out/stdout.full` directly). Per-exec `result-<uuid>.json` files are removed after reading
+  (best effort via `files.remove`) and cleaned at each `run-bounded.sh` startup alongside stale
+  `result.json`/`stdout.captured`/`stderr.captured`.
+- **Disk caps are per-file, not aggregate:** `prlimit --fsize=$QAAS_MAX_ARTIFACT_BYTES` bounds each
+  individual file created by the payload, but `/run/qaas/out` and `/tmp` live on root ext4 — a payload
+  can write many `<= MAX_ARTIFACT_BYTES` files until rootfs ENOSPC. PRD-004's broker must enforce
+  per-exec output cleanup and/or aggregate disk quotas. FIFOs and head buffers stay on the bounded
+  (`QAAS_ARTIFACT_FS_MAX_MB`, default 64 MiB) `nosuid,nodev` scratch tmpfs mounted `0700`.
+- **Reserved `QAAS_*` control environment:** `execHardened` `opts.env` is trusted broker control input
+  (used for `QAAS_BOOTSTRAP_ALLOW_TCP`, `QAAS_READONLY_PATHS`, etc.) merged over `qaasEnv` — variables
+  such as `QAAS_RUNNER_UID`, `QAAS_ALLOW_UNRESTRICTED_USERNS`, `QAAS_SECCOMP_ALLOW_USERNS`,
+  `QAAS_ALLOW_ROOT_UID_SWEEP`, and `QAAS_READONLY_PATHS` alter security behavior. Brokers must never
+  pass untrusted RunSpec env straight into `opts.env`: allowlist task keys (e.g. `QAAS_TASK_*`) and
+  strip reserved `QAAS_*` control variables first. `QAAS_EXEC_ID` and `QAAS_RESULT_PATH` are always
+  forced last by `execHardened`.
 
 ## Safety boundary
 
