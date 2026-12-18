@@ -565,12 +565,12 @@ test("audit (c): missing session_name after crash does not misclassify an exit-0
   const harness = await createHarness({ durable: true });
   try {
     const golden = await loadGoldenRunSpec();
-    harness.client.enqueueScenario({ kind: "disconnect_then_pass", disconnectAfterMs: 5, finishAfterMs: 15 });
+    harness.client.enqueueScenario({ kind: "disconnect_then_pass", disconnectAfterMs: 5, finishAfterMs: 200 });
     const { execution } = await harness.service.startExecution(buildStartRequest(golden));
     for (let i = 0; i < 100 && harness.client.stats.execCommands.length < 2; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await new Promise((resolve) => setTimeout(resolve, 30));
     await harness.store.updateExecution(execution.execution_id, (draft) => {
       const shard = draft.shards[0];
       const attempt = shard?.attempts[0];

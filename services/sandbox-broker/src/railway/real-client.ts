@@ -260,21 +260,37 @@ export class RealRailwayClient implements SandboxClient {
       }`,
       { input },
     );
-    const ready = await this.#waitForRunning(data.sandboxCreate);
-    return new RealSandboxHandle(this, ready);
+    try {
+      const ready = await this.#waitForRunning(data.sandboxCreate, options.signal);
+      return new RealSandboxHandle(this, ready);
+    } catch (error) {
+      if (options.signal?.aborted && data.sandboxCreate.id) {
+        return new RealSandboxHandle(this, data.sandboxCreate);
+      }
+      throw error;
+    }
   }
 
-  async #waitForRunning(initial: RawSandbox): Promise<RawSandbox> {
+  async #waitForRunning(initial: RawSandbox, signal?: AbortSignal): Promise<RawSandbox> {
     let current = initial;
     const startedAt = Date.now();
     while (current.status !== "RUNNING") {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("Sandbox create aborted");
+      }
       if (current.status === "FAILED" || current.status === "DESTROYED" || current.status === "DESTROYING") {
         throw new SandboxFailedError(current.id, current.status, current.failureReason ?? null);
       }
       if (Date.now() - startedAt > this.#readinessTimeoutMs) {
         throw new RailwayConnectionError(`Sandbox ${current.id} did not become RUNNING before deadline`);
       }
-      await delay(250);
+      await delay(250, undefined, signal ? { signal } : undefined).catch((error: unknown) => {
+        if (signal?.aborted) return undefined;
+        throw error;
+      });
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("Sandbox create aborted");
+      }
       current = (await this._getRaw(current.id)) ?? current;
     }
     return current;

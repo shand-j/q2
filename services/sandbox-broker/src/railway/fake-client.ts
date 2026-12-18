@@ -42,6 +42,7 @@ export interface FakeScenario {
   stdout?: string;
   stderr?: string;
   artifactFiles?: Record<string, string>;
+  bootstrapDelayMs?: number;
   disconnectAfterMs?: number;
   finishAfterMs?: number;
   probeBreached?: boolean;
@@ -225,7 +226,7 @@ export class FakeRailwayClient implements SandboxClient {
 
   connect(id: string): Promise<SandboxHandleLike> {
     const record = this.sandboxes.get(id);
-    if (!record) {
+    if (!record || record.destroyed) {
       return Promise.reject(new SandboxNotFoundError(id));
     }
     return Promise.resolve(new FakeSandboxHandle(this, record));
@@ -318,37 +319,47 @@ export class FakeRailwayClient implements SandboxClient {
       const scenario = this.#scenarioQueue[0];
       if (scenario?.kind === "bootstrap_failure") {
         this.#scenarioQueue.shift();
-        return FakeExecHandle.completed({
-          exitCode: 78,
-          stdout: "",
-          stderr: "qaas-bootstrap: no packet filter available\n",
+        return FakeExecHandle.completed(
+          {
+            exitCode: 78,
+            stdout: "",
+            stderr: "qaas-bootstrap: no packet filter available\n",
+            truncated: false,
+            timedOut: false,
+          },
+          options,
+        );
+      }
+      const applyBootstrap = (): ExecResult => {
+        record.bootstrapped = true;
+        const policyMatch = /policy=(sha256:[0-9a-f]{64})/.exec(command);
+        this._writeFile(
+          record,
+          "/etc/qaas/egress-proof.json",
+          JSON.stringify({
+            policy_sha256: policyMatch?.[1] ?? sha256Digest("fake-egress"),
+            ruleset_sha256: sha256Digest(command),
+            default_policy: "drop",
+            runner_uid: 10001,
+            runner_gid: 10001,
+            nft_active: 1,
+          }),
+          0o644,
+        );
+        this._writeFile(record, "/etc/qaas/runner-launch.sh", "#!/bin/sh\n", 0o755);
+        return {
+          exitCode: 0,
+          stdout: "qaas-bootstrap: ok uid=0\n",
+          stderr: "",
           truncated: false,
           timedOut: false,
-        });
+        };
+      };
+      if (scenario?.bootstrapDelayMs && scenario.bootstrapDelayMs > 0) {
+        const delayMs = scenario.bootstrapDelayMs;
+        return FakeExecHandle.delayed(delayMs, applyBootstrap, options);
       }
-      record.bootstrapped = true;
-      const policyMatch = /policy=(sha256:[0-9a-f]{64})/.exec(command);
-      this._writeFile(
-        record,
-        "/etc/qaas/egress-proof.json",
-        JSON.stringify({
-          policy_sha256: policyMatch?.[1] ?? sha256Digest("fake-egress"),
-          ruleset_sha256: sha256Digest(command),
-          default_policy: "drop",
-          runner_uid: 10001,
-          runner_gid: 10001,
-          nft_active: 1,
-        }),
-        0o644,
-      );
-      this._writeFile(record, "/etc/qaas/runner-launch.sh", "#!/bin/sh\n", 0o755);
-      return FakeExecHandle.completed({
-        exitCode: 0,
-        stdout: "qaas-bootstrap: ok uid=0\n",
-        stderr: "",
-        truncated: false,
-        timedOut: false,
-      });
+      return FakeExecHandle.completed(applyBootstrap(), options);
     }
     if (command.includes("# qaas-egress-denial-probe-v1")) {
       const denials = record.files.get("/qaas/out/egress-denials.json");
@@ -618,7 +629,20 @@ export class FakeRailwayClient implements SandboxClient {
       throw new ExecInterruptedError("Simulated websocket disconnect", { stdout: partial });
     }
 
-    await delay(this.#defaultDelayMs);
+    const settleDelayMs = this.#defaultDelayMs + (scenario.finishAfterMs ?? 0);
+    if (settleDelayMs > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, settleDelayMs);
+        options.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
     if (isKilled() || options.signal?.aborted) {
       session.running = false;
       session.exitCode = -1;
@@ -763,8 +787,30 @@ export class FakeExecHandle implements ExecHandleLike {
     });
   }
 
-  static completed(result: ExecResult): FakeExecHandle {
+  static completed(result: ExecResult, options?: ExecOptions): FakeExecHandle {
+    if (options?.signal?.aborted) {
+      return new FakeExecHandle({ promise: Promise.reject(options.signal.reason) });
+    }
     return new FakeExecHandle({ promise: Promise.resolve(result) });
+  }
+
+  static delayed(delayMs: number, produce: () => ExecResult, options?: ExecOptions): FakeExecHandle {
+    const promise = new Promise<ExecResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        options?.signal?.removeEventListener("abort", onAbort);
+        if (options?.signal?.aborted) {
+          reject(options.signal.reason);
+          return;
+        }
+        resolve(produce());
+      }, delayMs);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(options?.signal?.reason);
+      };
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    return new FakeExecHandle({ promise });
   }
 
   static rejected(error: unknown): FakeExecHandle {

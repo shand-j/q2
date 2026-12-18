@@ -85,6 +85,7 @@ export interface CreateSandboxRequest {
   env: Record<string, string>;
   intentId: string;
   idempotencyKey: string;
+  signal?: AbortSignal;
 }
 
 export interface SandboxInfo {

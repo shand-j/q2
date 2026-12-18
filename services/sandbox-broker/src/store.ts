@@ -590,8 +590,10 @@ export class FileStateStore extends StateStore {
       });
     }
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      let createdLockDir = false;
       try {
         await mkdir(this.#lockDir, { mode: 0o700 });
+        createdLockDir = true;
         const lockId = randomUUID();
         const owner: LockOwner = {
           lock_id: lockId,
@@ -605,6 +607,7 @@ export class FileStateStore extends StateStore {
         this.#lockHeld = true;
         this.#lockId = lockId;
         await this.#heartbeat();
+        this.throwIfUnhealthy();
         this.#heartbeatTimer = setInterval(() => {
           void this.#heartbeat();
         }, this.#heartbeatMs);
@@ -612,8 +615,13 @@ export class FileStateStore extends StateStore {
         return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-          if (this.#lockHeld) {
+          if (this.#heartbeatTimer) {
+            clearInterval(this.#heartbeatTimer);
+            this.#heartbeatTimer = null;
+          }
+          if (createdLockDir || this.#lockHeld) {
             this.#lockHeld = false;
+            this.#lockId = null;
             await rm(this.#lockDir, { recursive: true, force: true }).catch(() => undefined);
           }
           if (error instanceof BrokerError) throw error;
