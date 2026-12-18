@@ -341,7 +341,7 @@ class ShardState(ContractModel):
     instance_id: Identifier
     run_id: Identifier
     attempt: JsonInt = Field(ge=1)
-    ordinal: JsonInt = Field(ge=0)
+    ordinal: JsonInt = Field(ge=1)
     total: JsonInt = Field(ge=1)
     idempotency_key: str = Field(min_length=8, max_length=256)
     phase: ShardPhase = ShardPhase.QUEUED

@@ -119,13 +119,13 @@ async def test_cancellation_stops_shards_terminates_work_and_leaves_zero_orphans
 
     shards = await harness.rig.store.list_shards(spec["instance_id"], run_id)
     by_ordinal = {s.ordinal: s for s in shards}
-    assert by_ordinal[0].phase == ShardPhase.COMPLETED
-    assert by_ordinal[0].classification == ShardStatus.PASSED
-    assert len(by_ordinal[0].evidence_refs) == 3
-    assert any("stdout.partial.log" in r for r in by_ordinal[0].evidence_refs)
+    assert by_ordinal[1].phase == ShardPhase.COMPLETED
     assert by_ordinal[1].classification == ShardStatus.PASSED
+    assert len(by_ordinal[1].evidence_refs) == 3
+    assert any("stdout.partial.log" in r for r in by_ordinal[1].evidence_refs)
+    assert by_ordinal[2].classification == ShardStatus.PASSED
 
-    for ordinal in (2, 3):
+    for ordinal in (3, 4):
         active_shard = by_ordinal[ordinal]
         assert active_shard.phase in (ShardPhase.INCOMPLETE, ShardPhase.CANCELLED)
         assert active_shard.classification in (

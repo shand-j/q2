@@ -623,9 +623,19 @@ class OrchestrationActivities:
     async def provision_shard(
         self, run_id: str, attempt: int, ordinal: int, total: int
     ) -> dict[str, Any]:
-        """Provision one fresh sandbox VM and scoped credential via the ledger."""
+        """Provision one fresh sandbox VM and scoped credential via the ledger.
+
+        ``ordinal`` is the canonical 1-based shard ordinal (``1..total``) shared
+        with ``runspec-v1-vector.json`` and PRD-004 ``computeShardKey``.
+        """
         run = await self._load_run(run_id)
         self._check_cancelled(run)
+        if total < 1 or ordinal < 1 or ordinal > total:
+            raise ApplicationError(
+                f"shard ordinal {ordinal} is outside canonical range 1..{total}",
+                type="invalid_shard_ordinal",
+                non_retryable=True,
+            )
         spec = RunSpec.model_validate(run.run_spec)
 
         profile_digest = spec.execution_profile.sha256 or spec.runner_image_digest
@@ -636,7 +646,7 @@ class OrchestrationActivities:
         idem_key = compute_shard_idempotency_key(
             self.instance_id, run_id, attempt, shard_key
         )
-        shard_id = f"shard-{ordinal + 1:03d}-{shard_key.removeprefix('sha256:')[:12]}"
+        shard_id = f"shard-{ordinal:03d}-{shard_key.removeprefix('sha256:')[:12]}"
 
         existing = await self._deps.store.get_shard(
             self.instance_id, run_id, attempt, shard_id
