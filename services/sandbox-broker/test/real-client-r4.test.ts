@@ -654,3 +654,47 @@ test("R2-7: writeFile null frame during ok phase also settles without throwing",
   assert.equal(outcome.settled, true, "null frame during ok wait must settle write promise");
   assert.equal(outcome.rejected, true);
 });
+
+test("R2-8: execStartTimeoutMs caps pre-init_exec wait even when timeoutSec is large without cutting off healthy execs", async () => {
+  resetWs((ws, raw) => {
+    const f = JSON.parse(raw) as { type: string };
+    if (f.type === "exec_hello") {
+      // Wedged agent: never emits exec_capabilities.
+    }
+  });
+  const wedgedClient = makeClient({}, { execStartTimeoutMs: 40, killGraceMs: 20, execSettleTimeoutMs: 20 });
+  const wedgedHandle = await wedgedClient.connect("sbx_1");
+  const wedged = wedgedHandle.exec("# qaas-runner-exec-v1\ntrue", { timeoutSec: 60, sessionName: "sess_cap_start" });
+  const wedgedOut = await raceOutcome(wedged, 250);
+  assert.equal(wedgedOut.settled, true, "pre-init_exec wait must be capped by execStartTimeoutMs even when timeoutSec=60s");
+  assert.equal(wedgedOut.rejected, true);
+  assert.ok(wedgedOut.error instanceof ExecInterruptedError);
+  assert.equal((wedgedOut.error as ExecInterruptedError).timedOut, true);
+  await delay(30);
+  assert.equal(R4WS.instances[0]?.readyState, 3, "wedged pre-init_exec socket must close");
+
+  resetWs((ws, raw) => {
+    const f = JSON.parse(raw) as { type: string };
+    if (f.type === "exec_hello") queueMicrotask(() => ws.emitJson({ type: "exec_capabilities" }));
+    if (f.type === "init_exec") {
+      queueMicrotask(() => {
+        ws.emitJson({ type: "exec_started" });
+        setTimeout(() => ws.emitJson({ type: "exit", data: { exit_code: 0 } }), 80);
+      });
+    }
+  });
+  const healthyClient = makeClient({}, { execStartTimeoutMs: 40, killGraceMs: 20, execSettleTimeoutMs: 20 });
+  const healthyHandle = await healthyClient.connect("sbx_1");
+  const healthy = await healthyHandle.exec("# qaas-runner-exec-v1\ntrue", { timeoutSec: 60, sessionName: "sess_healthy_long" });
+  assert.equal(healthy.exitCode, 0, "startup timer must be cleared once init_exec is sent so long commands are not cut off");
+});
+
+test("R2-5: RealSandboxHandle exposes stagedEvidenceOnly so broker never falls back to /qaas/out on real handles", async () => {
+  const client = makeClient();
+  const handle = await client.connect("sbx_1");
+  assert.equal(
+    (handle as unknown as { stagedEvidenceOnly?: boolean }).stagedEvidenceOnly,
+    true,
+    "RealSandboxHandle must require root-staged /qaas/evidence reads",
+  );
+});

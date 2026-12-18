@@ -2506,3 +2506,42 @@ test("R2-5: broker never embeds unstaged /qaas/out fallback JSON in report_data 
     }
   }
 });
+
+test("R2-8: late client.create() resolving after close() destroys VM immediately and never writes to closed store", async () => {
+  const tmp = await mkdtemp(path.join(tmpdir(), "qaas-r4-late-create-"));
+  const statePath = path.join(tmp, "state.json");
+  const config = makeTestConfig({ statePath, killGraceMs: 50 });
+  const profiles = await loadTestProfiles(config);
+  const store = new FileStateStore(statePath, { requireDedicatedMount: false });
+  const baseFake = new FakeRailwayClient();
+  const origCreate = baseFake.create.bind(baseFake);
+  const releaseCreate = deferred();
+  const createEntered = deferred();
+  let lateHandle: SandboxHandleLike | null = null;
+  baseFake.create = async (opts: CreateSandboxRequest): Promise<SandboxHandleLike> => {
+    createEntered.resolve();
+    await releaseCreate.promise;
+    lateHandle = await origCreate(opts);
+    return lateHandle;
+  };
+  const svc = new BrokerService({ config, profiles, store, client: baseFake });
+  await svc.init();
+  const golden = await loadGoldenRunSpec();
+  await svc.startExecution(buildStartRequest(golden));
+  await withTimeout(createEntered.promise, 1000);
+  const diskBeforeClose = await readFile(statePath, "utf8");
+  const closeOut = await withTimeout(svc.close(), 1500);
+  assert.equal(closeOut.settled, true);
+  assert.equal(svc.capacity.activeCount, 0);
+
+  releaseCreate.resolve();
+  for (let i = 0; i < 100 && lateHandle === null; i += 1) await sleep(5);
+  assert.ok(lateHandle, "late create must have produced a handle");
+  const lateRecord = (lateHandle as SandboxHandleLike) as unknown as { id: string };
+  for (let i = 0; i < 100 && !baseFake.sandboxes.get(lateRecord.id)?.destroyed; i += 1) await sleep(5);
+  assert.equal(baseFake.sandboxes.get(lateRecord.id)?.destroyed, true, "late-created VM must be destroyed after close()");
+  const diskAfterLate = await readFile(statePath, "utf8");
+  assert.equal(diskAfterLate, diskBeforeClose, "late create completion must not mutate state.json after close() released the lock");
+  await store.close().catch(() => undefined);
+  await rm(tmp, { recursive: true, force: true });
+});
