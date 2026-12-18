@@ -51,6 +51,8 @@ export interface BrokerConfig {
   defaultRegion: string | undefined;
   killGraceMs: number;
   execSettleTimeoutMs?: number;
+  readinessTimeoutMs?: number;
+  openIntentGraceMs?: number;
   destroyTimeoutMs: number;
   filesTimeoutMs: number;
   artifactMaxBytes: number;
@@ -366,6 +368,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ...(env["BROKER_EXEC_SETTLE_TIMEOUT_MS"]?.trim()
       ? { execSettleTimeoutMs: parseIntEnv(env, "BROKER_EXEC_SETTLE_TIMEOUT_MS", 5000, 50, 120000) }
       : {}),
+    readinessTimeoutMs: parseIntEnv(env, "BROKER_READINESS_TIMEOUT_MS", 300_000, 1000, 900_000),
+    openIntentGraceMs: parseIntEnv(env, "BROKER_OPEN_INTENT_GRACE_MS", 30_000, 0, 600_000),
     destroyTimeoutMs: parseIntEnv(env, "BROKER_DESTROY_TIMEOUT_MS", 15000, 500, 120000),
     filesTimeoutMs: parseIntEnv(env, "BROKER_FILES_TIMEOUT_MS", 30000, 500, 300000),
     artifactMaxBytes: parseIntEnv(env, "BROKER_ARTIFACT_MAX_BYTES", 64 * 1024 * 1024, 1024, 1024 * 1024 * 1024),

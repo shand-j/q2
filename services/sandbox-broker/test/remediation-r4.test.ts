@@ -447,6 +447,7 @@ test("L-B1 S2: heuristic excludes bound B VM and adopts + reconciles A's own rea
       "/qaas/evidence/junit.xml": '<testsuites tests="1" failures="0"/>',
       "/qaas/evidence/stdout.log": "1 passed",
       "/qaas/evidence/egress-denials.json": JSON.stringify({ count: 0 }),
+      "/etc/qaas/egress-proof.json": JSON.stringify({ policy_sha256: "sha256:" + "a".repeat(64), default_policy: "drop", nft_active: 1 }),
     },
   };
   const client: SandboxClient = {
@@ -1002,6 +1003,7 @@ test("RB-4: concurrent reconcileShard + reconcile + HTTP SPI reconcile coalesce 
       "/qaas/evidence/junit.xml": '<testsuites tests="1" failures="0"/>',
       "/qaas/evidence/stdout.log": "ok",
       "/qaas/evidence/egress-denials.json": JSON.stringify({ count: 0 }),
+      "/etc/qaas/egress-proof.json": JSON.stringify({ policy_sha256: "sha256:" + "a".repeat(64), default_policy: "drop", nft_active: 1 }),
     };
     const origConnect = harness.client.connect.bind(harness.client);
     harness.client.connect = async (id: string): Promise<SandboxHandleLike> => {
@@ -1746,11 +1748,14 @@ test("RNB-4: idempotency duplicate rejects shard parameter overrides and shard_k
     const httpErr = (await httpRes.json()) as { error?: { code?: string } };
     assert.equal(httpErr.error?.code, "IDEMPOTENCY_CONFLICT");
 
-    const spi1 = { run_spec: golden, attempt: 1, shard_keys: ["1/2", "2/2"] };
+    const goldenSpi = structuredClone(golden);
+    goldenSpi.idempotency_key = "r4-spi-idem-0001";
+    goldenSpi.run_id = "99999999-9999-4999-8999-999999999999";
+    const spi1 = { run_spec: goldenSpi, attempt: 1, shard_keys: ["1/2", "2/2"] };
     const spi1Started = await harness.service.startExecution(spi1);
     assert.ok(spi1Started.execution.execution_id);
     await assert.rejects(
-      () => harness.service.startExecution({ run_spec: golden, attempt: 1, shard_keys: ["1/1"] }),
+      () => harness.service.startExecution({ run_spec: goldenSpi, attempt: 1, shard_keys: ["1/1"] }),
       (err: unknown) => err instanceof BrokerError && err.code === "IDEMPOTENCY_CONFLICT",
     );
 

@@ -8,7 +8,7 @@ import {
   type OperationResult,
 } from "./contracts.js";
 import { BrokerError, safeErrorMessage } from "./errors.js";
-import { latestAttempt, type BrokerService } from "./service.js";
+import type { BrokerService } from "./service.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -278,18 +278,10 @@ async function handleSpiRequest(
   assertSchema(bundle.validateReconcileRequest, body, "Reconcile request");
   const req = body as { identity: IdempotencyIdentity; provider_handle?: string | null };
   const record = await resolveSpiExecution(service, req.identity, req.provider_handle);
-  if (record.outcome === "unknown" || record.state === "reconciling") {
-    for (const shard of record.shards) {
-      const attempt = latestAttempt(shard);
-      if (attempt?.state === "unknown" || attempt?.state === "reconciling") {
-        await service.reconcileShard(record.execution_id, shard.shard_key);
-      }
-    }
-  }
   await service.reconcile({
     instance_id: service.config.instanceId,
     execution_id: record.execution_id,
-    include_orphans: true,
+    include_orphans: false,
     reason: "spi_reconcile",
   });
   sendJson(res, 200, service.toOperationResult(await service.getExecution(record.execution_id)));

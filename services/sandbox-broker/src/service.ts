@@ -169,6 +169,8 @@ export class BrokerService {
   readonly credentials: TaskCredentialBroker;
   readonly #activeHandles = new Map<string, ActiveHandle>();
   readonly #inFlight = new Set<Promise<void>>();
+  readonly #reconcileInFlight = new Map<string, Promise<void>>();
+  readonly #reattachControllers = new Map<string, AbortController>();
   readonly #logger: (event: Record<string, unknown>) => void;
   #initialized = false;
   #closing = false;
@@ -261,7 +263,7 @@ export class BrokerService {
         if (!attempt || !RECOVERABLE_STATES.has(attempt.state) || isTerminalOutcome(attempt.outcome)) {
           continue;
         }
-        if (!attempt.sandbox_id && !attempt.provision_intent) {
+        if (!attempt.sandbox_id && (!attempt.provision_intent || attempt.provision_intent.state === "intended")) {
           if (execution.cancellation_requested) {
             await this.#setShardOutcome(execution.execution_id, shard.shard_key, attempt.attempt, {
               state: "cancelled",
@@ -307,13 +309,18 @@ export class BrokerService {
 
   async waitForIdle(): Promise<void> {
     for (let tick = 0; tick < 1000; tick += 1) {
-      if (this.#inFlight.size > 0) {
-        await Promise.allSettled([...this.#inFlight]);
+      if (this.#inFlight.size > 0 || this.#reconcileInFlight.size > 0) {
+        await Promise.allSettled([...this.#inFlight, ...this.#reconcileInFlight.values()]);
         continue;
       }
       if (this.capacity.activeCount === 0 && this.capacity.queuedCount === 0) {
         await new Promise((resolve) => setImmediate(resolve));
-        if (this.#inFlight.size === 0 && this.capacity.activeCount === 0 && this.capacity.queuedCount === 0) {
+        if (
+          this.#inFlight.size === 0 &&
+          this.#reconcileInFlight.size === 0 &&
+          this.capacity.activeCount === 0 &&
+          this.capacity.queuedCount === 0
+        ) {
           return;
         }
       }
@@ -401,9 +408,21 @@ export class BrokerService {
       runSpec.idempotency_key,
       compiled.attempt,
     );
+    const compiledShardFingerprint = shardSelectionFingerprint(
+      compiled.shards.map((s) => ({
+        shard_key: s.shardKey,
+        ordinal: s.ordinal,
+        total: s.total,
+        parameters: s.parameters,
+      })),
+    );
     if (existing) {
-      if (existing.run_spec_sha256 !== compiled.runSpecSha256 || existing.profile_digest !== compiled.profile.digest) {
-        throw new BrokerError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used with a different RunSpec");
+      if (
+        existing.run_spec_sha256 !== compiled.runSpecSha256 ||
+        existing.profile_digest !== compiled.profile.digest ||
+        shardSelectionFingerprint(existing.shards) !== compiledShardFingerprint
+      ) {
+        throw new BrokerError("IDEMPOTENCY_CONFLICT", "Idempotency key was already used with a different RunSpec or shard selection");
       }
       this.metrics.duplicate_starts_total += 1;
       return { execution: existing, duplicate: true };
@@ -520,11 +539,12 @@ export class BrokerService {
         if (winner) {
           if (
             winner.run_spec_sha256 !== compiled.runSpecSha256 ||
-            winner.profile_digest !== compiled.profile.digest
+            winner.profile_digest !== compiled.profile.digest ||
+            shardSelectionFingerprint(winner.shards) !== compiledShardFingerprint
           ) {
             throw new BrokerError(
               "IDEMPOTENCY_CONFLICT",
-              "Idempotency key was already used with a different RunSpec",
+              "Idempotency key was already used with a different RunSpec or shard selection",
             );
           }
           this.metrics.duplicate_starts_total += 1;
@@ -713,8 +733,8 @@ export class BrokerService {
       throw new BrokerError("VALIDATION_FAILED", "include_orphans must be a boolean");
     }
     const executions = await this.store.listExecutions();
-    const targets = executions.filter((e) => !executionId || e.execution_id === executionId);
-    if (executionId && targets.length === 0) {
+    const hasTarget = executions.some((e) => !executionId || e.execution_id === executionId);
+    if (executionId && !hasTarget) {
       throw new BrokerError("EXECUTION_NOT_FOUND", `Execution ${executionId} not found`);
     }
     const result: ReconcileResult = {
@@ -725,7 +745,7 @@ export class BrokerService {
     };
 
     if (includeOrphans) {
-      await this.#reconcileRemoteSandboxes(targets, result);
+      await this.#reconcileRemoteSandboxes({ sweepOrphans: true }, result);
     }
 
     const refreshedTargets = (await this.store.listExecutions()).filter(
@@ -735,18 +755,26 @@ export class BrokerService {
       for (const shard of execution.shards) {
         const attempt = latestAttempt(shard);
         if (!attempt) continue;
+        if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) continue;
         if (attempt.state === "unknown" || attempt.state === "reconciling" || attempt.outcome === "unknown") {
+          const pinnedAttempt = attempt.attempt;
           await this.reconcileShard(execution.execution_id, shard.shard_key);
           const updated = await this.getExecution(execution.execution_id);
           const updatedShard = updated.shards.find((s) => s.shard_key === shard.shard_key);
-          const updatedAttempt = updatedShard ? latestAttempt(updatedShard) : undefined;
-          if (!updatedShard || updatedShard.state === "unknown" || updatedAttempt?.outcome === "unknown") {
+          const updatedAttempt = updatedShard?.attempts.find((a) => a.attempt === pinnedAttempt);
+          if (
+            !updatedShard ||
+            !updatedAttempt ||
+            updatedShard.state === "unknown" ||
+            updatedAttempt.state === "unknown" ||
+            updatedAttempt.outcome === "unknown"
+          ) {
             result.still_unknown.push({ execution_id: execution.execution_id, shard_key: shard.shard_key });
           } else {
             result.reconciled.push({
               execution_id: execution.execution_id,
               shard_key: shard.shard_key,
-              outcome: updatedShard.outcome,
+              outcome: updatedAttempt.outcome,
             });
           }
         }
@@ -779,26 +807,42 @@ export class BrokerService {
     throw new BrokerError("MALFORMED_RESPONSE", "Sandbox list pagination exceeded 200 pages");
   }
 
-  async #reconcileRemoteSandboxes(executions: ExecutionRecord[], result: ReconcileResult): Promise<void> {
-    const remote = await this.#listAllRemoteSandboxes();
-    const remoteById = new Map(remote.map((item) => [item.id, item]));
+  async #reconcileRemoteSandboxes(
+    options: {
+      sweepOrphans: boolean;
+      onlyIntent?: { executionId: string; shardKey: string; attempt: number };
+    },
+    result: ReconcileResult,
+  ): Promise<void> {
+    const allExecutions = await this.store.listExecutions();
+    const listed = await this.#listAllRemoteSandboxes();
+    const remote = [...new Map(listed.map((item) => [item.id, item])).values()];
     const liveTrackedIds = new Set<string>();
+    const boundOrReservedIds = new Set<string>();
+    const adoptedInThisPass = new Set<string>();
     const openIntents: Array<{ execution: ExecutionRecord; shard: ShardRecord; attempt: ShardAttemptRecord }> = [];
 
-    for (const execution of executions) {
+    for (const execution of allExecutions) {
       for (const shard of execution.shards) {
         for (const attempt of shard.attempts) {
-          if (
-            attempt.sandbox_id &&
-            !attempt.provenance?.destroyed &&
-            !isTerminalState(attempt.state)
-          ) {
-            liveTrackedIds.add(attempt.sandbox_id);
+          const nonTerminal = !isTerminalState(attempt.state) && !isTerminalOutcome(attempt.outcome);
+          if (attempt.sandbox_id) {
+            if (!attempt.provenance?.destroyed) boundOrReservedIds.add(attempt.sandbox_id);
+            if (nonTerminal && !attempt.provenance?.destroyed) liveTrackedIds.add(attempt.sandbox_id);
           }
+          if (attempt.provenance?.sandbox_id && !attempt.provenance.destroyed) {
+            boundOrReservedIds.add(attempt.provenance.sandbox_id);
+            if (nonTerminal) liveTrackedIds.add(attempt.provenance.sandbox_id);
+          }
+          const intent = attempt.provision_intent;
           if (
-            attempt.provision_intent &&
-            (attempt.provision_intent.state === "intended" || attempt.provision_intent.state === "creating") &&
-            !attempt.sandbox_id
+            !options.onlyIntent &&
+            intent &&
+            intent.state === "creating" &&
+            !attempt.sandbox_id &&
+            nonTerminal &&
+            attempt.attempt === shard.current_attempt &&
+            !execution.cancellation_requested
           ) {
             openIntents.push({ execution, shard, attempt });
           }
@@ -806,33 +850,81 @@ export class BrokerService {
       }
     }
 
+    if (options.onlyIntent) {
+      const target = options.onlyIntent;
+      for (const execution of allExecutions) {
+        if (execution.execution_id !== target.executionId || execution.cancellation_requested) continue;
+        for (const shard of execution.shards) {
+          if (shard.shard_key !== target.shardKey || shard.current_attempt !== target.attempt) continue;
+          const attempt = shard.attempts.find((a) => a.attempt === target.attempt);
+          if (!attempt || isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) continue;
+          const intent = attempt.provision_intent;
+          if (intent && intent.state === "creating" && !attempt.sandbox_id) {
+            openIntents.push({ execution, shard, attempt });
+          }
+        }
+      }
+    }
+
+    openIntents.sort(
+      (a, b) =>
+        Date.parse(a.attempt.provision_intent?.created_at ?? "").valueOf() -
+          Date.parse(b.attempt.provision_intent?.created_at ?? "").valueOf() ||
+        a.execution.execution_id.localeCompare(b.execution.execution_id) ||
+        a.shard.shard_key.localeCompare(b.shard.shard_key),
+    );
+
+    const graceMs = Math.max(0, this.config.openIntentGraceMs ?? 30_000);
+    const createWindowMs = Math.min(900_000, Math.max(1_000, this.config.readinessTimeoutMs ?? 300_000));
+
     for (const { execution, shard, attempt } of openIntents) {
       const intent = attempt.provision_intent;
-      if (!intent) continue;
+      if (!intent || intent.state !== "creating" || attempt.sandbox_id) continue;
+      const rawIntentMs = Date.parse(intent.created_at);
+      const intentMs = Number.isFinite(rawIntentMs) ? rawIntentMs : 0;
       const matches = remote.filter((item) => {
         if (item.status === "DESTROYED" || item.status === "DESTROYING") return false;
-        if (item.labels?.["qaas.provision_intent_id"]) {
-          return item.labels["qaas.provision_intent_id"] === intent.intent_id;
+        if (liveTrackedIds.has(item.id) || boundOrReservedIds.has(item.id) || adoptedInThisPass.has(item.id)) {
+          return false;
         }
+        const labelIntent = item.labels?.["qaas.provision_intent_id"];
+        if (labelIntent) {
+          return labelIntent === intent.intent_id;
+        }
+        if (!Number.isFinite(rawIntentMs)) return false;
         const createdMs = Date.parse(item.createdAt);
-        const intentMs = Date.parse(intent.created_at);
         return (
           item.image === intent.image &&
           item.networkIsolation === intent.network_isolation &&
+          (intent.region == null || item.region === intent.region) &&
           Number.isFinite(createdMs) &&
-          createdMs >= intentMs - CLOCK_SKEW_MS
+          createdMs >= intentMs - CLOCK_SKEW_MS &&
+          createdMs <= intentMs + createWindowMs
         );
       });
+      const guards = { onlyIfNonTerminal: true, requireUnbound: true, requireCurrentAttempt: true } as const;
       if (matches.length === 1) {
-        const adopted = matches[0];
-        if (!adopted) continue;
-        await this.#adoptSandbox(execution.execution_id, shard.shard_key, attempt.attempt, intent, adopted);
-        liveTrackedIds.add(adopted.id);
-        result.adopted_sandboxes.push({
-          execution_id: execution.execution_id,
-          shard_key: shard.shard_key,
-          sandbox_id: adopted.id,
-        });
+        const candidate = matches[0];
+        if (!candidate) continue;
+        const adoptResult = await this.#adoptSandbox(
+          execution.execution_id,
+          shard.shard_key,
+          attempt.attempt,
+          intent,
+          candidate,
+        );
+        if (adoptResult === "adopted") {
+          adoptedInThisPass.add(candidate.id);
+          liveTrackedIds.add(candidate.id);
+          result.adopted_sandboxes.push({
+            execution_id: execution.execution_id,
+            shard_key: shard.shard_key,
+            sandbox_id: candidate.id,
+          });
+        } else if (adoptResult === "already") {
+          adoptedInThisPass.add(candidate.id);
+          liveTrackedIds.add(candidate.id);
+        }
       } else if (matches.length > 1) {
         this.#logger({
           level: "warn",
@@ -841,22 +933,61 @@ export class BrokerService {
           shard_key: shard.shard_key,
           candidates: matches.map((m) => m.id),
         });
-      } else if (Date.now() - Date.parse(intent.created_at) > 30_000) {
-        await this.#setShardOutcome(execution.execution_id, shard.shard_key, attempt.attempt, {
-          state: "infrastructure_failed",
-          outcome: "infrastructure_failed",
-          classification: "infrastructure_failure",
-          error_code: "INFRASTRUCTURE_FAILURE",
-          message: "Authoritative Railway sandbox list confirmed no VM exists for provision intent; safe to retry",
-          retryable: true,
-          provision_intent: { ...intent, state: "destroyed" },
-        });
+        await this.#setShardOutcome(
+          execution.execution_id,
+          shard.shard_key,
+          attempt.attempt,
+          {
+            state: "infrastructure_failed",
+            outcome: "infrastructure_failed",
+            classification: "infrastructure_failure",
+            error_code: "INFRASTRUCTURE_FAILURE",
+            message: "ambiguous multi-match provision intent; candidates left to orphan sweep",
+            retryable: true,
+            provision_intent: { ...intent, state: "destroyed" },
+          },
+          guards,
+        );
+      } else if (!Number.isFinite(rawIntentMs) || Date.now() - intentMs > graceMs) {
+        await this.#setShardOutcome(
+          execution.execution_id,
+          shard.shard_key,
+          attempt.attempt,
+          {
+            state: "infrastructure_failed",
+            outcome: "infrastructure_failed",
+            classification: "infrastructure_failure",
+            error_code: "INFRASTRUCTURE_FAILURE",
+            message: "Authoritative Railway sandbox list confirmed no VM exists for provision intent; safe to retry",
+            retryable: true,
+            provision_intent: { ...intent, state: "destroyed" },
+          },
+          guards,
+        );
+      }
+    }
+
+    if (!options.sweepOrphans) return;
+
+    const freshProtectedIds = new Set(liveTrackedIds);
+    for (const execution of await this.store.listExecutions()) {
+      for (const shard of execution.shards) {
+        for (const attempt of shard.attempts) {
+          if (
+            attempt.sandbox_id &&
+            !isTerminalState(attempt.state) &&
+            !isTerminalOutcome(attempt.outcome) &&
+            !attempt.provenance?.destroyed
+          ) {
+            freshProtectedIds.add(attempt.sandbox_id);
+          }
+        }
       }
     }
 
     for (const item of remote) {
       if (item.status === "DESTROYED" || item.status === "DESTROYING") continue;
-      if (liveTrackedIds.has(item.id)) continue;
+      if (freshProtectedIds.has(item.id)) continue;
       try {
         const handle = await this.client.connect(item.id);
         await handle.destroy();
@@ -891,10 +1022,11 @@ export class BrokerService {
     attemptNumber: number,
     intent: ProvisionIntent,
     remote: SandboxInfo,
-  ): Promise<void> {
-    const execution = await this.getExecution(executionId);
+  ): Promise<"adopted" | "already" | "no"> {
+    const execution = await this.store.getExecution(executionId);
+    if (!execution || execution.cancellation_requested) return "no";
     const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
-    if (!profile) return;
+    if (!profile) return "no";
     const provenance: SandboxProvenance = {
       sandbox_id: remote.id,
       provision_intent_id: intent.intent_id,
@@ -913,10 +1045,21 @@ export class BrokerService {
       destroyed: false,
       variations: ["sandbox adopted from write-ahead intent after restart"],
     };
+    let outcome: "adopted" | "already" | "no" = "no";
     await this.store.updateExecution(executionId, (draft) => {
+      if (draft.cancellation_requested) return;
       const shard = draft.shards.find((s) => s.shard_key === shardKey);
       const attempt = shard?.attempts.find((a) => a.attempt === attemptNumber);
       if (!shard || !attempt) return;
+      if (shard.current_attempt !== attemptNumber) return;
+      if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) return;
+      if (attempt.sandbox_id === remote.id && attempt.provision_intent?.state === "bound") {
+        outcome = "already";
+        return;
+      }
+      if (attempt.sandbox_id) return;
+      if (!attempt.provision_intent || attempt.provision_intent.intent_id !== intent.intent_id) return;
+      if (attempt.provision_intent.state !== "creating") return;
       attempt.sandbox_id = remote.id;
       attempt.session_name = intent.session_name;
       attempt.provision_intent = { ...intent, state: "bound" };
@@ -925,9 +1068,10 @@ export class BrokerService {
       shard.outcome = "unknown";
       attempt.state = "unknown";
       attempt.outcome = "unknown";
-      draft.state = "reconciling";
-      draft.outcome = "unknown";
+      this.#refreshExecutionSummary(draft);
+      outcome = "adopted";
     });
+    return outcome;
   }
 
   async reconcileShard(executionId: string, shardKey: string): Promise<void> {
@@ -935,24 +1079,31 @@ export class BrokerService {
     const shard = execution.shards.find((s) => s.shard_key === shardKey);
     const attempt = shard ? latestAttempt(shard) : undefined;
     if (!shard || !attempt) return;
+    return this.#reconcileShardSingleFlight(executionId, shardKey, attempt.attempt);
+  }
+
+  #reconcileShardSingleFlight(executionId: string, shardKey: string, attemptNumber: number): Promise<void> {
+    const key = JSON.stringify([executionId, shardKey, attemptNumber]);
+    const existing = this.#reconcileInFlight.get(key);
+    if (existing) return existing;
+    const run = this.#reconcileShardPinned(executionId, shardKey, attemptNumber);
+    const tracked: Promise<void> = run.finally(() => {
+      if (this.#reconcileInFlight.get(key) === tracked) this.#reconcileInFlight.delete(key);
+    });
+    this.#reconcileInFlight.set(key, tracked);
+    return tracked;
+  }
+
+  async #reconcileShardPinned(executionId: string, shardKey: string, attemptNumber: number): Promise<void> {
+    let execution = await this.getExecution(executionId);
+    let shard = execution.shards.find((s) => s.shard_key === shardKey);
+    let attempt = shard?.attempts.find((a) => a.attempt === attemptNumber);
+    if (!shard || !attempt || shard.current_attempt !== attemptNumber) return;
+    if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) return;
+
     if (!attempt.sandbox_id) {
-      if (attempt.provision_intent && attempt.provision_intent.state !== "destroyed") {
-        const adoption: ReconcileResult = {
-          reconciled: [],
-          adopted_sandboxes: [],
-          destroyed_orphans: [],
-          still_unknown: [],
-        };
-        await this.#reconcileRemoteSandboxes([execution], adoption);
-        const adopted = (await this.getExecution(executionId)).shards.find((s) => s.shard_key === shardKey);
-        const adoptedAttempt = adopted ? latestAttempt(adopted) : undefined;
-        if (adoptedAttempt?.sandbox_id) {
-          await this.reconcileShard(executionId, shardKey);
-          return;
-        }
-      }
       if (execution.cancellation_requested) {
-        await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
+        await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
           state: "cancelled",
           outcome: "cancelled",
           classification: "product_failure",
@@ -960,60 +1111,162 @@ export class BrokerService {
           message: `Cancelled before start: ${execution.cancellation_reason ?? "cancelled"}`,
           retryable: false,
         });
-      } else {
-        await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
-          state: "infrastructure_failed",
-          outcome: "infrastructure_failed",
-          classification: "infrastructure_failure",
-          error_code: "INFRASTRUCTURE_FAILURE",
-          message: "No sandbox identity is bound to this attempt after remote list reconciliation; safe to retry",
-          retryable: true,
-        });
+        return;
       }
-      return;
+      if (
+        !attempt.provision_intent ||
+        attempt.provision_intent.state === "intended" ||
+        attempt.provision_intent.state === "destroyed"
+      ) {
+        await this.#setShardOutcome(
+          executionId,
+          shardKey,
+          attemptNumber,
+          {
+            state: "infrastructure_failed",
+            outcome: "infrastructure_failed",
+            classification: "infrastructure_failure",
+            error_code: "INFRASTRUCTURE_FAILURE",
+            message: "No sandbox identity is bound to this never-provisioned attempt; safe to retry",
+            retryable: true,
+            ...(attempt.provision_intent
+              ? { provision_intent: { ...attempt.provision_intent, state: "destroyed" } }
+              : {}),
+          },
+          { onlyIfNonTerminal: true, requireUnbound: true, requireCurrentAttempt: true },
+        );
+        return;
+      }
+
+      const adoption: ReconcileResult = {
+        reconciled: [],
+        adopted_sandboxes: [],
+        destroyed_orphans: [],
+        still_unknown: [],
+      };
+      await this.#reconcileRemoteSandboxes(
+        { sweepOrphans: false, onlyIntent: { executionId, shardKey, attempt: attemptNumber } },
+        adoption,
+      );
+      execution = await this.getExecution(executionId);
+      shard = execution.shards.find((s) => s.shard_key === shardKey);
+      attempt = shard?.attempts.find((a) => a.attempt === attemptNumber);
+      if (!shard || !attempt || shard.current_attempt !== attemptNumber) return;
+      if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) return;
+      if (!attempt.sandbox_id) {
+        if (execution.cancellation_requested) {
+          await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+            state: "cancelled",
+            outcome: "cancelled",
+            classification: "product_failure",
+            error_code: null,
+            message: `Cancelled before start: ${execution.cancellation_reason ?? "cancelled"}`,
+            retryable: false,
+          });
+          return;
+        }
+        await this.#setShardOutcome(
+          executionId,
+          shardKey,
+          attemptNumber,
+          {
+            state: "unknown",
+            outcome: "unknown",
+            classification: "unknown",
+            error_code: "UNKNOWN_OUTCOME",
+            message: "Open provision intent within grace window or awaiting unambiguous remote match; outcome remains unknown",
+            retryable: false,
+          },
+          { onlyIfNonTerminal: true, requireUnbound: true, requireCurrentAttempt: true },
+        );
+        return;
+      }
     }
+
     const sandboxId = attempt.sandbox_id;
     await this.store.updateExecution(executionId, (draft) => {
       const s = draft.shards.find((item) => item.shard_key === shardKey);
-      if (s) {
-        s.state = "reconciling";
-        const a = latestAttempt(s);
-        if (a) a.state = "reconciling";
-        this.#refreshExecutionSummary(draft);
-      }
+      if (!s || s.current_attempt !== attemptNumber) return;
+      const a = s.attempts.find((item) => item.attempt === attemptNumber);
+      if (!a || isTerminalState(a.state) || isTerminalOutcome(a.outcome)) return;
+      s.state = "reconciling";
+      a.state = "reconciling";
+      this.#refreshExecutionSummary(draft);
     });
 
     let sandbox: SandboxHandleLike | null = null;
+    let reattachController: AbortController | null = null;
+    let onActiveAbort: (() => void) | null = null;
+    let linkedActiveSignal: AbortSignal | null = null;
+    const activeHandleKey = `${executionId}:${shardKey}`;
+    const reattachKey = JSON.stringify([executionId, shardKey, attemptNumber]);
+
     try {
+      execution = await this.getExecution(executionId);
+      if (isTerminalState(attempt.state)) return;
       sandbox = await this.client.connect(sandboxId);
       await sandbox.refresh();
       const sessions = await sandbox.sessions();
-      const session = attempt.session_name
-        ? sessions?.find((s) => s.name === attempt.session_name)
-        : sessions?.find((s) => s.command.includes("# qaas-runner-exec-v1"));
-      if (!attempt.session_name && session) {
-        await this.store.updateExecution(executionId, (draft) => {
-          const a = draft.shards.find((s) => s.shard_key === shardKey)?.attempts.find((x) => x.attempt === attempt.attempt);
-          if (a) a.session_name = session.name;
-        });
-      }
-      let result: ExecResult | null = null;
-      let cancelledDuringReconcile = false;
-      if (session?.running) {
-        const reattachController = new AbortController();
-        if (execution.cancellation_requested) {
-          cancelledDuringReconcile = true;
-          reattachController.abort(new CancelledError(execution.cancellation_reason ?? "cancelled"));
+      execution = await this.getExecution(executionId);
+      const currentShard = execution.shards.find((s) => s.shard_key === shardKey);
+      const currentAttempt = currentShard?.attempts.find((a) => a.attempt === attemptNumber);
+      if (currentAttempt && !currentAttempt.session_name) {
+        const foundSession = sessions?.find((s) => s.command.includes("# qaas-runner-exec-v1"));
+        if (foundSession) {
+          await this.store.updateExecution(executionId, (draft) => {
+            const s = draft.shards.find((item) => item.shard_key === shardKey);
+            const a = s?.attempts.find((item) => item.attempt === attemptNumber);
+            if (s && a && s.current_attempt === attemptNumber && !isTerminalState(a.state)) {
+              a.session_name = foundSession.name;
+            }
+          });
         }
+      }
+      const effectiveSessionName = currentAttempt?.session_name ?? attempt.session_name;
+      const session = effectiveSessionName
+        ? sessions?.find((s) => s.name === effectiveSessionName)
+        : sessions?.find((s) => s.command.includes("# qaas-runner-exec-v1"));
+      let result: ExecResult | null = null;
+      let cancelledDuringReconcile = Boolean(execution.cancellation_requested);
+      const active = this.#activeHandles.get(activeHandleKey);
+      if (active && active.attempt === attemptNumber && (active.cancelled || active.controller.signal.aborted)) {
+        cancelledDuringReconcile = true;
+      }
+
+      if (session?.running && sandbox) {
+        reattachController = new AbortController();
+        this.#reattachControllers.set(reattachKey, reattachController);
+        const activeForLink = this.#activeHandles.get(activeHandleKey);
+        if (activeForLink && activeForLink.attempt === attemptNumber) {
+          onActiveAbort = () => {
+            reattachController?.abort(new CancelledError("active shard aborted"));
+          };
+          linkedActiveSignal = activeForLink.controller.signal;
+          if (activeForLink.controller.signal.aborted) onActiveAbort();
+          else activeForLink.controller.signal.addEventListener("abort", onActiveAbort, { once: true });
+        }
+        if (cancelledDuringReconcile || reattachController.signal.aborted) {
+          cancelledDuringReconcile = true;
+          reattachController.abort(
+            new CancelledError(execution.cancellation_reason ?? "cancelled"),
+          );
+        }
+        const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
+        const reattachTimeoutSec = Math.max(5, Math.min(profile?.timeout_sec ?? 60, 180));
         const handle = sandbox.reattach(session.name, {
           resumeFromLastRead: true,
           captureOutput: true,
           maxOutputBytes: 1024 * 1024,
+          timeoutSec: reattachTimeoutSec,
+          idleTimeoutMs: Math.min(reattachTimeoutSec * 1000, 120_000),
           signal: reattachController.signal,
         });
-        if (execution.cancellation_requested) {
-          await handle.kill("TERM");
-          const killTimer = setTimeout(() => void handle.kill("KILL").catch(() => undefined), this.config.killGraceMs);
+        if (reattachController.signal.aborted || cancelledDuringReconcile) {
+          cancelledDuringReconcile = true;
+          await handle.kill("TERM").catch(() => false);
+          const killTimer = setTimeout(() => {
+            void handle.kill("KILL").catch(() => undefined);
+          }, this.config.killGraceMs);
           killTimer.unref();
           try {
             await handle;
@@ -1023,7 +1276,15 @@ export class BrokerService {
             clearTimeout(killTimer);
           }
         } else {
-          result = await handle;
+          try {
+            result = await handle;
+          } catch (error) {
+            if (reattachController.signal.aborted) {
+              cancelledDuringReconcile = true;
+            } else {
+              throw error;
+            }
+          }
         }
       } else if (session && !session.running) {
         result = {
@@ -1034,65 +1295,108 @@ export class BrokerService {
           timedOut: false,
         };
       }
-      if (cancelledDuringReconcile) {
-        await this.#finalizeCancelled(executionId, shardKey, attempt.attempt, sandbox);
+
+      const latestForCancel = await this.getExecution(executionId);
+      if (cancelledDuringReconcile || latestForCancel.cancellation_requested || reattachController?.signal.aborted) {
+        if (sandbox) {
+          await this.#finalizeCancelled(executionId, shardKey, attemptNumber, sandbox);
+        }
         return;
       }
       const hasResult = await this.#evidenceExists(sandbox, "result.json");
+      if ((await this.getExecution(executionId)).cancellation_requested) {
+        await this.#finalizeCancelled(executionId, shardKey, attemptNumber, sandbox);
+        return;
+      }
       if (result || hasResult) {
         await this.#finalizeFromSandbox(
           executionId,
           shardKey,
-          attempt.attempt,
+          attemptNumber,
           sandbox,
           result ?? { exitCode: null, stdout: "", stderr: "", truncated: false, timedOut: false },
         );
       } else {
-        await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
-          state: "incomplete",
-          outcome: "incomplete",
-          classification: "infrastructure_failure",
-          error_code: "INFRASTRUCTURE_FAILURE",
-          message: "Worker/sandbox lost before producing result.json; no test result exists",
-          retryable: true,
-          exit_code: null,
-          missing_evidence: ["result_json"],
-        });
+        await this.#setShardOutcome(
+          executionId,
+          shardKey,
+          attemptNumber,
+          {
+            state: "incomplete",
+            outcome: "incomplete",
+            classification: "infrastructure_failure",
+            error_code: "INFRASTRUCTURE_FAILURE",
+            message: "Worker/sandbox lost before producing result.json; no test result exists",
+            retryable: true,
+            exit_code: null,
+            missing_evidence: ["result_json"],
+          },
+          { onlyIfNonTerminal: true, requireCurrentAttempt: true },
+        );
       }
     } catch (error) {
-      if (error instanceof SandboxNotFoundError) {
-        if (execution.cancellation_requested) {
-          await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
-            state: "cancelled",
-            outcome: "cancelled",
-            classification: "product_failure",
-            error_code: null,
-            message: `Cancelled: ${execution.cancellation_reason ?? "cancelled"}`,
-            retryable: false,
-          });
+      const latestExec = await this.store.getExecution(executionId);
+      const isCancelled =
+        error instanceof CancelledError ||
+        Boolean(latestExec?.cancellation_requested) ||
+        Boolean(reattachController?.signal.aborted);
+      if (isCancelled) {
+        if (sandbox) {
+          await this.#finalizeCancelled(executionId, shardKey, attemptNumber, sandbox);
         } else {
-          await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
+          await this.#setShardOutcome(
+            executionId,
+            shardKey,
+            attemptNumber,
+            {
+              state: "cancelled",
+              outcome: "cancelled",
+              classification: "product_failure",
+              error_code: null,
+              message: `Cancelled: ${latestExec?.cancellation_reason ?? "cancelled"}`,
+              retryable: false,
+            },
+            { onlyIfNonTerminal: true, requireCurrentAttempt: true },
+          );
+        }
+      } else if (error instanceof SandboxNotFoundError) {
+        await this.#setShardOutcome(
+          executionId,
+          shardKey,
+          attemptNumber,
+          {
             state: "infrastructure_failed",
             outcome: "infrastructure_failed",
             classification: "infrastructure_failure",
             error_code: "INFRASTRUCTURE_FAILURE",
             message: "Sandbox no longer exists and no result was recovered; safe to retry",
             retryable: true,
-          });
-        }
+          },
+          { onlyIfNonTerminal: true, requireCurrentAttempt: true },
+        );
       } else {
-        await this.#setShardOutcome(executionId, shardKey, attempt.attempt, {
-          state: "unknown",
-          outcome: "unknown",
-          classification: "unknown",
-          error_code: "UNKNOWN_OUTCOME",
-          message: `Reconciliation incomplete: ${safeErrorMessage(error)}`,
-          retryable: false,
-        });
+        await this.#setShardOutcome(
+          executionId,
+          shardKey,
+          attemptNumber,
+          {
+            state: "unknown",
+            outcome: "unknown",
+            classification: "unknown",
+            error_code: "UNKNOWN_OUTCOME",
+            message: `Reconciliation incomplete: ${safeErrorMessage(error)}`,
+            retryable: false,
+          },
+          { onlyIfNonTerminal: true, requireCurrentAttempt: true },
+        );
       }
     } finally {
+      if (onActiveAbort && linkedActiveSignal) {
+        linkedActiveSignal.removeEventListener("abort", onActiveAbort);
+      }
+      this.#reattachControllers.delete(reattachKey);
       if (sandbox) {
-        await this.#destroySandbox(executionId, shardKey, attempt.attempt, sandbox);
+        await this.#destroySandbox(executionId, shardKey, attemptNumber, sandbox);
       }
     }
   }
@@ -1581,25 +1885,32 @@ export class BrokerService {
     shardKey: string,
     attemptNumber: number,
     patch: Partial<ShardAttemptRecord> & { state: ShardAttemptRecord["state"] },
-  ): Promise<void> {
+    options?: { onlyIfNonTerminal?: boolean; requireUnbound?: boolean; requireCurrentAttempt?: boolean },
+  ): Promise<boolean> {
+    let applied = false;
     await this.store.updateExecution(executionId, (draft) => {
       const shard = draft.shards.find((s) => s.shard_key === shardKey);
       if (!shard) return;
       const attempt = shard.attempts.find((a) => a.attempt === attemptNumber);
       if (!attempt) return;
+      if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) return;
+      if (options?.requireUnbound && attempt.sandbox_id) return;
+      if (options?.requireCurrentAttempt && attempt.attempt !== shard.current_attempt) return;
       Object.assign(attempt, patch);
-      shard.state = patch.state;
-      shard.outcome = patch.outcome ?? null;
+      if (attempt.attempt === shard.current_attempt) {
+        shard.state = patch.state;
+        shard.outcome = patch.outcome ?? null;
+      }
       if (isTerminalState(patch.state)) {
         attempt.ended_at = new Date().toISOString();
-        if (patch.provision_intent === undefined && attempt.provision_intent && patch.state !== "unknown") {
-          if (attempt.provenance?.destroyed) {
-            attempt.provision_intent.state = "destroyed";
-          }
+        if (patch.provision_intent === undefined && attempt.provision_intent) {
+          attempt.provision_intent = { ...attempt.provision_intent, state: "destroyed" };
         }
       }
       this.#refreshExecutionSummary(draft);
+      applied = true;
     });
+    return applied;
   }
 
   async #markSandboxDestroyedById(sandboxId: string): Promise<void> {
@@ -1751,7 +2062,11 @@ export class BrokerService {
     const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
     if (!shard || !profile) return;
     const attempt = shard.attempts.find((a) => a.attempt === attemptNumber);
-    if (!attempt) return;
+    if (!attempt || isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) return;
+    if (execution.cancellation_requested) {
+      await this.#finalizeCancelled(executionId, shardKey, attemptNumber, sandbox);
+      return;
+    }
 
     const artifacts: ArtifactManifestEntry[] = [];
     const missingEvidence: string[] = [];
@@ -2212,6 +2527,20 @@ export function aggregateOutcomes(
   }
   if (outcomes.includes("failed")) return "failed";
   return "passed";
+}
+
+function shardSelectionFingerprint(
+  shards: Array<{ shard_key: string; ordinal: number; total: number; parameters: Record<string, unknown> }>,
+): string {
+  const sorted = [...shards].sort((a, b) => a.ordinal - b.ordinal);
+  return canonicalSha256(
+    sorted.map((s) => ({
+      ordinal: s.ordinal,
+      total: s.total,
+      shard_key: s.shard_key,
+      parameters: s.parameters,
+    })),
+  );
 }
 
 function toEvidenceRel(filePath: string): string {
