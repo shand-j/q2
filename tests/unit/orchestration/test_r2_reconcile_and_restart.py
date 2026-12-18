@@ -318,6 +318,26 @@ async def test_partial_cleanup_failure_preserves_failed_resource_handle_only(
     spec = rig.spec(run_id=str(uuid.uuid4()), shard_limit=1)
     shards = await _start_and_provision(service, spec, 1)
     shard_id = shards[0]["shard_id"]
+    stored0 = await rig.store.get_shard(
+        spec["instance_id"], spec["run_id"], 1, shard_id
+    )
+    assert stored0 is not None and stored0.sandbox_vm_id is not None
+    cmd = await provider.start_command(
+        identity=IdempotencyIdentity(
+            instance_id=spec["instance_id"],
+            run_id=spec["run_id"],
+            attempt=1,
+            shard_id=shard_id,
+            idempotency_key=f"{stored0.idempotency_key}:exec",
+        ),
+        sandbox_vm_id=stored0.sandbox_vm_id,
+        command="signed-runner-profile",
+        term_grace_seconds=1,
+    )
+    assert cmd.provider_handle is not None
+    await rig.store.upsert_shard(
+        stored0.model_copy(update={"command_handle": cmd.provider_handle})
+    )
     run_id = spec["run_id"]
     iid = spec["instance_id"]
 
@@ -777,6 +797,7 @@ async def test_graceful_worker_shutdown_preserves_handles_and_recovers(
 
         assert broker.executions_started_total == 1
         exec_id = next(iter(broker.executions))
+        starts_before = len(broker.start_requests)
         await worker1.shutdown()
         worker1_shutdown = True
         await asyncio.sleep(0.3)
@@ -809,7 +830,7 @@ async def test_graceful_worker_shutdown_preserves_handles_and_recovers(
             result = await asyncio.wait_for(handle.result(), timeout=45.0)
             assert result["state"] == "PROPOSED", result
             assert broker.executions_started_total == 1
-            assert len(broker.start_requests) == 1
+            assert len(broker.start_requests) == starts_before
             final_shards = await store.list_shards(spec["instance_id"], spec["run_id"])
             assert all(s.classification == ShardStatus.PASSED for s in final_shards)
         finally:

@@ -34,6 +34,7 @@ from qaas.contracts.adapter_spi import (
 )
 from qaas.contracts.canonical import (
     compute_shard_idempotency_key,
+    compute_shard_key,
     run_spec_sha256,
 )
 from qaas.contracts.common import (
@@ -62,7 +63,7 @@ from qaas.orchestration.ports import (
 )
 from qaas.orchestration.sharding import (
     SUBKEY_SUFFIXES,
-    shard_key_for,
+    compute_suite_digest,
     shard_profile_digest,
     strip_subkey,
 )
@@ -72,7 +73,7 @@ if TYPE_CHECKING:
 
 DEFAULT_BROKER_TOKEN_REF = "env-ref://BROKER_SERVICE_TOKEN"
 _ENV_REF_RE = re.compile(r"^env-ref://[A-Za-z_][A-Za-z0-9_]*$")
-_ORDINAL_RE = re.compile(r"^shard-([1-9][0-9]*)-")
+_ORDINAL_RE = re.compile(r"^shard-(0*[1-9][0-9]*)-")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _SHARD_IDEM_RE = re.compile(r"^idem:[0-9a-f]{64}$")
 _SUBKEY_SUFFIXES = SUBKEY_SUFFIXES
@@ -832,31 +833,6 @@ class HttpBrokerEffectProvider:
                     )
         return None
 
-    async def _resolve_profile_digest(self, spec: RunSpec) -> str:
-        """Resolve PRD-004 profileDigest for shard key / suite digest hashing."""
-        if spec.execution_profile.sha256:
-            return spec.execution_profile.sha256
-        try:
-            payload = await self._call(
-                "GET",
-                "/v1/profiles",
-                allow_not_found=True,
-                dispatched=False,
-            )
-        except _BrokerCallError:
-            payload = None
-        if isinstance(payload, dict) and isinstance(payload.get("profiles"), list):
-            for item in payload["profiles"]:
-                if (
-                    isinstance(item, dict)
-                    and item.get("profile_id") == spec.execution_profile.profile_id
-                    and item.get("version") in (None, spec.execution_profile.version)
-                    and isinstance(item.get("digest"), str)
-                    and _DIGEST_RE.match(item["digest"])
-                ):
-                    return str(item["digest"])
-        return shard_profile_digest(spec)
-
     async def _ensure_execution(
         self, *, identity: IdempotencyIdentity, spec: RunSpec
     ) -> OperationResult:
@@ -888,7 +864,8 @@ class HttpBrokerEffectProvider:
                 request_sha256=digest,
             )
             total = self._shard_plans.get(key, spec.resources.resolved_shard_limit)
-            profile_digest = await self._resolve_profile_digest(spec)
+            profile_digest = shard_profile_digest(spec)
+            suite_digest = compute_suite_digest(spec, profile_digest)
             wire_spec = spec.canonical_wire_dict()
             parameters = self._shard_parameters.get(
                 spec.execution_profile.profile_id
@@ -922,15 +899,24 @@ class HttpBrokerEffectProvider:
                     ) from exc
                 result = self._record_to_operation(view)
             else:
-                shard_keys = [
-                    shard_key_for(
-                        spec,
-                        ordinal=ordinal,
-                        total=total,
-                        resolved_profile_digest=profile_digest,
-                    )
-                    for ordinal in range(1, total + 1)
-                ]
+                if spec.execution_profile.sha256:
+                    shard_keys = [
+                        compute_shard_key(
+                            spec.run_id,
+                            profile_digest,
+                            suite_digest,
+                            ordinal,
+                            total,
+                        )
+                        for ordinal in range(1, total + 1)
+                    ]
+                else:
+                    # Without execution_profile.sha256, PRD-004 d830 and 9541
+                    # differ on loaded profileDigest; ordinal keys delegate
+                    # shard_key hashing to the broker identically on both.
+                    shard_keys = [
+                        f"{ordinal}/{total}" for ordinal in range(1, total + 1)
+                    ]
                 body = {
                     "contract_version": CONTRACT_VERSION,
                     "identity": _dump_spi_request(run_identity),
@@ -1678,7 +1664,7 @@ class HttpBrokerEffectProvider:
         command_handle: str,
         signal: Literal["TERM", "KILL"],
     ) -> EffectOutcome:
-        """Request broker TERM (with grace) or immediate KILL escalation."""
+        """Request TERM (grace) or KILL; ``terminated`` only once broker stops work."""
         grace = self.config.term_grace_seconds if signal == "TERM" else 0
         outcome = await self.cancel_execution(
             identity=identity,

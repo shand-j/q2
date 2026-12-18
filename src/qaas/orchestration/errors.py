@@ -40,6 +40,12 @@ class FailClosedError(OrchestrationError):
     code = "feature_disabled_fail_closed"
 
 
+class CleanupUnconfirmedError(OrchestrationError):
+    """Raised when external cleanup is unconfirmed and handles are preserved."""
+
+    code = "cleanup_unconfirmed"
+
+
 class IdempotencyConflictError(OrchestrationError):
     """Raised when an idempotency key is reused with a different request digest."""
 
@@ -123,6 +129,7 @@ class ProviderTimeoutError(OrchestrationError):
 
 __all__ = [
     "BudgetExceededError",
+    "CleanupUnconfirmedError",
     "CrossInstanceAccessError",
     "EffectInProgressError",
     "EffectNotFoundError",

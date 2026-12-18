@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 from qaas.contracts.adapter_spi import AdapterError, IdempotencyIdentity
-from qaas.contracts.canonical import (
-    canonical_sha256,
-    compute_shard_idempotency_key,
-    compute_shard_key,
-)
+from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import ErrorClass, RunState, ShardStatus
 from qaas.contracts.models import InstanceConfig, RunSpec
 from qaas.orchestration.budgets import BudgetEnforcer
@@ -53,10 +50,29 @@ from qaas.orchestration.reconcile import (
     terminate_and_cleanup_shard,
 )
 from qaas.orchestration.retry import FailureSignatureGuard, RetryClassifier
+from qaas.orchestration.sharding import shard_identity_parts
 from qaas.orchestration.state import RunStateService
 from qaas.orchestration.telemetry import OrchestrationTelemetry
 
 _POLICY_VERSION = "1.1.0"
+_IN_FLIGHT_RECONCILE_BUDGET_SECONDS = 30.0
+
+
+def _is_worker_shutdown_cancel() -> bool:
+    """Return True when activity cancellation stems from worker shutdown."""
+    if not activity.in_activity():
+        return False
+    details = activity.cancellation_details()
+    if details is not None:
+        if getattr(details, "worker_shutdown", False):
+            return True
+        if (
+            getattr(details, "cancel_requested", False)
+            or getattr(details, "timed_out", False)
+            or getattr(details, "not_found", False)
+        ):
+            return False
+    return bool(activity.is_worker_shutdown())
 
 
 @dataclass
@@ -219,8 +235,10 @@ class OrchestrationActivities:
         except (FailClosedError, BudgetExceededError) as exc:
             raise _non_retryable(exc) from exc
 
-        if not dispatch:
-            if record.state == SideEffectState.IN_FLIGHT:
+        if not dispatch and record.state == SideEffectState.IN_FLIGHT:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _IN_FLIGHT_RECONCILE_BUDGET_SECONDS
+            while True:
                 reconciled = await self._deps.reconciler.reconcile_effect(
                     instance_id=self.instance_id,
                     effect_id=record.effect_id,
@@ -236,7 +254,10 @@ class OrchestrationActivities:
                         provider_handle=reconciled.provider_handle,
                         result=reconciled.result or {},
                     )
-                if reconciled.state == SideEffectState.RECONCILED:
+                if (
+                    reconciled.state == SideEffectState.RECONCILED
+                    and (reconciled.result or {}).get("reconcile_applied") is False
+                ):
                     # Provider positively confirmed the original request was NOT
                     # applied; ledger.begin may now safely dispatch this identity.
                     record, dispatch = await self._deps.ledger.begin(
@@ -247,12 +268,43 @@ class OrchestrationActivities:
                         request_sha256=request_digest,
                         previous_effect_id=reconciled.effect_id,
                     )
-                else:
-                    raise ApplicationError(
-                        "effect in flight; retry after lease expiry",
-                        type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                    if dispatch:
+                        break
+                elif reconciled.state == SideEffectState.FAILED:
+                    reconcile_failure = EffectOutcome(
+                        state="failed",
+                        provider_handle=reconciled.provider_handle,
+                        result=reconciled.result or {},
+                        error=reconciled.error,
                     )
-            elif (
+                    if not raise_on_failure:
+                        return reconciled, reconcile_failure
+                    raise self._dispatch_error(
+                        reconcile_failure,
+                        attempt=activity_attempt,
+                        identity=identity,
+                    )
+                if await self._is_run_cancelled(run.run_id):
+                    raise ApplicationError(
+                        "run cancelled", type="cancelled", non_retryable=True
+                    )
+                if loop.time() >= deadline:
+                    raise ApplicationError(
+                        "effect in flight; retry after reconciliation window",
+                        type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                        non_retryable=False,
+                    )
+                _heartbeat(
+                    {
+                        "phase": "reconcile_in_flight",
+                        "kind": kind.value,
+                        "run_id": run.run_id,
+                    }
+                )
+                await asyncio.sleep(min(0.5, max(0.05, deadline - loop.time())))
+
+        if not dispatch:
+            if (
                 record.state == SideEffectState.RECONCILED
                 and (record.result or {}).get("reconcile_applied") is False
             ):
@@ -642,15 +694,9 @@ class OrchestrationActivities:
         if callable(register_plan):
             register_plan(run_id=run_id, attempt=attempt, shard_count=total)
 
-        profile_digest = spec.execution_profile.sha256 or spec.runner_image_digest
-        suite_digest = spec.source.suite_digest or run.input_digest
-        shard_key = compute_shard_key(
-            run_id, profile_digest, suite_digest, ordinal, total
+        shard_key, idem_key, shard_id = shard_identity_parts(
+            spec, attempt=attempt, ordinal=ordinal, total=total
         )
-        idem_key = compute_shard_idempotency_key(
-            self.instance_id, run_id, attempt, shard_key
-        )
-        shard_id = f"shard-{ordinal:03d}-{shard_key.removeprefix('sha256:')[:12]}"
 
         existing = await self._deps.store.get_shard(
             self.instance_id, run_id, attempt, shard_id
@@ -754,6 +800,16 @@ class OrchestrationActivities:
                     ttl_seconds=900,
                 ),
             )
+        except (asyncio.CancelledError, TemporalCancelledError) as exc:
+            if _is_worker_shutdown_cancel() and not await self._durable_run_cancelled(
+                run_id
+            ):
+                raise ApplicationError(
+                    "worker shutdown during shard provisioning; reattach on retry",
+                    type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                    non_retryable=False,
+                ) from exc
+            raise
         except ApplicationError as exc:
             if exc.non_retryable:
                 # Close the PROVISIONING shard row so finalize_run can settle the
@@ -825,8 +881,14 @@ class OrchestrationActivities:
 
     async def _release_completed_shard_resources(
         self, run: RunRecord, shard: ShardState
-    ) -> None:
+    ) -> bool:
+        """Revoke shard credentials and destroy its VM via the ledger.
+
+        Returns True only when both are confirmed; never sets ``revoked_at``
+        locally for an unconfirmed revocation.
+        """
         now = self._deps.clock.now_iso()
+        confirmed = True
         if shard.credential_id:
             creds = await self._deps.store.list_credentials(
                 self.instance_id, run.run_id
@@ -836,7 +898,7 @@ class OrchestrationActivities:
                     cred.credential_id == shard.credential_id
                     and cred.revoked_at is None
                 ):
-                    await ledger_revoke(
+                    revoked_ok = await ledger_revoke(
                         ledger=self._deps.ledger,
                         provider=self._deps.provider,
                         instance_id=self.instance_id,
@@ -852,11 +914,14 @@ class OrchestrationActivities:
                         reason="shard_completed",
                         now=now,
                     )
-                    await self._deps.store.upsert_credential(
-                        cred.model_copy(update={"revoked_at": now})
-                    )
+                    if revoked_ok:
+                        await self._deps.store.upsert_credential(
+                            cred.model_copy(update={"revoked_at": now})
+                        )
+                    else:
+                        confirmed = False
         if shard.sandbox_vm_id:
-            await ledger_destroy(
+            destroyed_ok = await ledger_destroy(
                 ledger=self._deps.ledger,
                 provider=self._deps.provider,
                 instance_id=self.instance_id,
@@ -872,6 +937,15 @@ class OrchestrationActivities:
                 reason="shard_completed",
                 now=now,
             )
+            if not destroyed_ok:
+                confirmed = False
+        return confirmed
+
+    async def _durable_run_cancelled(self, run_id: str) -> bool:
+        current = await self._deps.store.get_run(self.instance_id, run_id)
+        return current is not None and (
+            current.cancel_requested or current.state == RunState.CANCELLED
+        )
 
     async def _is_run_cancelled(self, run_id: str) -> bool:
         current = await self._deps.store.get_run(self.instance_id, run_id)
@@ -895,15 +969,27 @@ class OrchestrationActivities:
         call_task = asyncio.create_task(call())
         watch_task = asyncio.create_task(self._watch_run_cancelled(run.run_id))
         try:
-            done, _pending = await asyncio.wait(
-                {call_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if watch_task in done and watch_task.result():
-                call_task.cancel()
-                await asyncio.gather(call_task, return_exceptions=True)
-                await self._cleanup_one_shard(run, shard, "cancel_requested")
-                raise ApplicationError(
-                    "run cancelled", type="cancelled", non_retryable=True
+            while True:
+                done, _pending = await asyncio.wait(
+                    {call_task, watch_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=5.0,
+                )
+                if watch_task in done and watch_task.result():
+                    call_task.cancel()
+                    await asyncio.gather(call_task, return_exceptions=True)
+                    await self._cleanup_one_shard(run, shard, "cancel_requested")
+                    raise ApplicationError(
+                        "run cancelled", type="cancelled", non_retryable=True
+                    )
+                if call_task in done:
+                    break
+                _heartbeat(
+                    {
+                        "phase": "test_execute_poll",
+                        "run_id": run.run_id,
+                        "shard_id": shard.shard_id,
+                    }
                 )
             outcome: EffectOutcome = await call_task
             if await self._is_run_cancelled(run.run_id):
@@ -913,8 +999,10 @@ class OrchestrationActivities:
                 )
             return outcome
         finally:
-            watch_task.cancel()
-            await asyncio.gather(watch_task, return_exceptions=True)
+            for task in (watch_task, call_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(watch_task, call_task, return_exceptions=True)
 
     async def _cleanup_one_shard(
         self,
@@ -965,7 +1053,10 @@ class OrchestrationActivities:
                 type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
                 non_retryable=True,
             )
-        if shard.phase == ShardPhase.COMPLETED:
+        if (
+            shard.phase == ShardPhase.COMPLETED
+            and shard.classification == ShardStatus.PASSED
+        ):
             return shard.model_dump(mode="json")
         try:
             self._check_cancelled(run)
@@ -1047,7 +1138,18 @@ class OrchestrationActivities:
                 raise_on_failure=False,
                 activity_attempt=activity_attempt,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, TemporalCancelledError) as exc:
+            if _is_worker_shutdown_cancel() and not await self._durable_run_cancelled(
+                run.run_id
+            ):
+                # Worker shutdown/deploy restart: keep remote execution running,
+                # keep durable handles and IN_FLIGHT ledger entries intact, and
+                # raise a retryable failure so Temporal re-enters and reattaches.
+                raise ApplicationError(
+                    "worker shutdown during shard execution; reattaching on retry",
+                    type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                    non_retryable=False,
+                ) from exc
             await self._cleanup_one_shard(run, shard, "activity_cancelled_term_kill")
             raise
         except ApplicationError as exc:
@@ -1081,18 +1183,116 @@ class OrchestrationActivities:
         refs = list(
             dict.fromkeys([*shard.evidence_refs, *test_result.get("evidence_refs", [])])
         )
-        await self._release_completed_shard_resources(run, shard)
-        completed = shard.model_copy(
+        shard_with_refs = shard.model_copy(update={"evidence_refs": refs})
+        if not self._is_genuine_pass_result(test_result):
+            await self._record_non_passed_test_result(
+                run,
+                shard_with_refs,
+                test_result,
+                identity,
+                activity_attempt,
+            )
+        released = await self._release_completed_shard_resources(run, shard_with_refs)
+        if not released:
+            retry_decision = self._deps.retry.classify(
+                error_class=ErrorClass.INFRASTRUCTURE_FAILURE,
+                attempt=activity_attempt,
+                effect_dispatched=False,
+                identity=identity,
+            )
+            raise ApplicationError(
+                f"shard {shard_id} resource cleanup unconfirmed; not marking passed",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=not retry_decision.retryable,
+            )
+        completed = shard_with_refs.model_copy(
             update={
                 "phase": ShardPhase.COMPLETED,
                 "classification": ShardStatus.PASSED,
                 "command_handle": None,
-                "evidence_refs": refs,
                 "updated_at": self._deps.clock.now_iso(),
             }
         )
         await self._deps.store.upsert_shard(completed)
         return completed.model_dump(mode="json")
+
+    @staticmethod
+    def _is_genuine_pass_result(test_result: dict[str, Any]) -> bool:
+        exit_code = test_result.get("exit_code", 0)
+        missing = test_result.get("missing_evidence") or []
+        return (
+            test_result.get("classification") == ShardStatus.PASSED.value
+            and exit_code in (0, None)
+            and not missing
+        )
+
+    async def _record_non_passed_test_result(
+        self,
+        run: RunRecord,
+        shard: ShardState,
+        test_result: dict[str, Any],
+        identity: IdempotencyIdentity,
+        activity_attempt: int,
+    ) -> NoReturn:
+        """Map a non-passed test/reconcile classification without promoting it."""
+        raw = test_result.get("classification")
+        code_value = raw if isinstance(raw, str) else ""
+        broker_cls = test_result.get("broker_classification")
+        broker_value = broker_cls if isinstance(broker_cls, str) else ""
+
+        if code_value == ShardStatus.CANCELLED.value:
+            await self._release_completed_shard_resources(run, shard)
+            cancelled_shard = shard.model_copy(
+                update={
+                    "phase": ShardPhase.CANCELLED,
+                    "classification": ShardStatus.CANCELLED,
+                    "command_handle": None,
+                    "updated_at": self._deps.clock.now_iso(),
+                }
+            )
+            await self._deps.store.upsert_shard(cancelled_shard)
+            raise ApplicationError(
+                f"shard {shard.shard_id} execution outcome was cancelled",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=True,
+            )
+
+        if code_value in ("test_failed", "test_failure") or broker_value == (
+            ErrorClass.TEST_FAILURE.value
+        ):
+            error_class = ErrorClass.TEST_FAILURE
+        elif code_value in ("security_signal", "quarantined"):
+            error_class = ErrorClass.SECURITY_SIGNAL
+        elif (
+            code_value
+            in (
+                "failed",
+                "product_failed",
+                "product_failure",
+            )
+            or broker_value == ErrorClass.PRODUCT_FAILURE.value
+        ):
+            error_class = ErrorClass.PRODUCT_FAILURE
+        elif code_value in ("infrastructure_failed", "infrastructure_failure"):
+            error_class = ErrorClass.INFRASTRUCTURE_FAILURE
+        else:
+            # Unknown, missing, incomplete, or unrecognized classification:
+            # fail closed and never mark passed (INV-013).
+            error_class = ErrorClass.UNKNOWN
+
+        error = AdapterError(
+            error_class=error_class,
+            code=f"SHARD_CLASSIFICATION_{code_value.upper() or 'MISSING'}",
+            message=(
+                f"shard {shard.shard_id} finished with non-passed classification "
+                f"{code_value or 'missing'}"
+            ),
+            retryable=error_class == ErrorClass.INFRASTRUCTURE_FAILURE,
+            outcome_unknown=False,
+        )
+        await self._classify_shard_failure(
+            run, shard, error, identity, activity_attempt
+        )
 
     @staticmethod
     def _outcome_error(
@@ -1115,7 +1315,7 @@ class OrchestrationActivities:
         error: AdapterError,
         identity: IdempotencyIdentity,
         activity_attempt: int,
-    ) -> None:
+    ) -> NoReturn:
         retry_decision = self._deps.retry.classify(
             error_class=error.error_class,
             attempt=activity_attempt,
