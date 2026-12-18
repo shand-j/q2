@@ -18,11 +18,14 @@ import hashlib
 import io
 import json
 import os
+import stat
 import tarfile
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -151,6 +154,203 @@ def resolve_confined_export_path(
     return resolved
 
 
+def _require_export_root(export_root: Path | str | None) -> Path:
+    if export_root is None or not str(export_root).strip():
+        msg = f"{EXPORT_ROOT_ENV} (export_root) is not configured"
+        raise ExportRootNotConfiguredError(msg)
+    return Path(export_root)
+
+
+def _confined_destination_parts(
+    destination: Path | str, export_root: Path | str
+) -> tuple[Path, tuple[str, ...]]:
+    resolve_confined_export_path(destination, export_root=export_root, must_exist=False)
+    configured = Path(export_root)
+    try:
+        root = configured.resolve(strict=True)
+    except OSError as exc:
+        msg = "configured export root is inaccessible"
+        raise ExportRootNotConfiguredError(msg) from exc
+    requested = Path(str(destination))
+    candidate = requested if requested.is_absolute() else root / requested
+    for base in (root, configured):
+        try:
+            rel = candidate.relative_to(base)
+            return root, tuple(part for part in rel.parts if part not in ("", "."))
+        except ValueError:
+            continue
+    msg = "export destination is outside the configured export root"
+    raise ExportIntegrityError(msg)
+
+
+class _AnchoredRoot:
+    """Directory-FD anchored walker rejecting symlink swaps during filesystem I/O."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._fd: int | None = None
+
+    def __enter__(self) -> _AnchoredRoot:
+        try:
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            msg = "export root could not be opened safely"
+            raise ExportIntegrityError(msg) from exc
+        self._fd = fd
+        self.reverify()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+    @property
+    def fd(self) -> int:
+        if self._fd is None:
+            raise RuntimeError("anchored root is not open")
+        return self._fd
+
+    def reverify(self) -> None:
+        try:
+            current = self.root.stat(follow_symlinks=False)
+            opened = os.fstat(self.fd)
+        except OSError as exc:
+            msg = "export root changed during filesystem operation"
+            raise ExportIntegrityError(msg) from exc
+        if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(current, opened):
+            msg = "export root changed during filesystem operation"
+            raise ExportIntegrityError(msg)
+
+    @contextmanager
+    def walk(
+        self,
+        parts: Sequence[str],
+        *,
+        base_fd: int | None = None,
+        create: bool = False,
+        missing_message: str = "export path contains an unsafe directory component",
+    ) -> Iterator[int]:
+        with _walk_dir_fd(
+            self.fd if base_fd is None else base_fd,
+            parts,
+            create=create,
+            missing_message=missing_message,
+        ) as current_fd:
+            self.reverify()
+            yield current_fd
+
+
+def _atomic_write_at(dir_fd: int, name: str, data: bytes) -> None:
+    if not name or name in (".", "..") or "/" in name or "\x00" in name:
+        msg = "unsafe export file name"
+        raise ExportIntegrityError(msg)
+    try:
+        existing = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        existing = None
+    except OSError as exc:
+        msg = "export target could not be inspected safely"
+        raise ExportIntegrityError(msg) from exc
+    if existing is not None and (
+        stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode)
+    ):
+        msg = "refusing to overwrite non-regular export target"
+        raise ExportIntegrityError(msg)
+    tmp_name = f".{name}.tmp-{os.getpid()}-{uuid4().hex[:12]}"
+    try:
+        fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=dir_fd,
+        )
+    except OSError as exc:
+        msg = "export temporary file could not be created"
+        raise ExportIntegrityError(msg) from exc
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fchmod(handle.fileno(), 0o600)
+        os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        raise
+
+
+@contextmanager
+def _walk_dir_fd(
+    start_fd: int,
+    parts: Sequence[str],
+    *,
+    create: bool = False,
+    missing_message: str,
+) -> Iterator[int]:
+    current_fd = start_fd
+    owned: list[int] = []
+    try:
+        for part in parts:
+            if part in ("", ".", ".."):
+                msg = "unsafe export path segment"
+                raise ExportIntegrityError(msg)
+            try:
+                child_fd = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=current_fd,
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise ExportIntegrityError(missing_message) from None
+                with suppress(FileExistsError):
+                    os.mkdir(part, mode=0o700, dir_fd=current_fd)
+                try:
+                    child_fd = os.open(
+                        part,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=current_fd,
+                    )
+                except OSError as exc:
+                    raise ExportIntegrityError(missing_message) from exc
+            except OSError as exc:
+                raise ExportIntegrityError(missing_message) from exc
+            owned.append(child_fd)
+            try:
+                st = os.stat(part, dir_fd=current_fd, follow_symlinks=False)
+            except OSError as exc:
+                msg = "export directory changed during traversal"
+                raise ExportIntegrityError(msg) from exc
+            if not stat.S_ISDIR(st.st_mode) or not os.path.samestat(
+                st, os.fstat(child_fd)
+            ):
+                msg = "export directory changed during traversal"
+                raise ExportIntegrityError(msg)
+            current_fd = child_fd
+        yield current_fd
+    finally:
+        for fd in reversed(owned):
+            os.close(fd)
+
+
+def _open_regular_source(confined: Path) -> BinaryIO:
+    try:
+        fd = os.open(confined, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        msg = "export source could not be opened safely"
+        raise ExportIntegrityError(msg) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            msg = "restore source must be a regular file"
+            raise ExportIntegrityError(msg)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class ExportArtifactEntry(BaseModel):
     """One artifact object listed in the portable export manifest."""
 
@@ -267,7 +467,7 @@ class EvidenceExporter:
         self.store = store
         self.blobs = blobs
         self.registry = registry or EvidenceRegistry(store, blobs)
-        self.export_root = export_root
+        self.export_root = resolve_export_root(export_root)
         self.metrics = metrics
 
     async def build_payload(
@@ -445,13 +645,13 @@ class EvidenceExporter:
         export_root: Path | str | None = None,
     ) -> ExportManifest:
         """Write an export directory tree to ``destination``."""
-        confined = self._confine_destination(destination, export_root)
+        root, parts = self._destination_parts(destination, export_root)
         payload = await self.build_payload(
             instance_id=instance_id,
             evidence_ids=evidence_ids,
             include_quarantined=include_quarantined,
         )
-        await self._write_directory(payload, confined)
+        await self._write_directory(payload, root, parts)
         return payload.manifest
 
     async def export_tar(
@@ -464,14 +664,19 @@ class EvidenceExporter:
         export_root: Path | str | None = None,
     ) -> ExportManifest:
         """Write a deterministic uncompressed ``.tar`` archive to ``destination``."""
-        confined = self._confine_destination(destination, export_root)
+        root, parts = self._destination_parts(destination, export_root)
+        if not parts:
+            msg = "export tar destination must name a file inside the export root"
+            raise ExportIntegrityError(msg)
         payload = await self.build_payload(
             instance_id=instance_id,
             evidence_ids=evidence_ids,
             include_quarantined=include_quarantined,
         )
-        confined.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tarfile.open(confined, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        buffer = io.BytesIO()
+        with tarfile.open(
+            fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT
+        ) as archive:
             for name, data in _all_files(payload):
                 info = tarfile.TarInfo(name=name)
                 info.size = len(data)
@@ -482,39 +687,53 @@ class EvidenceExporter:
                 info.gname = ""
                 info.mode = 0o600
                 archive.addfile(info, io.BytesIO(data))
-        confined.chmod(0o600)
+        with (
+            _AnchoredRoot(root) as anchored,
+            anchored.walk(parts[:-1], create=True) as parent_fd,
+        ):
+            anchored.reverify()
+            _atomic_write_at(parent_fd, parts[-1], buffer.getvalue())
         return payload.manifest
 
     def _confine_destination(
         self, destination: Path, export_root: Path | str | None
     ) -> Path:
-        effective_root = export_root if export_root is not None else self.export_root
-        if effective_root is None:
-            return destination
+        effective_root = (
+            resolve_export_root(export_root)
+            if export_root is not None
+            else self.export_root
+        )
+        root = _require_export_root(effective_root)
         return resolve_confined_export_path(
-            destination, export_root=effective_root, must_exist=False
+            destination, export_root=root, must_exist=False
         )
 
+    def _destination_parts(
+        self, destination: Path, export_root: Path | str | None
+    ) -> tuple[Path, tuple[str, ...]]:
+        effective_root = (
+            resolve_export_root(export_root)
+            if export_root is not None
+            else self.export_root
+        )
+        root = _require_export_root(effective_root)
+        return _confined_destination_parts(destination, root)
+
     @staticmethod
-    async def _write_directory(payload: _ExportPayload, destination: Path) -> None:
-        root = destination.resolve()
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for name, data in _all_files(payload):
-            relative = _safe_relative_path(name)
-            target = (root / relative).resolve()
-            if not target.is_relative_to(root):
-                msg = f"export path escapes destination: {name}"
-                raise ExportIntegrityError(msg)
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
-            try:
-                with tmp.open("wb") as handle:
-                    handle.write(data)
-                tmp.chmod(0o600)
-                tmp.replace(target)
-            finally:
-                if tmp.exists():
-                    tmp.unlink()
+    async def _write_directory(
+        payload: _ExportPayload, root: Path, parts: Sequence[str]
+    ) -> None:
+        with (
+            _AnchoredRoot(root) as anchored,
+            anchored.walk(parts, create=True) as dest_fd,
+        ):
+            for name, data in _all_files(payload):
+                rel_parts = PurePosixPath(_safe_relative_path(name)).parts
+                with anchored.walk(
+                    rel_parts[:-1], base_fd=dest_fd, create=True
+                ) as parent_fd:
+                    anchored.reverify()
+                    _atomic_write_at(parent_fd, rel_parts[-1], data)
 
 
 class EvidenceRestorer:
@@ -531,16 +750,17 @@ class EvidenceRestorer:
         """Initialize the restorer."""
         self.store = store
         self.blobs = blobs
-        self.export_root = export_root
+        self.export_root = resolve_export_root(export_root)
         self.metrics = metrics
 
     def _confine_source(self, source: Path, export_root: Path | str | None) -> Path:
-        effective_root = export_root if export_root is not None else self.export_root
-        if effective_root is None:
-            return source
-        return resolve_confined_export_path(
-            source, export_root=effective_root, must_exist=True
+        effective_root = (
+            resolve_export_root(export_root)
+            if export_root is not None
+            else self.export_root
         )
+        root = _require_export_root(effective_root)
+        return resolve_confined_export_path(source, export_root=root, must_exist=True)
 
     async def restore_directory(
         self,
@@ -551,19 +771,28 @@ class EvidenceRestorer:
     ) -> RestoreReport:
         """Restore from an exported directory and verify digest parity."""
         root = self._confine_source(source, export_root).resolve()
-        manifest_bytes = _read_bounded(root / "manifest.json", MAX_METADATA_BYTES)
-        files: dict[str, bytes] = {}
-        manifest = _parse_manifest(manifest_bytes)
-        for bundle_entry in manifest.bundles:
-            files[bundle_entry.path] = _read_bounded(
-                root / bundle_entry.path, MAX_METADATA_BYTES
+        with _AnchoredRoot(root) as anchored:
+            manifest_bytes = _read_bounded_at(
+                anchored.fd, ("manifest.json",), MAX_METADATA_BYTES
             )
-        for artifact_entry in manifest.artifacts:
-            files[artifact_entry.object_path] = _read_bounded(
-                root / artifact_entry.object_path, DEFAULT_MAX_ARTIFACT_BYTES
-            )
-        for name in _AUDIT_FILES:
-            files[name] = _read_bounded(root / name, MAX_METADATA_BYTES)
+            manifest = _parse_manifest(manifest_bytes)
+            files: dict[str, bytes] = {}
+            for bundle_entry in manifest.bundles:
+                parts = _manifest_member_parts(bundle_entry.path, prefix="bundles/")
+                files[bundle_entry.path] = _read_bounded_at(
+                    anchored.fd, parts, MAX_METADATA_BYTES
+                )
+            for artifact_entry in manifest.artifacts:
+                parts = _manifest_member_parts(
+                    artifact_entry.object_path, prefix="objects/sha256/"
+                )
+                files[artifact_entry.object_path] = _read_bounded_at(
+                    anchored.fd, parts, DEFAULT_MAX_ARTIFACT_BYTES
+                )
+            for name in _AUDIT_FILES:
+                files[name] = _read_bounded_at(
+                    anchored.fd, PurePosixPath(name).parts, MAX_METADATA_BYTES
+                )
         return await self._restore_files(
             manifest, files, target_instance_id=target_instance_id
         )
@@ -579,16 +808,19 @@ class EvidenceRestorer:
         confined = self._confine_source(source, export_root)
         files: dict[str, bytes] = {}
         try:
-            with tarfile.open(confined, mode="r:") as archive:
+            with (
+                _open_regular_source(confined) as handle,
+                tarfile.open(fileobj=handle, mode="r:") as archive,
+            ):
                 for member in archive:
                     _safe_relative_path(member.name)
                     if member.issym() or member.islnk() or member.isdev():
-                        msg = f"export archive link rejected: {member.name}"
+                        msg = "export archive link rejected"
                         raise ExportIntegrityError(msg)
                     if member.isdir():
                         continue
                     if not member.isfile():
-                        msg = f"unsupported export archive member: {member.name}"
+                        msg = "unsupported export archive member"
                         raise ExportIntegrityError(msg)
                     limit = (
                         DEFAULT_MAX_ARTIFACT_BYTES
@@ -596,19 +828,22 @@ class EvidenceRestorer:
                         else MAX_METADATA_BYTES
                     )
                     if member.size > limit:
-                        msg = f"export member {member.name} exceeds {limit} bytes"
+                        msg = "export archive member exceeds size limit"
                         raise ExportIntegrityError(msg)
                     extracted = archive.extractfile(member)
                     if extracted is None:
-                        msg = f"unreadable export member: {member.name}"
+                        msg = "unreadable export archive member"
                         raise ExportIntegrityError(msg)
                     data = extracted.read(limit + 1)
                     if len(data) > limit or member.name in files:
-                        msg = f"oversized or duplicate export member: {member.name}"
+                        msg = "oversized or duplicate export archive member"
                         raise ExportIntegrityError(msg)
                     files[member.name] = data
         except tarfile.TarError as exc:
             msg = "corrupt export tar archive"
+            raise ExportIntegrityError(msg) from exc
+        except OSError as exc:
+            msg = "export archive could not be read"
             raise ExportIntegrityError(msg) from exc
         if "manifest.json" not in files:
             msg = "export archive missing manifest.json"
@@ -874,22 +1109,59 @@ def _safe_relative_path(name: str) -> str:
         or "\\" in name
         or name.startswith("/")
         or PurePosixPath(name).is_absolute()
-        or any(part in ("", ".", "..") for part in PurePosixPath(name).parts)
+        or any(part in ("", ".", "..") for part in name.split("/"))
     ):
-        msg = f"unsafe export member path: {name!r}"
+        msg = "unsafe export member path"
         raise ExportIntegrityError(msg)
     return PurePosixPath(name).as_posix()
 
 
-def _read_bounded(path: Path, limit: int) -> bytes:
-    resolved = path.resolve()
-    if path.is_symlink() or not resolved.is_file():
-        msg = f"missing or non-regular export file: {path}"
+def _manifest_member_parts(name: str, *, prefix: str) -> tuple[str, ...]:
+    safe = _safe_relative_path(name)
+    if not safe.startswith(prefix) or safe == prefix:
+        msg = "export manifest member has an unexpected path prefix"
         raise ExportIntegrityError(msg)
-    if resolved.stat().st_size > limit:
-        msg = f"export file {path} exceeds {limit} bytes"
+    return PurePosixPath(safe).parts
+
+
+def _read_bounded_at(root_fd: int, parts: Sequence[str], limit: int) -> bytes:
+    with _walk_dir_fd(
+        root_fd, parts[:-1], missing_message="missing or non-regular export file"
+    ) as parent_fd:
+        try:
+            st = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+        except OSError as exc:
+            msg = "missing or non-regular export file"
+            raise ExportIntegrityError(msg) from exc
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            msg = "missing or non-regular export file"
+            raise ExportIntegrityError(msg)
+        if st.st_size > limit:
+            msg = "export file exceeds size limit"
+            raise ExportIntegrityError(msg)
+        try:
+            fd = os.open(
+                parts[-1],
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=parent_fd,
+            )
+        except OSError as exc:
+            msg = "missing or non-regular export file"
+            raise ExportIntegrityError(msg) from exc
+        with os.fdopen(fd, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or opened.st_nlink != 1
+                or not os.path.samestat(st, opened)
+            ):
+                msg = "export file changed during read"
+                raise ExportIntegrityError(msg)
+            data = handle.read(limit + 1)
+    if len(data) > limit:
+        msg = "export file exceeds size limit"
         raise ExportIntegrityError(msg)
-    return resolved.read_bytes()
+    return data
 
 
 def _parse_manifest(raw: bytes) -> ExportManifest:
