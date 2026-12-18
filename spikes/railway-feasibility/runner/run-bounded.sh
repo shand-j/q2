@@ -25,7 +25,7 @@ fi
 KILL_AFTER_MS=$(awk -v s="$KILL_AFTER_SEC" 'BEGIN { if (s ~ /^[0-9]+([.][0-9]+)?$/) printf "%d", s * 1000; else print 5000 }')
 
 mkdir -p "$WORK_DIR" "$SCRATCH_DIR" || { echo "run-bounded: cannot create $WORK_DIR or $SCRATCH_DIR" >&2; exit 70; }
-rm -f "$RESULT_PATH" "$WORK_DIR"/result-*.json "$WORK_DIR/stdout.captured" "$WORK_DIR/stderr.captured" 2>/dev/null || true
+rm -f "$RESULT_PATH" "$WORK_DIR/result.json" "$WORK_DIR/stdout.captured" "$WORK_DIR/stderr.captured" 2>/dev/null || true
 FIFO_OUT="$SCRATCH_DIR/.stdout.raw.fifo"
 FIFO_ERR="$SCRATCH_DIR/.stderr.raw.fifo"
 FIFO_OUT_FULL="$SCRATCH_DIR/.stdout.full.fifo"
