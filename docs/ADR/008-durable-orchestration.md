@@ -215,8 +215,13 @@ transitions the run to `CANCELLED` **before** signaling the workflow
   Ledger entries left `IN_FLIGHT` are reconciled by original identity on
   re-entry (`reconcile_effect(..., force=True)` in a heartbeated bounded poll
   loop) and reattach to the running/terminal broker shard without re-creating
-  the execution. `execute_tests` polling also emits heartbeats every 5 seconds
-  so `heartbeat_timeout` is not tripped during long broker runs.
+  the execution. Post-test cleanup (`_release_completed_shard_resources`) is
+  likewise worker-shutdown aware, and `_run_ledger_cleanup` reconciles stranded
+  `IN_FLIGHT` `CREDENTIAL_REVOKE`/`SANDBOX_DESTROY` rows read-only by original
+  identity instead of returning unconfirmed forever; background `sweep()` also
+  reconciles lease-expired `IN_FLIGHT` rows. `execute_tests` polling emits
+  heartbeats every 5 seconds so `heartbeat_timeout` is not tripped during long
+  broker runs.
 - `cancel` is idempotent after workflow close and on `DORMANT` runs: duplicate
   cancels or signals to an already-completed Temporal execution fall back to
   idempotent `cancel_run_work` cleanup rather than raising `RPCError`.
@@ -238,7 +243,21 @@ transitions the run to `CANCELLED` **before** signaling the workflow
   TTL reconciler retries `TERMINATING` shards on later sweeps; no false success
   audit row is written. `ledger_revoke`/`ledger_destroy` reconcile prior
   `UNKNOWN` rows via read-only `query_by_identity` before any re-dispatch and
-  link fresh ledger attempts after non-retryable prior `FAILED` rows.
+  link fresh ledger attempts after non-retryable prior `FAILED` rows. Closed-phase
+  shards (`COMPLETED`/`CANCELLED`/`INCOMPLETE`) carrying `cleanup_unconfirmed=1`
+  are never skipped: `sweep()` re-drives their cleanup and `cancel_run` raises
+  `CleanupUnconfirmedError`. For broker-managed executions, `destroy_sandbox`
+  and `query_by_identity(SANDBOX_DESTROY)` require positive broker ground truth
+  (`attempts[-1].provenance.destroyed == True`, or authoritative execution 404 /
+  cancelled-before-VM-binding), because PRD-004 marks shards terminal before its
+  `finally` teardown and swallows VM `destroy()` network errors with
+  `provenance.destroyed=False`. While `provenance.destroyed=False`, the bridge
+  performs a bounded poll (nudging `/execution/reconcile` when reconciling) and
+  otherwise returns retryable `sandbox_destroy_unconfirmed`; command-stop is
+  never accepted as VM-destruction proof. `revoke_credentials` never equates
+  `cancellation_requested=True` on a running shard with revocation; it awaits
+  terminal state within a bounded window or returns retryable
+  `credential_revoke_unconfirmed`.
 
 ### 7. Asynchronous reconciliation and TTL backstop
 
@@ -252,23 +271,29 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
   result leaves `run.state` untouched (and sibling shards running) until the
   owning workflow's `finalize_run` join finalizes artifacts and evaluates all
   shards of the attempt.
-- **Strict classification mapping (`INV-013`):** `passed` requires broker shard
-  `outcome == "passed"` and `state == "passed"` with empty `missing_evidence`,
-  zero egress denials, `classification == "passed"`, and exit code `0`/unset
-  (re-checked by `execute_shard` before marking `COMPLETED`/`PASSED`). A
-  `TEST_EXECUTE` outcome's `state == "succeeded"` only means the query/effect
-  completed; its `result["classification"]` is mapped strictly:
-  `infrastructure_failed` uses the bounded infrastructure retry taxonomy and
-  settles `INFRASTRUCTURE_FAILED` (non-passed) at ceiling; `failed` /
-  `product_failed` / `product_failure` -> `FAILED`; `test_failed` /
+- **Strict classification mapping (`INV-013`):** one shared predicate
+  (`is_genuine_pass_result` in `reconcile.py`) requires `classification ==
+  "passed"`, integer exit code `0` (or omitted), empty `missing_evidence`, and
+  zero egress denials across direct `execute_shard`, lease/sweep
+  `reconcile_effect`, the cached `COMPLETED`/`PASSED` fast path, and
+  `finalize_run`. Verified passes persist integer evidence in
+  `ShardState.cleanup_stats` (`verified_pass=1`, `exit_code=0`,
+  `missing_evidence_count=0`, `egress_denials=0`, `cleanup_unconfirmed=0`);
+  unverified cached `PASSED` rows fail closed and `finalize_run` `all_passed`
+  requires verified pass stats. A `TEST_EXECUTE` outcome's `state == "succeeded"`
+  only means the query/effect completed; its `result["classification"]` is mapped
+  strictly: `infrastructure_failed` uses the bounded infrastructure retry
+  taxonomy and settles `INFRASTRUCTURE_FAILED` (non-passed) at ceiling; `failed`
+  / `product_failed` / `product_failure` -> `FAILED`; `test_failed` /
   `test_failure` -> `FAILED` (`test_failure`); `security_signal` / `quarantined`
-  -> shard and run `QUARANTINED` with preserve-phase cleanup; `cancelled` ->
-  `CANCELLED` shard and non-retryable failure; `incomplete` / `unknown` /
-  missing / unrecognized classification fails closed non-passed. Reconciled
-  `TEST_EXECUTE` shard rows only receive `ShardPhase.COMPLETED` when their
-  classification is `PASSED` (`INCOMPLETE`/`CANCELLED` otherwise). `finalize_run`
-  computes `all_passed` from persisted shard classifications and settles non-passed
-  attempts to `REJECTED` (or `QUARANTINED`), never `PROPOSED`.
+  -> shard and run `QUARANTINED` (shard phase `TERMINATING` if cleanup is
+  unconfirmed); `cancelled` -> `CANCELLED` shard only after confirmed cleanup;
+  `incomplete` / `unknown` / missing / unrecognized classification (including
+  `passed` with non-zero exit or missing evidence) fails closed non-passed.
+  Non-retryable `infrastructure_failure` provider outcomes (`retryable=False`)
+  are honored without blind retries, and re-entered activities settle already
+  `FAILED` ledger rows instead of stranding shards in `RUNNING`. `finalize_run`
+  settles non-passed attempts to `REJECTED` (or `QUARANTINED`), never `PROPOSED`.
 - **Security signals are never masked or treated as not-applied:**
   `query_by_identity` converts only transient read/transport/5xx failures to
   `unknown` and preserves `401`/`403` as `failed` `security_signal` (and other
@@ -404,15 +429,25 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
     (plus `source.instance_id` scope), `run_spec.run_id == identity.run_id`,
     `run_spec.intent_id` against `identity` and durable stored RunSpec when
     loaded for the same `(instance_id, run_id)`, `request_sha256` when present,
-    and `idempotency_key` (exact RunSpec key / RunSpec sub-key or canonical
-    `idem:<hex>` shard key format with in-range `shard_id` ordinal) — any
+    and `idempotency_key` (exact RunSpec key, allowlisted RunSpec sub-key
+    suffixes `:cred`/`:exec`/`:test`/`:revoke`/`:destroy`/`:finalize:N`/
+    `:notify:event`, or canonical `idem:<64hex>` shard key with in-range
+    `shard_id` ordinal — bound to the derived shard key/ID whenever a shard
+    plan is registered or a canonical 12-hex `shard_id` is presented) — any
     mismatch fails closed with `failed` `security_signal` and zero HTTP calls.
     Returned `OperationResult.identity` (`instance_id`, `run_id`, `attempt`,
-    `idempotency_key` when run-level key known, `request_sha256` when present,
-    non-null `shard_id` when present), `OperationResult.provider_handle`, and
-    `GET /v1/executions/{id}` view `run_id`/`attempt` are verified before caching
-    handles or reporting `succeeded`; mismatches return `security_signal`
-    `broker_identity_mismatch` without adopting foreign handles.
+    `idempotency_key` whenever key authority was resolved from RunSpec/loader/
+    broker view rather than prefix sniffing, `request_sha256` required to match
+    whenever the expected digest is set, non-null `shard_id` when present),
+    `OperationResult.provider_handle`, and `GET /v1/executions/{id}` view
+    `run_id`/`attempt` are verified before caching handles or reporting
+    `succeeded`; mismatches return `security_signal` `broker_identity_mismatch`
+    without adopting foreign handles. A bare 404 on an unresolved synthetic
+    `idem:` key (no cached/loaded RunSpec or handle) is never treated as
+    `already_absent` proof by cleanup/cancel methods. When
+    `execution_profile.sha256` is omitted, `resolve_profile_digest` resolves
+    the broker's signed profile digest via `GET /v1/profiles` (cached) so local
+    shard keys, shard IDs, and listed credential handles match the broker.
   - **Shard keys, suite digest, and termination confirmation:**
     `compute_suite_digest` (`src/qaas/orchestration/sharding.py`) mirrors PRD-004
     `policy.ts` `computeSuiteDigest` (`canonicalSha256({repository, revision,
@@ -453,12 +488,21 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
     `AuditLogNotifier` persists a `run.notify` audit record (or structured log
     when no store is wired) and returns `succeeded` with explicit
     `delivered=False` and `outbound_enabled=False` (it never claims external
-    delivery). Directly constructed `HttpBrokerEffectProvider` instances left
-    with `notifier=None` still fail closed (`notifier_unconfigured`), and
+    delivery) and deduplicates repeat calls per notification
+    `idempotency_key` before appending. `query_by_identity(NOTIFICATION)` never
+    reconciles from broker execution state: it verifies a persisted `run.notify`
+    audit record or returns `unknown`. Unexpected exceptions from `call()` in
+    `_run_effect` mark the ledger `FAILED` (retryable `infrastructure_failure`,
+    `outcome_unknown=False`) and re-raise the original exception so Temporal
+    retries and re-invokes the sink rather than stranding `IN_FLIGHT` rows.
+    Directly constructed `HttpBrokerEffectProvider` instances left with
+    `notifier=None` still fail closed (`notifier_unconfigured`), and
     `RunExecutionOptions.notify_on_complete` (default `True`) propagates
     through `build_workflow_input` to `RunWorkflowInput.notify_on_complete` as
-    an explicit opt-out seam. Agents and inference remain disabled and fail
-    closed (`agent_authoring=false`, inference `fail_closed`).
+    an explicit opt-out seam. The TTL owner backstop resolves each resource's
+    actual execution `attempt` (never hardcoded `1`) and deduplicates
+    `orphans_remaining` across handle kinds. Agents and inference remain
+    disabled and fail closed (`agent_authoring=false`, inference `fail_closed`).
 
 ## Consequences
 
