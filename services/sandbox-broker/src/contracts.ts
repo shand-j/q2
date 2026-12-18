@@ -280,6 +280,7 @@ export interface ExecutionRecord {
   missing_required: string[];
   cancellation_requested: boolean;
   cancellation_reason: string | null;
+  deadline_at?: string | null;
   created_at: string;
   updated_at: string;
   shards: ShardRecord[];

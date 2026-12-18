@@ -462,6 +462,7 @@ export class BrokerService {
       missing_required: [],
       cancellation_requested: false,
       cancellation_reason: null,
+      deadline_at: compiled.deadlineAt,
       created_at: now,
       updated_at: now,
       shards: compiled.shards.map((shard) => ({
@@ -1307,10 +1308,18 @@ export class BrokerService {
       if (active.cancelled || controller.signal.aborted) {
         throw new CancelledError(execution.cancellation_reason ?? "cancelled");
       }
+      let runnerTimeoutSec = profile.timeout_sec;
+      if (execution.deadline_at) {
+        const remainingSec = Math.floor((Date.parse(execution.deadline_at) - Date.now()) / 1000);
+        if (remainingSec < 1) {
+          throw new BrokerError("INFRASTRUCTURE_FAILURE", "Execution deadline expired before runner start");
+        }
+        runnerTimeoutSec = Math.min(runnerTimeoutSec, remainingSec);
+      }
       const handle = sandbox.exec(shard.runnerCommand, {
         cwd: "/",
         env: {},
-        timeoutSec: profile.timeout_sec,
+        timeoutSec: runnerTimeoutSec,
         maxOutputBytes: profile.max_output_bytes,
         captureOutput: true,
         ephemeral: false,

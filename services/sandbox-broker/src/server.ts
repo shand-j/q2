@@ -1,6 +1,12 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { verifyBearerAuthorization } from "./auth.js";
-import { assertSchema, getSchemaBundle, type IdempotencyIdentity, type OperationResult } from "./contracts.js";
+import {
+  assertSchema,
+  getSchemaBundle,
+  type ExecutionRecord,
+  type IdempotencyIdentity,
+  type OperationResult,
+} from "./contracts.js";
 import { BrokerError, safeErrorMessage } from "./errors.js";
 import { latestAttempt, type BrokerService } from "./service.js";
 
@@ -233,9 +239,7 @@ async function handleSpiRequest(
   if (op === "status" || op === "shards" || op === "logs") {
     assertSchema(bundle.validateStatusRequest, body, `${op} request`);
     const req = body as { identity: IdempotencyIdentity; provider_handle?: string | null; query?: Record<string, unknown> };
-    const record = req.provider_handle
-      ? await service.getExecution(req.provider_handle)
-      : await service.findExecutionByIdentity(req.identity);
+    const record = await resolveSpiExecution(service, req.identity, req.provider_handle);
     if (op === "status") {
       sendJson(res, 200, service.toOperationResult(record));
       return;
@@ -260,10 +264,8 @@ async function handleSpiRequest(
 
   if (op === "cancel") {
     assertSchema(bundle.validateCancelRequest, body, "Cancel request");
-    const req = body as { identity: IdempotencyIdentity; reason: string; term_grace_seconds: number; provider_handle?: string | null };
-    const record = req.provider_handle
-      ? await service.getExecution(req.provider_handle)
-      : await service.findExecutionByIdentity(req.identity);
+    const req = body as { identity: IdempotencyIdentity; reason: string; term_grace_seconds: number };
+    const record = await resolveSpiExecution(service, req.identity, null);
     const cancelled = await service.cancelExecution(
       record.execution_id,
       req.reason,
@@ -275,9 +277,7 @@ async function handleSpiRequest(
 
   assertSchema(bundle.validateReconcileRequest, body, "Reconcile request");
   const req = body as { identity: IdempotencyIdentity; provider_handle?: string | null };
-  const record = req.provider_handle
-    ? await service.getExecution(req.provider_handle)
-    : await service.findExecutionByIdentity(req.identity);
+  const record = await resolveSpiExecution(service, req.identity, req.provider_handle);
   if (record.outcome === "unknown" || record.state === "reconciling") {
     for (const shard of record.shards) {
       const attempt = latestAttempt(shard);
@@ -293,6 +293,31 @@ async function handleSpiRequest(
     reason: "spi_reconcile",
   });
   sendJson(res, 200, service.toOperationResult(await service.getExecution(record.execution_id)));
+}
+
+async function resolveSpiExecution(
+  service: BrokerService,
+  identity: IdempotencyIdentity,
+  providerHandle?: string | null,
+): Promise<ExecutionRecord> {
+  if (!providerHandle) {
+    return service.findExecutionByIdentity(identity);
+  }
+  const record = await service.getExecution(providerHandle);
+  if (record.instance_id !== identity.instance_id) {
+    throw new BrokerError("CROSS_ENGAGEMENT", "provider_handle belongs to another engagement");
+  }
+  if (
+    record.run_id !== identity.run_id ||
+    record.idempotency_key !== identity.idempotency_key ||
+    record.attempt !== identity.attempt
+  ) {
+    throw new BrokerError(
+      "IDEMPOTENCY_CONFLICT",
+      "provider_handle does not match the supplied identity",
+    );
+  }
+  return record;
 }
 
 function assertSupportedMajor(version: string): void {

@@ -366,7 +366,11 @@ async def test_at_004_05_failure_semantics_linked_retries_and_missing_results(
             [infra_compiled["shards"][0]["shard_key"]],
             attempt=2,
         )
-        retried = await wait_terminal(client, infra_id, retry_start["provider_handle"])
+        retried = await wait_terminal(
+            client,
+            client.identity_for(infra_spec, attempt=2),
+            retry_start["provider_handle"],
+        )
         assert retried["state"] == "succeeded"
         assert retried["provider_handle"] != infra_start["provider_handle"]
         preserved = (await client.shards(infra_id))[0]["attempts"][0]
@@ -396,7 +400,8 @@ async def test_at_004_05_failure_semantics_linked_retries_and_missing_results(
 
     async with broker_factory(state_dir=state_dir) as (client, _):
         restored = await client.status(
-            infra_id, provider_handle=retry_start["provider_handle"]
+            client.identity_for(infra_spec, attempt=2),
+            provider_handle=retry_start["provider_handle"],
         )
         assert restored["state"] == "succeeded"
         restored_shards = await client.shards(infra_id)

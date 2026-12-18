@@ -42,6 +42,11 @@ export interface ShardInput {
   parameters?: Record<string, unknown>;
 }
 
+export interface SpiDeadline {
+  timeout_seconds: number;
+  deadline_at?: string;
+}
+
 export interface StartExecutionRequest {
   run_spec: RunSpec;
   runner_profile?: RunnerProfileSelector;
@@ -51,6 +56,7 @@ export interface StartExecutionRequest {
   shards?: ShardInput[];
   shard_keys?: string[];
   identity?: IdempotencyIdentity;
+  deadline?: SpiDeadline;
 }
 
 export interface CompiledShard {
@@ -83,6 +89,8 @@ export interface CompiledExecution {
   attempt: number;
   previousExecutionId: string | null;
   sourceKey: string;
+  deadlineAt: string | null;
+  maxTimeoutSec: number | null;
   shards: CompiledShard[];
 }
 
@@ -224,11 +232,16 @@ export function normalizeStartRequest(rawBody: unknown): StartExecutionRequest {
         "SPI identity instance_id/run_id does not match RunSpec",
       );
     }
+    const spiDeadline = rawBody["deadline"] as SpiDeadline;
     return {
       run_spec: runSpec,
       attempt: identity.attempt,
       shard_keys: payload["shard_keys"] as string[],
       identity,
+      deadline: {
+        timeout_seconds: spiDeadline.timeout_seconds,
+        ...(spiDeadline.deadline_at !== undefined ? { deadline_at: spiDeadline.deadline_at } : {}),
+      },
     };
   }
 
@@ -337,6 +350,53 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
       throw new BrokerError("POLICY_REJECTED", "policy_ref version must match policy.policy_version");
     }
   }
+  if (request.identity !== undefined) {
+    if (request.identity.attempt !== request.attempt) {
+      throw new BrokerError(
+        "VALIDATION_FAILED",
+        "identity.attempt must match the request attempt",
+      );
+    }
+    if (request.identity.idempotency_key !== runSpec.idempotency_key) {
+      throw new BrokerError(
+        "IDEMPOTENCY_CONFLICT",
+        "identity.idempotency_key must match run_spec.idempotency_key",
+      );
+    }
+  }
+  if (
+    request.deadline?.deadline_at !== undefined &&
+    Date.parse(request.deadline.deadline_at) <= Date.now()
+  ) {
+    throw new BrokerError("POLICY_REJECTED", "SPI start deadline_at has already expired");
+  }
+  const deadlineCandidates: number[] = [];
+  if (runSpec.resources.deadline) {
+    deadlineCandidates.push(Date.parse(runSpec.resources.deadline));
+  }
+  if (request.deadline?.deadline_at !== undefined) {
+    deadlineCandidates.push(Date.parse(request.deadline.deadline_at));
+  }
+  if (runSpec.resources.deadline_seconds !== undefined) {
+    deadlineCandidates.push(Date.now() + runSpec.resources.deadline_seconds * 1000);
+  }
+  if (request.deadline?.timeout_seconds !== undefined) {
+    deadlineCandidates.push(Date.now() + request.deadline.timeout_seconds * 1000);
+  }
+  const deadlineMs = deadlineCandidates.length > 0 ? Math.min(...deadlineCandidates) : null;
+  const deadlineAt = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
+  const timeoutCandidates: number[] = [];
+  if (request.deadline?.timeout_seconds !== undefined) {
+    timeoutCandidates.push(request.deadline.timeout_seconds);
+  }
+  if (runSpec.resources.deadline_seconds !== undefined) {
+    timeoutCandidates.push(runSpec.resources.deadline_seconds);
+  }
+  if (deadlineMs !== null) {
+    timeoutCandidates.push(Math.max(1, Math.floor((deadlineMs - Date.now()) / 1000)));
+  }
+  const maxTimeoutSec = timeoutCandidates.length > 0 ? Math.min(...timeoutCandidates) : null;
+
   const modelBudget = runSpec.resources.model_budget_usd ?? runSpec.resources.model_budget ?? 0;
   if (modelBudget > 0) {
     throw new BrokerError("POLICY_REJECTED", "Model budgets are not permitted for deterministic test execution");
@@ -400,7 +460,14 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
     });
 
   const shardLimit = runSpec.resources.max_concurrent_shards ?? runSpec.resources.shard_limit ?? 1;
-  const shardInputs = planShardInputs(runSpec, profile, shardLimit, request.shards, request.shard_keys);
+  const shardInputs = planShardInputs(
+    runSpec,
+    profile,
+    profileDigest,
+    shardLimit,
+    request.shards,
+    request.shard_keys,
+  );
   const targetsSeen = new Set<string>();
   const shards: CompiledShard[] = shardInputs.map((input) => {
     const parameters = validateParameters(profile, input.parameters ?? {});
@@ -502,6 +569,8 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
     attempt: request.attempt,
     previousExecutionId: request.previous_execution_id ?? null,
     sourceKey: sha256Hex(canonicalJson([config.instanceId, runSpec.source.repository])),
+    deadlineAt,
+    maxTimeoutSec,
     shards,
   };
 }
@@ -520,6 +589,7 @@ export function computeSuiteDigest(runSpec: RunSpec, profileDigest: string): str
 function planShardInputs(
   runSpec: RunSpec,
   profile: RunnerProfile,
+  profileDigest: string,
   shardLimit: number,
   explicitShards?: ShardInput[],
   shardKeys?: string[],
@@ -542,8 +612,8 @@ function planShardInputs(
     total = shardKeys.length;
     ordinals = shardKeys.map((key, idx) => {
       if (/^sha256:[0-9a-f]{64}$/.test(key)) {
-        const resolvedSuite = computeSuiteDigest(runSpec, runSpec.execution_profile.sha256 ?? "");
-        const expected = computeShardKey(runSpec.run_id, runSpec.execution_profile.sha256 ?? "", resolvedSuite, idx + 1, total);
+        const resolvedSuite = computeSuiteDigest(runSpec, profileDigest);
+        const expected = computeShardKey(runSpec.run_id, profileDigest, resolvedSuite, idx + 1, total);
         if (key !== expected) {
           throw new BrokerError("VALIDATION_FAILED", `shard_keys[${idx}] does not match deterministic shard key`);
         }
