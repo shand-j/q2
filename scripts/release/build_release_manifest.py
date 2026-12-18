@@ -269,6 +269,8 @@ def aggregated_at_report_problems(data: Any, label: str) -> list[str]:
         problems.append(f"{label} status must be 'passed', got {data.get('status')!r}")
     if data.get("missing_required_at_ids") != []:
         problems.append(f"{label} missing_required_at_ids must be []")
+    if data.get("incomplete_required_at_ids", []) != []:
+        problems.append(f"{label} incomplete_required_at_ids must be []")
     if data.get("unhealthy_sources") != []:
         problems.append(f"{label} unhealthy_sources must be []")
     summary = data.get("summary")
@@ -289,6 +291,11 @@ def aggregated_at_report_problems(data: Any, label: str) -> list[str]:
                 problems.append(
                     f"{label}.summary.{key} must be integer 0, got {count!r}"
                 )
+        incomplete = summary.get("incomplete", 0)
+        if not (type(incomplete) is int and incomplete == 0):
+            problems.append(
+                f"{label}.summary.incomplete must be integer 0, got {incomplete!r}"
+            )
     return problems
 
 
@@ -427,6 +434,11 @@ def _resolve_recorded_path(
     if not isinstance(raw_path, str) or not raw_path:
         problems.append(f"{label}: expected a non-empty string path, got {raw_path!r}")
         return None
+    if "\x00" in raw_path:
+        problems.append(
+            f"{label}: expected a path without embedded NUL bytes, got {raw_path!r}"
+        )
+        return None
     rel = Path(raw_path)
     if rel.is_absolute() or ".." in rel.parts or "\\" in raw_path:
         problems.append(
@@ -548,7 +560,7 @@ def verify_attached_digests(
     if acceptance is not None:
         acc_status = acceptance.get("status")
         attached = acceptance.get("aggregated_report")
-        if acc_status not in SECTION_STATUSES:
+        if not isinstance(acc_status, str) or acc_status not in SECTION_STATUSES:
             problems.append(
                 "acceptance_evidence.status must be 'attached' or 'blocked', "
                 f"got {acc_status!r}"
@@ -593,7 +605,7 @@ def verify_attached_digests(
     if live is not None:
         live_status = live.get("status")
         reports = live.get("reports", {})
-        if live_status not in SECTION_STATUSES:
+        if not isinstance(live_status, str) or live_status not in SECTION_STATUSES:
             problems.append(
                 "live_qualification.status must be 'attached' or 'blocked', "
                 f"got {live_status!r}"
@@ -634,7 +646,7 @@ def verify_attached_digests(
     if provenance is not None:
         prov_status = provenance.get("status")
         embedded = provenance.get("pull_requests")
-        if prov_status not in SECTION_STATUSES:
+        if not isinstance(prov_status, str) or prov_status not in SECTION_STATUSES:
             problems.append(
                 "review_provenance.status must be 'attached' or 'blocked', "
                 f"got {prov_status!r}"
@@ -713,6 +725,15 @@ def describe_signature(manifest: Any) -> str:
             f"unverified (non-null {', '.join(non_null)}; "
             "no release verification key is provisioned)"
         )
+    attestations = manifest.get("safety_attestations")
+    if (
+        not isinstance(attestations, dict)
+        or attestations.get("release_signature") != BLOCKED_SIGNATURE_ATTESTATION
+    ):
+        return (
+            "unsigned (unattested: safety_attestations.release_signature must be "
+            f"{BLOCKED_SIGNATURE_ATTESTATION!r})"
+        )
     return "unsigned (blocked: no release key provisioned)"
 
 
@@ -727,7 +748,11 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
     if not isinstance(manifest, dict):
         return ["manifest must be a JSON object"]
 
-    if raw_bytes != render(manifest).encode("utf-8"):
+    try:
+        canonical_bytes = render(manifest).encode("utf-8")
+    except (ValueError, RecursionError) as exc:
+        return [f"manifest contains non-encodable JSON strings: {exc}"]
+    if raw_bytes != canonical_bytes:
         problems.append(
             "manifest is not in canonical form (sorted keys, indent=2, LF newlines)"
         )
@@ -789,8 +814,8 @@ def check_manifest(path: Path, repo_root: Path) -> list[str]:
         and attestations.get("release_signature") != BLOCKED_SIGNATURE_ATTESTATION
     ):
         problems.append(
-            "signature is null but the 'blocked: no release key provisioned' "
-            "attestation is missing or invalid"
+            "safety_attestations.release_signature attestation is missing or "
+            f"invalid (expected {BLOCKED_SIGNATURE_ATTESTATION!r})"
         )
     return problems
 
