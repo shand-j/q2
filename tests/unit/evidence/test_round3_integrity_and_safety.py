@@ -649,6 +649,17 @@ def test_medium4_tokens_appended_to_raster_never_verified(container: str) -> Non
 
 
 @pytest.mark.at("AT-005-04")
+def test_medium4_utf16_bom_prefixed_binary_still_scans_raw_ascii_tokens() -> None:
+    payload = zip_bytes({"blob.bin": b"\xff\xfe\x00\x01" + GH_TOKEN.encode()})
+    result = ArtifactSafetyInspector().inspect(
+        payload,
+        spec=make_spec(payload, filename="blob.zip", media_type="application/zip"),
+    )
+    assert result.quarantined is True
+    assert result.quarantine_reason == "secret_detected"
+
+
+@pytest.mark.at("AT-005-04")
 @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16", "utf-16-be"])
 def test_medium4_utf16_logs_inside_zip_redacted_or_quarantined(encoding: str) -> None:
     payload = zip_bytes({"win.log": ("auth=" + GH_TOKEN + "\r\n").encode(encoding)})

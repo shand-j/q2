@@ -509,15 +509,19 @@ def _is_known_raster(data: bytes) -> bool:
     return len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
 
 
+def _is_printable_text(text: str) -> bool:
+    return "\x00" not in text and not any(
+        ord(ch) < 0x20 and ch not in "\r\n\t" for ch in text
+    )
+
+
 def _decode_archive_text(content: bytes) -> tuple[str, str] | None:
     if content.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             text = content.decode("utf-16")
         except UnicodeDecodeError:
             return None
-        if "\x00" not in text:
-            return text, "utf-16"
-        return None
+        return (text, "utf-16") if _is_printable_text(text) else None
     if b"\x00" in content:
         sample = content[:4096]
         odd_nulls = sample[1::2].count(0)
@@ -531,13 +535,14 @@ def _decode_archive_text(content: bytes) -> tuple[str, str] | None:
                     text = content.decode(encoding)
                 except UnicodeDecodeError:
                     continue
-                if "\x00" not in text:
+                if _is_printable_text(text):
                     return text, encoding
         return None
     try:
-        return content.decode("utf-8-sig"), "utf-8"
+        text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
+    return (text, "utf-8") if _is_printable_text(text) else None
 
 
 def _scan_archive_member(
@@ -642,6 +647,18 @@ def _scan_archive_member(
             if policy.secret_action == "quarantine":
                 return content, [finding], True, "secret_detected"
             return redacted.encode("utf-8"), [finding], False, None
+        if _has_binary_token(content):
+            finding = DefectFinding(
+                defect_type=DefectType.SECRET_DETECTED,
+                severity=DefectSeverity.CRITICAL,
+                action=DefectAction.QUARANTINED,
+                detail={
+                    "member": safe_name,
+                    "archive_digest": archive_digest,
+                    "patterns": ["binary_credential_pattern"],
+                },
+            )
+            return content, [finding], True, "secret_detected"
         return content, [], False, None
 
     if _has_binary_token(content):
