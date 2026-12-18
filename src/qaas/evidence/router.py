@@ -391,11 +391,19 @@ def build_evidence_router(
     async def restore_export(
         body: RestoreRequest, actor: PrincipalDep
     ) -> RestoreReport:
-        """Restore and verify a portable export."""
+        """Restore and verify a portable export into the caller's instance."""
         _require(actor, RESTORE_PERMISSION)
+        if (
+            body.target_instance_id is not None
+            and body.target_instance_id != actor.instance_id
+        ):
+            raise CrossInstanceAccessError(
+                "target_instance_id differs from principal instance"
+            )
         return await service.restore_export(
             source=Path(body.source),
             permissions=actor.permissions,
+            instance_id=actor.instance_id,
             target_instance_id=body.target_instance_id,
             export_root=export_root,
         )

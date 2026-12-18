@@ -284,21 +284,36 @@ class EvidenceService:
         *,
         source: Path,
         permissions: frozenset[str],
+        instance_id: str | None = None,
         target_instance_id: str | None = None,
         export_root: Path | str | None = None,
     ) -> RestoreReport:
-        """Restore a portable export from the configured root with parity checks."""
+        """Restore a portable export bound to the caller's instance."""
         _require(permissions, RESTORE_PERMISSION)
+        if (
+            instance_id is not None
+            and target_instance_id is not None
+            and target_instance_id != instance_id
+        ):
+            raise CrossInstanceAccessError(
+                "target_instance_id differs from caller instance"
+            )
         root = self._require_export_root(export_root)
         confined = resolve_confined_export_path(
             source, export_root=root, must_exist=True
         )
         if confined.is_dir():
             return await self.restorer.restore_directory(
-                confined, target_instance_id=target_instance_id, export_root=root
+                confined,
+                target_instance_id=target_instance_id,
+                caller_instance_id=instance_id,
+                export_root=root,
             )
         return await self.restorer.restore_tar(
-            confined, target_instance_id=target_instance_id, export_root=root
+            confined,
+            target_instance_id=target_instance_id,
+            caller_instance_id=instance_id,
+            export_root=root,
         )
 
     async def project_allure(

@@ -204,7 +204,9 @@ class EvidenceShardRow(EvidenceBase):
     )
 
     shard_row_id: Mapped[int] = mapped_column(
-        BigInteger, primary_key=True, autoincrement=True
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
     )
     evidence_id: Mapped[str] = mapped_column(
         String(ID_MAX_LENGTH),
@@ -340,7 +342,9 @@ class EvidenceUploadPartRow(EvidenceBase):
     )
 
     part_row_id: Mapped[int] = mapped_column(
-        BigInteger, primary_key=True, autoincrement=True
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
     )
     upload_id: Mapped[str] = mapped_column(
         String(ID_MAX_LENGTH),

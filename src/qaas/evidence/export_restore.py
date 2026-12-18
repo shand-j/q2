@@ -36,6 +36,8 @@ from qaas.contracts.validation import validate_contract
 from qaas.evidence.errors import (
     CrossInstanceAccessError,
     DigestMismatchError,
+    EvidenceError,
+    EvidenceImmutableError,
     EvidenceNotFoundError,
     ExportIntegrityError,
     ExportRootNotConfiguredError,
@@ -56,7 +58,7 @@ from qaas.evidence.specs import (
     utc_now,
 )
 from qaas.evidence.storage import ArtifactBlobStore, normalize_storage_key
-from qaas.evidence.store import EvidenceStore
+from qaas.evidence.store import EvidenceStore, RestoreRollback, _check_hold_compatible
 from qaas.evidence.telemetry import DEFAULT_METRICS, EvidenceMetrics, trace_operation
 
 EXPORT_FORMAT = "q2-evidence-export/1"
@@ -767,6 +769,7 @@ class EvidenceRestorer:
         source: Path,
         *,
         target_instance_id: str | None = None,
+        caller_instance_id: str | None = None,
         export_root: Path | str | None = None,
     ) -> RestoreReport:
         """Restore from an exported directory and verify digest parity."""
@@ -776,6 +779,7 @@ class EvidenceRestorer:
                 anchored.fd, ("manifest.json",), MAX_METADATA_BYTES
             )
             manifest = _parse_manifest(manifest_bytes)
+            _check_caller_instance(manifest, target_instance_id, caller_instance_id)
             files: dict[str, bytes] = {}
             for bundle_entry in manifest.bundles:
                 parts = _manifest_member_parts(bundle_entry.path, prefix="bundles/")
@@ -794,7 +798,10 @@ class EvidenceRestorer:
                     anchored.fd, PurePosixPath(name).parts, MAX_METADATA_BYTES
                 )
         return await self._restore_files(
-            manifest, files, target_instance_id=target_instance_id
+            manifest,
+            files,
+            target_instance_id=target_instance_id,
+            caller_instance_id=caller_instance_id,
         )
 
     async def restore_tar(
@@ -802,6 +809,7 @@ class EvidenceRestorer:
         source: Path,
         *,
         target_instance_id: str | None = None,
+        caller_instance_id: str | None = None,
         export_root: Path | str | None = None,
     ) -> RestoreReport:
         """Restore from a ``.tar`` export, rejecting traversal links and tampering."""
@@ -849,8 +857,12 @@ class EvidenceRestorer:
             msg = "export archive missing manifest.json"
             raise ExportIntegrityError(msg)
         manifest = _parse_manifest(files.pop("manifest.json"))
+        _check_caller_instance(manifest, target_instance_id, caller_instance_id)
         return await self._restore_files(
-            manifest, files, target_instance_id=target_instance_id
+            manifest,
+            files,
+            target_instance_id=target_instance_id,
+            caller_instance_id=caller_instance_id,
         )
 
     async def _restore_files(
@@ -859,7 +871,9 @@ class EvidenceRestorer:
         files: dict[str, bytes],
         *,
         target_instance_id: str | None,
+        caller_instance_id: str | None = None,
     ) -> RestoreReport:
+        _check_caller_instance(manifest, target_instance_id, caller_instance_id)
         target_instance = target_instance_id or manifest.instance_id
         with trace_operation(
             "evidence.export.restore",
@@ -897,7 +911,17 @@ class EvidenceRestorer:
                 ProposalEvidenceRef.model_validate(item)
                 for item in _load_json(files["audit/proposals.json"], list)
             ]
+            decisions = [
+                RetentionDecision.model_validate(item)
+                for item in _load_json(files["audit/retention.json"], list)
+            ]
+            for audit_record in (*defects, *holds, *proposals, *decisions):
+                if getattr(audit_record, "instance_id", None) != manifest.instance_id:
+                    raise CrossInstanceAccessError(
+                        "export audit record crosses instance boundary"
+                    )
 
+            remapped_plans: list[RunEvidencePlan] = []
             remapped_spec_digests: dict[tuple[str, int], str] = {}
             for plan in plans:
                 if plan.instance_id != manifest.instance_id:
@@ -917,32 +941,32 @@ class EvidenceRestorer:
                             "run_spec_sha256": new_digest,
                         }
                     )
-                await self.store.upsert_plan(remapped)
+                remapped_plans.append(remapped)
 
+            prepared_bundles: list[
+                tuple[BundleRecord, list[ShardExecutionResult], list[str]]
+            ] = []
             for entry in manifest.bundles:
                 raw = files[entry.path]
                 if len(raw) != entry.size_bytes or (
                     f"sha256:{hashlib.sha256(raw).hexdigest()}" != entry.digest
                 ):
-                    msg = f"bundle {entry.evidence_id} file digest mismatch"
+                    msg = "restored bundle file digest mismatch"
                     raise ExportIntegrityError(msg)
                 doc = _load_json(raw, dict)
                 validation = validate_contract("EvidenceBundle", doc)
                 if not validation.valid:
-                    msg = (
-                        f"restored bundle {entry.evidence_id} invalid: "
-                        f"{validation.errors}"
-                    )
+                    msg = "restored bundle failed contract validation"
                     raise ExportIntegrityError(msg)
                 if (
                     doc["evidence_id"] != entry.evidence_id
+                    or doc["run_id"] != entry.run_id
+                    or doc["attempt"] != entry.attempt
                     or doc["bundle_sha256"] != entry.bundle_sha256
                     or compute_bundle_sha256(EvidenceBundle.model_validate(doc))
                     != entry.bundle_sha256
                 ):
-                    msg = (
-                        f"restored bundle {entry.evidence_id} canonical digest mismatch"
-                    )
+                    msg = "restored bundle canonical digest mismatch"
                     raise ExportIntegrityError(msg)
                 if doc["instance_id"] != manifest.instance_id:
                     raise CrossInstanceAccessError(
@@ -966,35 +990,54 @@ class EvidenceRestorer:
                     )
                     for item in target_doc["shards"]
                 ]
-                await self.store.save_bundle(
-                    BundleRecord(
-                        evidence_id=target_doc["evidence_id"],
-                        instance_id=target_instance,
-                        run_id=target_doc["run_id"],
-                        attempt=target_doc["attempt"],
-                        bundle=target_doc,
-                        finalized_at=parse_utc_timestamp(manifest.created_at),
-                    ),
-                    shards,
+                bound_ids = [item["artifact_id"] for item in target_doc["artifacts"]]
+                prepared_bundles.append(
+                    (
+                        BundleRecord(
+                            evidence_id=target_doc["evidence_id"],
+                            instance_id=target_instance,
+                            run_id=target_doc["run_id"],
+                            attempt=target_doc["attempt"],
+                            bundle=target_doc,
+                            finalized_at=parse_utc_timestamp(manifest.created_at),
+                        ),
+                        shards,
+                        bound_ids,
+                    )
                 )
 
-            verified_objects = 0
+            artifacts_by_id = {item.artifact_id: item for item in artifacts}
+            prepared_artifacts: list[
+                tuple[ExportArtifactEntry, StoredArtifact, str, bytes]
+            ] = []
             for artifact_entry in manifest.artifacts:
+                _manifest_member_parts(
+                    artifact_entry.object_path, prefix="objects/sha256/"
+                )
                 raw = files[artifact_entry.object_path]
                 digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
                 if (
                     digest != artifact_entry.digest
                     or len(raw) != artifact_entry.size_bytes
                 ):
-                    msg = (
-                        f"artifact {artifact_entry.artifact_id} object digest mismatch"
-                    )
+                    msg = "restored artifact object digest mismatch"
                     raise ExportIntegrityError(msg)
-                record = next(
-                    item
-                    for item in artifacts
-                    if item.artifact_id == artifact_entry.artifact_id
-                )
+                record = artifacts_by_id.get(artifact_entry.artifact_id)
+                if record is None:
+                    msg = "export manifest references an unknown artifact record"
+                    raise ExportIntegrityError(msg)
+                if (
+                    record.instance_id != manifest.instance_id
+                    or record.run_id != artifact_entry.run_id
+                    or record.attempt != artifact_entry.attempt
+                    or record.shard_id != artifact_entry.shard_id
+                    or record.evidence_id != artifact_entry.evidence_id
+                    or record.digest != artifact_entry.digest
+                    or record.size_bytes != artifact_entry.size_bytes
+                ):
+                    raise CrossInstanceAccessError(
+                        "export artifact metadata does not match manifest"
+                    )
                 safe_name = sanitize_filename(record.filename)
                 folder = (
                     "quarantine"
@@ -1005,55 +1048,198 @@ class EvidenceRestorer:
                     f"{folder}/{target_instance}/{record.run_id}/{record.attempt}/"
                     f"{record.artifact_id}/{safe_name}"
                 )
-                info = await self.blobs.write_stream(
-                    storage_key,
-                    _bytes_iter(raw),
-                    max_bytes=max(len(raw), 1),
-                    expected_digest=artifact_entry.digest,
-                    media_type=artifact_entry.media_type,
-                )
-                restored_artifact = record.model_copy(
-                    update={
-                        "instance_id": target_instance,
-                        "uri": info.uri,
-                        "storage_key": storage_key,
-                    }
-                )
-                await self.store.put_artifact(restored_artifact)
-                if restored_artifact.evidence_id is not None:
-                    await self.store.bind_artifacts_to_bundle(
-                        restored_artifact.evidence_id, [restored_artifact.artifact_id]
-                    )
-                verified_objects += 1
+                prepared_artifacts.append((artifact_entry, record, storage_key, raw))
 
-            for defect in defects:
-                await self.store.add_defect(
-                    defect.model_copy(update={"instance_id": target_instance})
+            existing_holds = {
+                item.hold_id: item
+                for item in await self.store.list_holds(
+                    target_instance, active_only=False
                 )
+            }
             for hold in holds:
-                await self.store.put_hold(
-                    hold.model_copy(update={"instance_id": target_instance})
-                )
-            for proposal in proposals:
-                await self.store.link_proposal(
-                    proposal.model_copy(update={"instance_id": target_instance})
-                )
-            for decision in (
-                RetentionDecision.model_validate(item)
-                for item in _load_json(files["audit/retention.json"], list)
-            ):
-                await self.store.add_retention_decision(
-                    decision.model_copy(update={"instance_id": target_instance})
-                )
+                existing_hold = existing_holds.get(hold.hold_id)
+                if existing_hold is not None:
+                    try:
+                        _check_hold_compatible(existing_hold, hold)
+                    except EvidenceImmutableError as exc:
+                        msg = "restore cannot overwrite or release an existing hold"
+                        raise ExportIntegrityError(msg) from exc
 
-            registry = EvidenceRegistry(self.store, self.blobs)
-            for entry in manifest.bundles:
-                restored_bundle = await registry.get_bundle(
-                    instance_id=target_instance, evidence_id=entry.evidence_id
-                )
-                if restored_bundle.bundle_sha256 != entry.bundle_sha256:
-                    msg = "post-restore bundle parity check failed"
+            existing_artifacts = {
+                item.artifact_id: item
+                for item in await self.store.list_artifacts(target_instance)
+            }
+            for _, record, _, _ in prepared_artifacts:
+                prior = existing_artifacts.get(record.artifact_id)
+                if prior is not None and (
+                    prior.run_id != record.run_id
+                    or prior.attempt != record.attempt
+                    or prior.shard_id != record.shard_id
+                    or prior.digest != record.digest
+                ):
+                    msg = "restore artifact identity conflicts with existing record"
                     raise ExportIntegrityError(msg)
+            for bundle_rec, _, _ in prepared_bundles:
+                prior_bundle = await self.store.get_bundle(
+                    target_instance, bundle_rec.evidence_id
+                )
+                if (
+                    prior_bundle is not None
+                    and prior_bundle.bundle["bundle_sha256"]
+                    != bundle_rec.bundle["bundle_sha256"]
+                ):
+                    msg = "restore bundle identity conflicts with existing record"
+                    raise ExportIntegrityError(msg)
+
+            created_keys: list[str] = []
+            new_run_keys: list[tuple[str, int]] = []
+            new_artifacts: list[str] = []
+            rebound_artifacts: list[str] = []
+            new_bundles: list[str] = []
+            new_holds: list[str] = []
+            new_proposal_ids: list[str] = []
+            new_defect_ids: list[str] = []
+            new_decision_ids: list[str] = []
+            try:
+                for artifact_entry, _record, storage_key, raw in prepared_artifacts:
+                    if not await self.blobs.exists(storage_key):
+                        created_keys.append(storage_key)
+                    await self.blobs.write_stream(
+                        storage_key,
+                        _bytes_iter(raw),
+                        max_bytes=max(len(raw), 1),
+                        expected_digest=artifact_entry.digest,
+                        media_type=artifact_entry.media_type,
+                    )
+                    await _verify_stored_object(
+                        self.blobs, storage_key, artifact_entry.digest, len(raw)
+                    )
+
+                for plan in remapped_plans:
+                    if (
+                        await self.store.get_plan(
+                            target_instance, plan.run_id, plan.attempt
+                        )
+                        is None
+                    ):
+                        new_run_keys.append((plan.run_id, plan.attempt))
+                    await self.store.upsert_plan(plan)
+
+                for bundle_record, shards, bound_ids in prepared_bundles:
+                    if (
+                        await self.store.get_bundle(
+                            target_instance, bundle_record.evidence_id
+                        )
+                        is None
+                    ):
+                        new_bundles.append(bundle_record.evidence_id)
+                    extra_bound = [
+                        aid
+                        for aid in bound_ids
+                        if aid in existing_artifacts
+                        and existing_artifacts[aid].evidence_id is None
+                    ]
+                    rebound_artifacts.extend(extra_bound)
+                    await self.store.save_bundle(bundle_record, shards)
+                    if bound_ids:
+                        await self.store.bind_artifacts_to_bundle(
+                            bundle_record.evidence_id, bound_ids
+                        )
+
+                for _artifact_entry, record, storage_key, _ in prepared_artifacts:
+                    prior = existing_artifacts.get(record.artifact_id)
+                    if prior is None:
+                        new_artifacts.append(record.artifact_id)
+                    restored_artifact = record.model_copy(
+                        update={
+                            "instance_id": target_instance,
+                            "uri": self.blobs.uri_for(storage_key),
+                            "storage_key": storage_key,
+                        }
+                    )
+                    await self.store.put_artifact(restored_artifact)
+                    if (
+                        restored_artifact.evidence_id is not None
+                        and prior is not None
+                        and prior.evidence_id is None
+                    ):
+                        rebound_artifacts.append(record.artifact_id)
+                        await self.store.bind_artifacts_to_bundle(
+                            restored_artifact.evidence_id,
+                            [restored_artifact.artifact_id],
+                        )
+
+                for defect in defects:
+                    new_defect_ids.append(defect.defect_id)
+                    await self.store.add_defect(
+                        defect.model_copy(update={"instance_id": target_instance})
+                    )
+                for hold in holds:
+                    if hold.hold_id not in existing_holds:
+                        new_holds.append(hold.hold_id)
+                    await self.store.put_hold(
+                        hold.model_copy(update={"instance_id": target_instance})
+                    )
+                for proposal in proposals:
+                    new_proposal_ids.append(proposal.proposal_id)
+                    await self.store.link_proposal(
+                        proposal.model_copy(update={"instance_id": target_instance})
+                    )
+                for decision in decisions:
+                    new_decision_ids.append(decision.decision_id)
+                    await self.store.add_retention_decision(
+                        decision.model_copy(update={"instance_id": target_instance})
+                    )
+
+                registry = EvidenceRegistry(self.store, self.blobs)
+                for entry in manifest.bundles:
+                    restored_bundle = await registry.get_bundle(
+                        instance_id=target_instance, evidence_id=entry.evidence_id
+                    )
+                    if (
+                        target_instance_id is None
+                        and restored_bundle.bundle_sha256 != entry.bundle_sha256
+                    ) or (
+                        target_instance_id is not None
+                        and restored_bundle.instance_id != target_instance
+                    ):
+                        msg = "post-restore bundle parity check failed"
+                        raise ExportIntegrityError(msg)
+            except BaseException as exc:
+                for key in reversed(created_keys):
+                    with suppress(Exception):
+                        await self.blobs.delete(key)
+                if any(
+                    (
+                        new_run_keys,
+                        new_bundles,
+                        new_artifacts,
+                        rebound_artifacts,
+                        new_holds,
+                        new_proposal_ids,
+                        new_defect_ids,
+                        new_decision_ids,
+                    )
+                ):
+                    with suppress(Exception):
+                        await self.store.rollback_restore(
+                            RestoreRollback(
+                                instance_id=target_instance,
+                                run_keys=tuple(new_run_keys),
+                                evidence_ids=tuple(new_bundles),
+                                artifact_ids=tuple(new_artifacts),
+                                rebound_artifact_ids=tuple(rebound_artifacts),
+                                hold_ids=tuple(new_holds),
+                                proposal_ids=tuple(new_proposal_ids),
+                                defect_ids=tuple(new_defect_ids),
+                                retention_decision_ids=tuple(new_decision_ids),
+                            )
+                        )
+                if isinstance(exc, EvidenceError):
+                    raise
+                msg = "restore failed while writing target evidence"
+                raise ExportIntegrityError(msg) from exc
+
             self.metrics.restore_operations.add(1, {"status": "verified"})
             return RestoreReport(
                 export_id=manifest.export_id,
@@ -1061,7 +1247,7 @@ class EvidenceRestorer:
                 target_instance_id=target_instance,
                 bundles_restored=len(manifest.bundles),
                 artifacts_restored=len(manifest.artifacts),
-                objects_verified=verified_objects,
+                objects_verified=len(prepared_artifacts),
                 defects_restored=len(defects),
                 holds_restored=len(holds),
             )
@@ -1162,6 +1348,32 @@ def _read_bounded_at(root_fd: int, parts: Sequence[str], limit: int) -> bytes:
         msg = "export file exceeds size limit"
         raise ExportIntegrityError(msg)
     return data
+
+
+def _check_caller_instance(
+    manifest: ExportManifest,
+    target_instance_id: str | None,
+    caller_instance_id: str | None,
+) -> None:
+    if caller_instance_id is None:
+        return
+    if target_instance_id is not None and target_instance_id != caller_instance_id:
+        raise CrossInstanceAccessError("restore target instance differs from caller")
+    if target_instance_id is None and manifest.instance_id != caller_instance_id:
+        raise CrossInstanceAccessError("export source instance differs from caller")
+
+
+async def _verify_stored_object(
+    blobs: ArtifactBlobStore, storage_key: str, expected_digest: str, expected_size: int
+) -> None:
+    hasher = hashlib.sha256()
+    size = 0
+    async for chunk in blobs.iter_bytes(storage_key):
+        size += len(chunk)
+        hasher.update(chunk)
+    if size != expected_size or f"sha256:{hasher.hexdigest()}" != expected_digest:
+        msg = "post-restore artifact digest verification failed"
+        raise ExportIntegrityError(msg)
 
 
 def _parse_manifest(raw: bytes) -> ExportManifest:

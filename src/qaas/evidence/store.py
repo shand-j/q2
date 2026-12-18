@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast, runtime_checkable
 
@@ -59,6 +60,21 @@ from qaas.evidence.specs import (
 
 def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class RestoreRollback:
+    """Newly inserted record identifiers to remove if a restore fails partway."""
+
+    instance_id: str
+    run_keys: tuple[tuple[str, int], ...] = ()
+    evidence_ids: tuple[str, ...] = ()
+    artifact_ids: tuple[str, ...] = ()
+    rebound_artifact_ids: tuple[str, ...] = ()
+    hold_ids: tuple[str, ...] = ()
+    proposal_ids: tuple[str, ...] = ()
+    defect_ids: tuple[str, ...] = ()
+    retention_decision_ids: tuple[str, ...] = ()
 
 
 @runtime_checkable
@@ -240,6 +256,10 @@ class EvidenceStore(Protocol):
         self, instance_id: str, evidence_id: str, projection_kind: str
     ) -> ProjectionRecord | None:
         """Load a reporting projection by bundle and kind."""
+        ...
+
+    async def rollback_restore(self, rollback: RestoreRollback) -> None:
+        """Remove rows inserted during a failed restore transaction sequence."""
         ...
 
 
@@ -618,8 +638,12 @@ class InMemoryEvidenceStore:
             ]
 
     async def put_hold(self, hold: EvidenceHold) -> EvidenceHold:
-        """Create or update a hold."""
+        """Create a hold idempotently; existing holds cannot be altered or released."""
         async with self._lock:
+            existing = self._holds.get(hold.hold_id)
+            if existing is not None:
+                _check_hold_compatible(existing, hold)
+                return existing
             self._holds[hold.hold_id] = hold
             return hold
 
@@ -698,6 +722,60 @@ class InMemoryEvidenceStore:
                 return None
             return record
 
+    async def rollback_restore(self, rollback: RestoreRollback) -> None:
+        """Remove rows inserted during a failed restore."""
+        async with self._lock:
+            for artifact_id in rollback.artifact_ids:
+                art = self._artifacts.get(artifact_id)
+                if art is not None and art.instance_id == rollback.instance_id:
+                    self._artifacts.pop(artifact_id, None)
+                    self._artifact_keys.pop(_artifact_identity(art), None)
+            for artifact_id in rollback.rebound_artifact_ids:
+                art = self._artifacts.get(artifact_id)
+                if art is not None and art.instance_id == rollback.instance_id:
+                    self._artifacts[artifact_id] = art.model_copy(
+                        update={"evidence_id": None}
+                    )
+            for evidence_id in rollback.evidence_ids:
+                rec = self._bundles.get(evidence_id)
+                if rec is not None and rec.instance_id == rollback.instance_id:
+                    self._bundles.pop(evidence_id, None)
+                    self._bundle_attempts.pop(
+                        (rec.instance_id, rec.run_id, rec.attempt), None
+                    )
+            for run_id, attempt in rollback.run_keys:
+                key = (rollback.instance_id, run_id, attempt)
+                if key not in self._bundle_attempts:
+                    self._plans.pop(key, None)
+                    self._shards.pop(key, None)
+            for hold_id in rollback.hold_ids:
+                hold = self._holds.get(hold_id)
+                if hold is not None and hold.instance_id == rollback.instance_id:
+                    self._holds.pop(hold_id, None)
+            for prop_key in list(self._proposals):
+                ref = self._proposals[prop_key]
+                if (
+                    ref.instance_id == rollback.instance_id
+                    and ref.proposal_id in rollback.proposal_ids
+                ):
+                    self._proposals.pop(prop_key, None)
+            self._defects = [
+                item
+                for item in self._defects
+                if not (
+                    item.instance_id == rollback.instance_id
+                    and item.defect_id in rollback.defect_ids
+                )
+            ]
+            self._retention = [
+                item
+                for item in self._retention
+                if not (
+                    item.instance_id == rollback.instance_id
+                    and item.decision_id in rollback.retention_decision_ids
+                )
+            ]
+
 
 def _plan_from_row(row: EvidenceRunRow) -> RunEvidencePlan:
     data = {key: value for key, value in row.plan.items() if key != "shard_results"}
@@ -733,6 +811,46 @@ def _upload_from_row(row: EvidenceUploadRow) -> UploadSession:
         created_at=_utc(row.created_at),
         updated_at=_utc(row.updated_at),
     )
+
+
+def _hold_from_row(row: EvidenceHoldRow) -> EvidenceHold:
+    return EvidenceHold(
+        hold_id=row.hold_id,
+        instance_id=row.instance_id,
+        scope=HoldScope(row.scope),
+        target_id=row.target_id,
+        hold_type=HoldType(row.hold_type),
+        reason=row.reason,
+        active=row.active,
+        created_by=row.created_by,
+        created_at=_utc(row.created_at),
+        released_at=_utc(row.released_at) if row.released_at else None,
+        released_by=row.released_by,
+    )
+
+
+def _check_hold_compatible(existing: EvidenceHold, candidate: EvidenceHold) -> None:
+    if (
+        existing.instance_id != candidate.instance_id
+        or existing.scope != candidate.scope
+        or existing.target_id != candidate.target_id
+        or existing.hold_type != candidate.hold_type
+        or existing.reason != candidate.reason
+        or existing.created_by != candidate.created_by
+        or _utc(existing.created_at) != _utc(candidate.created_at)
+        or existing.active != candidate.active
+        or (
+            existing.released_at is not None
+            and candidate.released_at is not None
+            and _utc(existing.released_at) != _utc(candidate.released_at)
+        )
+        or existing.released_by != candidate.released_by
+    ):
+        msg = (
+            f"hold {candidate.hold_id} already exists with a different state; "
+            "holds cannot be overwritten or released outside release_hold"
+        )
+        raise EvidenceImmutableError(msg)
 
 
 def _artifact_from_row(row: EvidenceArtifactRow) -> StoredArtifact:
@@ -1342,7 +1460,7 @@ class SqlAlchemyEvidenceStore:
             ]
 
     async def put_hold(self, hold: EvidenceHold) -> EvidenceHold:
-        """Create or update a hold."""
+        """Create a hold idempotently; existing holds cannot be altered or released."""
         async with self._sessions.begin() as db:
             row = await db.get(EvidenceHoldRow, hold.hold_id)
             if row is None:
@@ -1361,12 +1479,10 @@ class SqlAlchemyEvidenceStore:
                         released_by=hold.released_by,
                     )
                 )
-            else:
-                row.active = hold.active
-                row.reason = hold.reason
-                row.released_at = hold.released_at
-                row.released_by = hold.released_by
-            return hold
+                return hold
+            existing = _hold_from_row(row)
+            _check_hold_compatible(existing, hold)
+            return existing
 
     async def release_hold(
         self, instance_id: str, hold_id: str, *, released_by: str, released_at: datetime
@@ -1557,9 +1673,91 @@ class SqlAlchemyEvidenceStore:
                 updated_at=_utc(row.updated_at),
             )
 
+    async def rollback_restore(self, rollback: RestoreRollback) -> None:
+        """Delete rows inserted during a failed restore in one transaction."""
+        async with self._sessions.begin() as db:
+            if rollback.defect_ids:
+                await db.execute(
+                    delete(EvidenceDefectRow).where(
+                        EvidenceDefectRow.instance_id == rollback.instance_id,
+                        EvidenceDefectRow.defect_id.in_(rollback.defect_ids),
+                    )
+                )
+            if rollback.retention_decision_ids:
+                await db.execute(
+                    delete(EvidenceRetentionEventRow).where(
+                        EvidenceRetentionEventRow.instance_id == rollback.instance_id,
+                        EvidenceRetentionEventRow.event_id.in_(
+                            rollback.retention_decision_ids
+                        ),
+                    )
+                )
+            if rollback.proposal_ids:
+                await db.execute(
+                    delete(EvidenceProposalRefRow).where(
+                        EvidenceProposalRefRow.instance_id == rollback.instance_id,
+                        EvidenceProposalRefRow.proposal_id.in_(rollback.proposal_ids),
+                    )
+                )
+            if rollback.hold_ids:
+                await db.execute(
+                    delete(EvidenceHoldRow).where(
+                        EvidenceHoldRow.instance_id == rollback.instance_id,
+                        EvidenceHoldRow.hold_id.in_(rollback.hold_ids),
+                    )
+                )
+            if rollback.artifact_ids:
+                await db.execute(
+                    delete(EvidenceArtifactRow).where(
+                        EvidenceArtifactRow.instance_id == rollback.instance_id,
+                        EvidenceArtifactRow.artifact_id.in_(rollback.artifact_ids),
+                    )
+                )
+            if rollback.rebound_artifact_ids:
+                await db.execute(
+                    update(EvidenceArtifactRow)
+                    .where(
+                        EvidenceArtifactRow.instance_id == rollback.instance_id,
+                        EvidenceArtifactRow.artifact_id.in_(
+                            rollback.rebound_artifact_ids
+                        ),
+                    )
+                    .values(evidence_id=None)
+                )
+            if rollback.evidence_ids:
+                await db.execute(
+                    delete(EvidenceShardRow).where(
+                        EvidenceShardRow.instance_id == rollback.instance_id,
+                        EvidenceShardRow.evidence_id.in_(rollback.evidence_ids),
+                    )
+                )
+                await db.execute(
+                    delete(EvidenceBundleRow).where(
+                        EvidenceBundleRow.instance_id == rollback.instance_id,
+                        EvidenceBundleRow.evidence_id.in_(rollback.evidence_ids),
+                    )
+                )
+            for run_id, attempt in rollback.run_keys:
+                bound = await db.scalar(
+                    select(EvidenceBundleRow.evidence_id).where(
+                        EvidenceBundleRow.instance_id == rollback.instance_id,
+                        EvidenceBundleRow.run_id == run_id,
+                        EvidenceBundleRow.attempt == attempt,
+                    )
+                )
+                if bound is None:
+                    await db.execute(
+                        delete(EvidenceRunRow).where(
+                            EvidenceRunRow.instance_id == rollback.instance_id,
+                            EvidenceRunRow.run_id == run_id,
+                            EvidenceRunRow.attempt == attempt,
+                        )
+                    )
+
 
 __all__ = [
     "EvidenceStore",
     "InMemoryEvidenceStore",
+    "RestoreRollback",
     "SqlAlchemyEvidenceStore",
 ]
