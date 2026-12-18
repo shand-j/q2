@@ -963,14 +963,17 @@ export class FakeSandboxHandle implements SandboxHandleLike {
     return Promise.resolve(new TextDecoder().decode(bytes));
   }
 
-  readFileStream(path: string): Promise<ReadableStream<Uint8Array>> {
+  readFileStream(path: string, options?: { maxBytes?: number }): Promise<ReadableStream<Uint8Array>> {
     const file = this.#record.files.get(path);
     if (!file) return Promise.reject(new Error(`File not found: ${path}`));
-    const data = file.data;
+    const data =
+      options?.maxBytes !== undefined
+        ? file.data.subarray(0, Math.max(0, Math.floor(options.maxBytes)) + 1)
+        : file.data;
     return Promise.resolve(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(data);
+          if (data.byteLength > 0) controller.enqueue(data);
           controller.close();
         },
       }),

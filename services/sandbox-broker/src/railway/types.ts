@@ -16,6 +16,7 @@ export interface ExecOptions {
   env?: Record<string, string>;
   timeoutSec?: number;
   maxOutputBytes?: number;
+  idleTimeoutMs?: number;
   captureOutput?: boolean;
   ephemeral?: boolean;
   sessionName?: string;
@@ -70,7 +71,7 @@ export interface SandboxHandleLike {
   exec(command: string, options?: ExecOptions): ExecHandleLike;
   reattach(sessionName: string, options?: ExecOptions): ExecHandleLike;
   readFileText(path: string, range?: FileReadRange): Promise<string>;
-  readFileStream(path: string): Promise<ReadableStream<Uint8Array>>;
+  readFileStream(path: string, options?: { maxBytes?: number }): Promise<ReadableStream<Uint8Array>>;
   writeFile(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void>;
   listFiles(path: string): Promise<SandboxFileEntry[]>;
   statFile(path: string): Promise<SandboxFileEntry>;
@@ -180,10 +181,12 @@ export class ExecNotStartedError extends Error {
 export class ExecInterruptedError extends Error {
   readonly stdout: string;
   readonly stderr: string;
-  constructor(message: string, options?: { stdout?: string; stderr?: string }) {
+  readonly timedOut: boolean;
+  constructor(message: string, options?: { stdout?: string; stderr?: string; timedOut?: boolean }) {
     super(message);
     this.name = "ExecInterruptedError";
     this.stdout = options?.stdout ?? "";
     this.stderr = options?.stderr ?? "";
+    this.timedOut = options?.timedOut ?? false;
   }
 }

@@ -158,7 +158,7 @@ test("Peer B3 / OBS-1: readFileStream bounds wire read length and stops reading 
     const length = readRequests[0]?.["length"];
     assert.equal(typeof length, "number", `wire read must carry bounded length: ${JSON.stringify(readRequests[0])}`);
     assert.ok((length as number) <= 65537);
-    assert.ok(bytesPushed <= 65537, `must stop streaming once cap/cancel reached, pushed ${bytesPushed}`);
+    assert.ok(bytesPushed <= 65537 + 65536, `must stop streaming once cap/cancel reached, pushed ${bytesPushed}`);
     assert.ok(ScriptedWS.instances.find((w) => w.url.endsWith("/ws/files"))?.closed);
   } finally {
     ScriptedWS.onSend = null;

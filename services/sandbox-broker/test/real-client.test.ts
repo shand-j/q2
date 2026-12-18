@@ -134,12 +134,12 @@ test("RealRailwayClient speaks Railway GraphQL pagination and /ws/exec + /ws/fil
       });
     }
     if (body.query.includes("RailwaySandbox(")) {
-      sandboxStatus = "RUNNING";
+      if (sandboxStatus !== "DESTROYING") sandboxStatus = "RUNNING";
       return Response.json({
         data: {
           sandbox: {
             id: "sbx_new",
-            status: sandboxStatus,
+            status: sandboxStatus === "DESTROYING" ? "DESTROYED" : sandboxStatus,
             networkIsolation: "ISOLATED",
             environmentId: "env-1",
             region: "us-west1",
@@ -150,6 +150,7 @@ test("RealRailwayClient speaks Railway GraphQL pagination and /ws/exec + /ws/fil
       });
     }
     if (body.query.includes("RailwaySandboxDestroy")) {
+      sandboxStatus = "DESTROYING";
       return Response.json({ data: { sandboxDestroy: true } });
     }
     throw new Error(`Unexpected GraphQL query: ${body.query}`);
