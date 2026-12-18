@@ -111,8 +111,9 @@ test("counters-only fallback strips log prefixes, keeps default-deny/counters, a
   assert.match(countersOnly, /counter\s+drop/);
   const metaIdx = countersOnly.indexOf("ip daddr @metadata_exact_v4");
   const agentIdx = countersOnly.indexOf("meta skuid 0");
+  const private6Idx = countersOnly.indexOf("ip6 daddr {");
   const controlIdx = countersOnly.indexOf("ip daddr @denied_control_v4");
-  assert.ok(metaIdx >= 0 && agentIdx > metaIdx && controlIdx > agentIdx);
+  assert.ok(metaIdx >= 0 && agentIdx > metaIdx && private6Idx > agentIdx && controlIdx > private6Idx);
 
   const sed = spawnSync("sed", ["-E", "-e", 's/[[:space:]]*log prefix "[^"]*"//g', "-e", "s/\\}[[:space:]]*\\}/}\\n}/g"], {
     input: rendered.ruleset,

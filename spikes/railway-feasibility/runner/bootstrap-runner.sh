@@ -16,10 +16,15 @@ SECCOMP_EXEC="${QAAS_SECCOMP_EXEC:-}"
 SECCOMP_ALLOW_USERNS="${QAAS_SECCOMP_ALLOW_USERNS:-0}"
 
 TMP_RULESET=""
+ALLOW_FILE=""
 cleanup_tmp() {
   if [ -n "$TMP_RULESET" ]; then
     rm -f "$TMP_RULESET" 2>/dev/null || true
     TMP_RULESET=""
+  fi
+  if [ -n "$ALLOW_FILE" ]; then
+    rm -f "$ALLOW_FILE" 2>/dev/null || true
+    ALLOW_FILE=""
   fi
 }
 trap cleanup_tmp EXIT
@@ -36,6 +41,27 @@ CURRENT_UID=$(id -u)
 NFT_LOG_SUPPORTED=0
 if [ "$CURRENT_UID" -eq 0 ]; then
   command -v nft >/dev/null 2>&1 || fail_closed "nft binary missing in image"
+
+  # Resolve bootstrap-allowed private targets as trusted root BEFORE default-deny drops DNS.
+  if [ -n "${QAAS_BOOTSTRAP_ALLOW_TCP:-}" ]; then
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    ALLOW_FILE=$(mktemp "$RUN_DIR/.allow-tcp.XXXXXX" 2>/dev/null) || fail_closed "could not allocate allow-tcp file"
+    chmod 0600 "$ALLOW_FILE" 2>/dev/null || true
+    for target in ${QAAS_BOOTSTRAP_ALLOW_TCP}; do
+      t_host=${target%:*}
+      t_port=${target##*:}
+      case "$t_port" in (*[!0-9]*|"") fail_closed "invalid QAAS_BOOTSTRAP_ALLOW_TCP port in $target";; esac
+      [ "$t_port" -ge 1 ] && [ "$t_port" -le 65535 ] || fail_closed "out-of-range port in $target"
+      case "$t_host" in (*[!a-zA-Z0-9._-]*|"") fail_closed "invalid QAAS_BOOTSTRAP_ALLOW_TCP host in $target";; esac
+      resolved=$(getent ahostsv4 "$t_host" 2>/dev/null | awk '{print $1}' | sort -u || true)
+      [ -n "$resolved" ] || fail_closed "could not resolve bootstrap-allowed host $t_host inside VM"
+      for ip in $resolved; do
+        case "$ip" in (*[!0-9.]*|"") fail_closed "invalid resolved IPv4 for $t_host";; esac
+        printf '%s %s %s\n' "$ip" "$t_host" "$t_port" >> "$ALLOW_FILE" || fail_closed "failed to stage bootstrap-allowed target"
+      done
+    done
+  fi
+
   if printf 'add table inet qaas_probe\nadd chain inet qaas_probe c { type filter hook output priority 0; }\nadd rule inet qaas_probe c log prefix "probe: " drop\ndelete table inet qaas_probe\n' | nft -f - >/dev/null 2>&1; then
     NFT_LOG_SUPPORTED=1
   else
@@ -50,25 +76,21 @@ if [ "$CURRENT_UID" -eq 0 ]; then
     sed -E -e 's/[[:space:]]*log prefix "[^"]*"//g' -e 's/\}[[:space:]]*\}/}\n}/g' "$RULESET_PATH" > "$TMP_RULESET" 2>/dev/null || fail_closed "failed to render counters-only ruleset"
     nft -c -f "$TMP_RULESET" >/dev/null 2>&1 || fail_closed "nft -c rejected counters-only ruleset"
     nft -f "$TMP_RULESET" || fail_closed "nft -f rejected ruleset (counters-only fallback)"
-    cleanup_tmp
+    rm -f "$TMP_RULESET" 2>/dev/null || true
+    TMP_RULESET=""
   fi
 
-  for target in ${QAAS_BOOTSTRAP_ALLOW_TCP:-}; do
-    t_host=${target%:*}
-    t_port=${target##*:}
-    case "$t_port" in (*[!0-9]*|"") fail_closed "invalid QAAS_BOOTSTRAP_ALLOW_TCP port in $target";; esac
-    [ "$t_port" -ge 1 ] && [ "$t_port" -le 65535 ] || fail_closed "out-of-range port in $target"
-    case "$t_host" in (*[!a-zA-Z0-9._-]*|"") fail_closed "invalid QAAS_BOOTSTRAP_ALLOW_TCP host in $target";; esac
-    resolved=$(getent ahostsv4 "$t_host" 2>/dev/null | awk '{print $1}' | sort -u || true)
-    [ -n "$resolved" ] || fail_closed "could not resolve bootstrap-allowed host $t_host inside VM"
-    for ip in $resolved; do
-      case "$ip" in (*[!0-9.]*|"") fail_closed "invalid resolved IPv4 for $t_host";; esac
-      nft add element inet qaas_egress allowed_tcp_v4 "{ $ip . $t_port }" || fail_closed "failed to allow $ip:$t_port"
+  if [ -n "$ALLOW_FILE" ]; then
+    while read -r ip t_host t_port; do
+      [ -n "$ip" ] || continue
+      nft add element inet qaas_egress allowed_tcp_v4 "{ $ip . $t_port }" 2>/dev/null || nft get element inet qaas_egress allowed_tcp_v4 "{ $ip . $t_port }" >/dev/null 2>&1 || fail_closed "failed to allow $ip:$t_port"
       if [ -n "$HOSTS_PIN_FILE" ] && ! grep -q "[[:space:]]$t_host\$" /etc/hosts 2>/dev/null; then
         echo "$ip $t_host" >> /etc/hosts
       fi
-    done
-  done
+    done < "$ALLOW_FILE"
+    rm -f "$ALLOW_FILE" 2>/dev/null || true
+    ALLOW_FILE=""
+  fi
 else
   command -v nft >/dev/null 2>&1 || fail_closed "non-root bootstrap cannot verify nft binary"
 fi
