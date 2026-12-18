@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,7 +54,7 @@ from qaas.evidence.specs import (
     utc_now,
 )
 from qaas.evidence.storage import ArtifactBlobStore, normalize_storage_key
-from qaas.evidence.store import EvidenceStore
+from qaas.evidence.store import EvidenceStore, _check_reupload_compatible
 from qaas.evidence.telemetry import DEFAULT_METRICS, EvidenceMetrics, trace_operation
 
 
@@ -319,16 +320,23 @@ class ResumableUploadManager:
         existing_artifact = await self.store.get_artifact(
             session.instance_id, session.spec.artifact_id
         )
-        if session.state == UploadState.SUCCEEDED:
-            if existing_artifact is not None:
+        if existing_artifact is not None:
+            _check_reupload_compatible(existing_artifact, session)
+            if session.state == UploadState.SUCCEEDED or existing_bundle is not None:
+                if session.state != UploadState.SUCCEEDED:
+                    await self.store.update_upload(
+                        session.model_copy(
+                            update={
+                                "state": UploadState.SUCCEEDED,
+                                "updated_at": utc_now(),
+                            }
+                        )
+                    )
+                    await self._cleanup_parts(upload_id)
                 return existing_artifact
+        if session.state == UploadState.SUCCEEDED:
             raise UploadStateError("finalized upload missing artifact record")
         if existing_bundle is not None:
-            if (
-                existing_artifact is not None
-                and existing_artifact.digest == session.spec.digest
-            ):
-                return existing_artifact
             raise EvidenceImmutableError(
                 "cannot finalize a new artifact after the attempt bundle is finalized"
             )
@@ -380,6 +388,7 @@ class ResumableUploadManager:
                 f"{folder}/{session.instance_id}/{session.run_id}/{session.attempt}/"
                 f"{session.spec.artifact_id}/{safe_name}"
             )
+            blob_preexisting = await self.blobs.exists(storage_key)
             info = await self.blobs.write_stream(
                 storage_key,
                 _single_chunk(inspection.content),
@@ -415,7 +424,16 @@ class ResumableUploadManager:
                 created_at=now,
                 updated_at=now,
             )
-            stored = await self.store.put_artifact(artifact)
+            try:
+                stored = await self.store.put_artifact(artifact)
+            except BaseException:
+                if not blob_preexisting:
+                    with suppress(Exception):
+                        await self.blobs.delete(storage_key)
+                raise
+            if stored.storage_key != storage_key and not blob_preexisting:
+                with suppress(Exception):
+                    await self.blobs.delete(storage_key)
             for finding in inspection.findings:
                 await self._record_defect(
                     session,

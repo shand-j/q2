@@ -454,7 +454,7 @@ async def test_allure_projection_links_immutable_artifacts_and_never_passes_inco
         instance_id=INSTANCE_ID,
         run_id=RUN_ID,
         attempt=2,
-        result=shard_result("shard-unit"),
+        result=shard_result("shard-unit", attempt=2),
         permissions=ALL_PERMISSIONS,
     )
     incomplete = await service.finalize_run(

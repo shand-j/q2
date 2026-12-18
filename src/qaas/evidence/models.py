@@ -80,6 +80,7 @@ class DefectType(StrEnum):
     MISSING_SHARD = "missing_shard"
     MISSING_ARTIFACT = "missing_artifact"
     UPLOAD_CANCELLED = "upload_cancelled"
+    HOLD_PLACED = "hold_placed"
 
 
 class DefectAction(StrEnum):
@@ -317,6 +318,8 @@ class EvidenceUploadRow(EvidenceBase):
     expected_digest: Mapped[str] = mapped_column(String(71), nullable=False)
     classification: Mapped[str] = mapped_column(String(32), nullable=False)
     retention: Mapped[str] = mapped_column(String(64), nullable=False, default="90d")
+    runner_identity: Mapped[str | None] = mapped_column(String(256))
+    sandbox_vm_id: Mapped[str | None] = mapped_column(String(128))
     bytes_received: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     part_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

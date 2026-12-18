@@ -105,11 +105,15 @@ class EvidenceService:
         self.reporting = ReportingAdapter(store, blobs, self.registry)
 
     async def create_plan(
-        self, plan: RunEvidencePlan, *, permissions: frozenset[str]
+        self,
+        plan: RunEvidencePlan,
+        *,
+        instance_id: str | None = None,
+        permissions: frozenset[str],
     ) -> RunEvidencePlan:
-        """Register a run evidence plan."""
+        """Register a run evidence plan bound to the caller's instance."""
         _require(permissions, PLAN_PERMISSION)
-        return await self.registry.create_plan(plan)
+        return await self.registry.create_plan(plan, instance_id=instance_id)
 
     async def record_shard_result(
         self,

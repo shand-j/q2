@@ -223,7 +223,9 @@ def build_evidence_router(
         _require(actor, PLAN_PERMISSION)
         if plan.instance_id != actor.instance_id:
             raise CrossInstanceAccessError("plan instance differs from principal")
-        created = await service.create_plan(plan, permissions=actor.permissions)
+        created = await service.create_plan(
+            plan, instance_id=actor.instance_id, permissions=actor.permissions
+        )
         return created.model_dump(mode="json")
 
     @router.post(

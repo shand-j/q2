@@ -1125,6 +1125,36 @@ class EvidenceRestorer:
                         new_run_keys.append((plan.run_id, plan.attempt))
                     await self.store.upsert_plan(plan)
 
+                exported_bundle_ids = {
+                    bundle_record.evidence_id
+                    for bundle_record, _, _ in prepared_bundles
+                }
+                for _artifact_entry, record, storage_key, _ in prepared_artifacts:
+                    prior = existing_artifacts.get(record.artifact_id)
+                    if prior is None:
+                        new_artifacts.append(record.artifact_id)
+                    elif record.evidence_id is not None and prior.evidence_id is None:
+                        rebound_artifacts.append(record.artifact_id)
+                    deferred_evidence = (
+                        prior.evidence_id
+                        if prior is not None
+                        else (
+                            None
+                            if record.evidence_id in exported_bundle_ids
+                            else record.evidence_id
+                        )
+                    )
+                    await self.store.put_artifact(
+                        record.model_copy(
+                            update={
+                                "instance_id": target_instance,
+                                "evidence_id": deferred_evidence,
+                                "uri": self.blobs.uri_for(storage_key),
+                                "storage_key": storage_key,
+                            }
+                        )
+                    )
+
                 for bundle_record, shards, bound_ids in prepared_bundles:
                     if (
                         await self.store.get_bundle(
@@ -1133,40 +1163,29 @@ class EvidenceRestorer:
                         is None
                     ):
                         new_bundles.append(bundle_record.evidence_id)
-                    extra_bound = [
+                    rebound_artifacts.extend(
                         aid
                         for aid in bound_ids
                         if aid in existing_artifacts
                         and existing_artifacts[aid].evidence_id is None
-                    ]
-                    rebound_artifacts.extend(extra_bound)
-                    await self.store.save_bundle(bundle_record, shards)
-                    if bound_ids:
-                        await self.store.bind_artifacts_to_bundle(
-                            bundle_record.evidence_id, bound_ids
-                        )
-
-                for _artifact_entry, record, storage_key, _ in prepared_artifacts:
-                    prior = existing_artifacts.get(record.artifact_id)
-                    if prior is None:
-                        new_artifacts.append(record.artifact_id)
-                    restored_artifact = record.model_copy(
-                        update={
-                            "instance_id": target_instance,
-                            "uri": self.blobs.uri_for(storage_key),
-                            "storage_key": storage_key,
-                        }
                     )
-                    await self.store.put_artifact(restored_artifact)
+                    await self.store.save_bundle(
+                        bundle_record, shards, artifact_ids=bound_ids
+                    )
+
+                for _artifact_entry, record, _storage_key, _ in prepared_artifacts:
                     if (
-                        restored_artifact.evidence_id is not None
-                        and prior is not None
-                        and prior.evidence_id is None
+                        record.evidence_id in exported_bundle_ids
+                        and record.artifact_id
+                        not in {
+                            aid
+                            for bundle_record, _, bound_ids in prepared_bundles
+                            if bundle_record.evidence_id == record.evidence_id
+                            for aid in bound_ids
+                        }
                     ):
-                        rebound_artifacts.append(record.artifact_id)
                         await self.store.bind_artifacts_to_bundle(
-                            restored_artifact.evidence_id,
-                            [restored_artifact.artifact_id],
+                            record.evidence_id, [record.artifact_id]
                         )
 
                 for defect in defects:

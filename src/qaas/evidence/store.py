@@ -41,6 +41,7 @@ from qaas.evidence.models import (
     RetentionAction,
     UploadState,
 )
+from qaas.evidence.safety import sanitize_filename
 from qaas.evidence.specs import (
     ArtifactUploadSpec,
     BundleRecord,
@@ -181,9 +182,13 @@ class EvidenceStore(Protocol):
         ...
 
     async def save_bundle(
-        self, record: BundleRecord, shards: Sequence[ShardExecutionResult]
+        self,
+        record: BundleRecord,
+        shards: Sequence[ShardExecutionResult],
+        *,
+        artifact_ids: Sequence[str] = (),
     ) -> BundleRecord:
-        """Persist an immutable EvidenceBundle and its shard rows idempotently."""
+        """Persist an immutable EvidenceBundle, shards, and bindings atomically."""
         ...
 
     async def get_bundle(
@@ -298,15 +303,73 @@ def _check_upload_compatible(existing: UploadSession, candidate: UploadSession) 
 def _check_artifact_compatible(
     existing: StoredArtifact, candidate: StoredArtifact
 ) -> None:
-    if existing.digest != candidate.digest or existing.evidence_id not in (
-        None,
-        candidate.evidence_id,
-    ):
+    if existing.instance_id != candidate.instance_id:
+        raise CrossInstanceAccessError(
+            f"artifact {candidate.artifact_id} belongs to another instance"
+        )
+    if existing.evidence_id not in (None, candidate.evidence_id):
         msg = (
             f"artifact {candidate.artifact_id} already finalized with a "
             "different digest or bundle binding"
         )
         raise EvidenceImmutableError(msg)
+    if (
+        existing.run_id != candidate.run_id
+        or existing.attempt != candidate.attempt
+        or existing.shard_id != candidate.shard_id
+        or existing.artifact_type != candidate.artifact_type
+        or existing.filename != sanitize_filename(candidate.filename)
+        or existing.media_type != candidate.media_type
+        or existing.size_bytes != candidate.size_bytes
+        or existing.digest != candidate.digest
+        or existing.declared_digest != candidate.declared_digest
+    ):
+        msg = (
+            f"artifact {candidate.artifact_id} already exists under a different "
+            "run, attempt, shard, media type, filename, or digest"
+        )
+        raise UploadConflictError(msg)
+
+
+def _check_spec_against_artifact(
+    existing: StoredArtifact, session: UploadSession
+) -> None:
+    if existing.instance_id != session.instance_id:
+        raise CrossInstanceAccessError(
+            f"artifact {session.spec.artifact_id} belongs to another instance"
+        )
+    if (
+        existing.run_id != session.run_id
+        or existing.attempt != session.attempt
+        or existing.shard_id != session.shard_id
+        or existing.digest != session.spec.digest
+        or existing.size_bytes != session.spec.size_bytes
+    ):
+        msg = (
+            f"artifact {session.spec.artifact_id} already exists for a different "
+            "run, attempt, shard, size, or digest"
+        )
+        raise UploadConflictError(msg)
+
+
+def _check_reupload_compatible(
+    existing: StoredArtifact, session: UploadSession
+) -> None:
+    _check_spec_against_artifact(existing, session)
+    declared_media = session.spec.media_type.split(";", 1)[0].strip().lower()
+    if (
+        existing.artifact_type != session.spec.artifact_type
+        or existing.filename != sanitize_filename(session.spec.filename)
+        or (
+            declared_media != "application/octet-stream"
+            and existing.media_type != declared_media
+        )
+    ):
+        msg = (
+            f"artifact {session.spec.artifact_id} already exists with a different "
+            "media type, filename, or artifact type"
+        )
+        raise UploadConflictError(msg)
 
 
 class InMemoryEvidenceStore:
@@ -358,6 +421,9 @@ class InMemoryEvidenceStore:
         self, instance_id: str, run_id: str, attempt: int, result: ShardExecutionResult
     ) -> None:
         """Record a shard result unless the attempt bundle is already finalized."""
+        if result.attempt != attempt:
+            msg = "shard result attempt does not match run attempt"
+            raise UploadConflictError(msg)
         key = (instance_id, run_id, attempt)
         async with self._lock:
             if key in self._bundle_attempts:
@@ -384,17 +450,9 @@ class InMemoryEvidenceStore:
                     msg = "idempotency key rebound to a different artifact"
                     raise UploadConflictError(msg)
                 return existing, False
-            for art_id, artifact in self._artifacts.items():
-                if (
-                    artifact.instance_id == session.instance_id
-                    and artifact.run_id == session.run_id
-                    and artifact.attempt == session.attempt
-                    and artifact.shard_id == session.shard_id
-                    and artifact.artifact_id == session.spec.artifact_id
-                    and artifact.digest != session.spec.digest
-                ):
-                    msg = f"artifact {art_id} already verified with another digest"
-                    raise UploadConflictError(msg)
+            existing_art = self._artifacts.get(session.spec.artifact_id)
+            if existing_art is not None:
+                _check_spec_against_artifact(existing_art, session)
             self._uploads[session.upload_id] = session
             self._upload_keys[identity] = session.upload_id
             self._parts[session.upload_id] = []
@@ -503,6 +561,15 @@ class InMemoryEvidenceStore:
                 existing = self._artifacts[artifact.artifact_id]
                 _check_artifact_compatible(existing, artifact)
                 return existing
+            bound_bundle = self._bundle_attempts.get(
+                (artifact.instance_id, artifact.run_id, artifact.attempt)
+            )
+            if bound_bundle is not None and artifact.evidence_id != bound_bundle:
+                msg = (
+                    "cannot finalize a new artifact after the attempt bundle "
+                    "is finalized"
+                )
+                raise EvidenceImmutableError(msg)
             self._artifacts[artifact.artifact_id] = artifact
             self._artifact_keys[key] = artifact.artifact_id
             return artifact
@@ -561,19 +628,38 @@ class InMemoryEvidenceStore:
     async def bind_artifacts_to_bundle(
         self, evidence_id: str, artifact_ids: Sequence[str]
     ) -> None:
-        """Bind artifacts to a finalized bundle."""
+        """Bind same-attempt artifacts to a finalized bundle."""
         async with self._lock:
-            for artifact_id in artifact_ids:
+            record = self._bundles.get(evidence_id)
+            if record is None:
+                raise EvidenceNotFoundError(f"bundle {evidence_id} not found")
+            for artifact_id in dict.fromkeys(artifact_ids):
                 artifact = self._artifacts.get(artifact_id)
-                if artifact is not None:
-                    self._artifacts[artifact_id] = artifact.model_copy(
-                        update={"evidence_id": evidence_id}
+                if (
+                    artifact is None
+                    or artifact.instance_id != record.instance_id
+                    or artifact.run_id != record.run_id
+                    or artifact.attempt != record.attempt
+                ):
+                    raise CrossInstanceAccessError(
+                        "bundle binding references a foreign or missing artifact"
                     )
+                if artifact.evidence_id not in (None, evidence_id):
+                    raise EvidenceImmutableError(
+                        "artifact is already bound to another bundle"
+                    )
+                self._artifacts[artifact_id] = artifact.model_copy(
+                    update={"evidence_id": evidence_id}
+                )
 
     async def save_bundle(
-        self, record: BundleRecord, shards: Sequence[ShardExecutionResult]
+        self,
+        record: BundleRecord,
+        shards: Sequence[ShardExecutionResult],
+        *,
+        artifact_ids: Sequence[str] = (),
     ) -> BundleRecord:
-        """Save an immutable bundle, returning the original on identical retry."""
+        """Save an immutable bundle and bind its artifacts under one lock."""
         key = (record.instance_id, record.run_id, record.attempt)
         async with self._lock:
             existing_id = self._bundle_attempts.get(key)
@@ -592,9 +678,30 @@ class InMemoryEvidenceStore:
                     msg = "evidence_id already bound to another bundle digest"
                     raise EvidenceImmutableError(msg)
                 return existing
+            to_bind: list[StoredArtifact] = []
+            for artifact_id in dict.fromkeys(artifact_ids):
+                artifact = self._artifacts.get(artifact_id)
+                if (
+                    artifact is None
+                    or artifact.instance_id != record.instance_id
+                    or artifact.run_id != record.run_id
+                    or artifact.attempt != record.attempt
+                ):
+                    raise CrossInstanceAccessError(
+                        "bundle binding references a foreign or missing artifact"
+                    )
+                if artifact.evidence_id not in (None, record.evidence_id):
+                    raise EvidenceImmutableError(
+                        "artifact is already bound to another bundle"
+                    )
+                to_bind.append(artifact)
             self._bundles[record.evidence_id] = record
             self._bundle_attempts[key] = record.evidence_id
             self._shards[key] = {shard.shard_id: shard for shard in shards}
+            for artifact in to_bind:
+                self._artifacts[artifact.artifact_id] = artifact.model_copy(
+                    update={"evidence_id": record.evidence_id}
+                )
             return record
 
     async def get_bundle(
@@ -801,6 +908,8 @@ def _upload_from_row(row: EvidenceUploadRow) -> UploadSession:
             digest=row.expected_digest,
             classification=DataClassification(row.classification),
             retention=row.retention,
+            runner_identity=row.runner_identity,
+            sandbox_vm_id=row.sandbox_vm_id,
         ),
         bytes_received=row.bytes_received,
         part_count=row.part_count,
@@ -951,6 +1060,9 @@ class SqlAlchemyEvidenceStore:
         self, instance_id: str, run_id: str, attempt: int, result: ShardExecutionResult
     ) -> None:
         """Stage a shard result in the run plan JSON until bundle finalization."""
+        if result.attempt != attempt:
+            msg = "shard result attempt does not match run attempt"
+            raise UploadConflictError(msg)
         async with self._sessions.begin() as session:
             row = await session.get(EvidenceRunRow, (run_id, attempt))
             if row is None or row.instance_id != instance_id:
@@ -989,6 +1101,13 @@ class SqlAlchemyEvidenceStore:
                 loaded = _upload_from_row(existing)
                 _check_upload_compatible(loaded, session)
                 return loaded, False
+            existing_art_row = await db.get(
+                EvidenceArtifactRow, session.spec.artifact_id
+            )
+            if existing_art_row is not None:
+                _check_spec_against_artifact(
+                    _artifact_from_row(existing_art_row), session
+                )
             row = EvidenceUploadRow(
                 upload_id=session.upload_id,
                 instance_id=session.instance_id,
@@ -1005,6 +1124,8 @@ class SqlAlchemyEvidenceStore:
                 expected_digest=session.spec.digest,
                 classification=session.spec.classification.value,
                 retention=session.spec.retention,
+                runner_identity=session.spec.runner_identity,
+                sandbox_vm_id=session.spec.sandbox_vm_id,
                 bytes_received=session.bytes_received,
                 part_count=session.part_count,
                 retry_count=session.retry_count,
@@ -1184,6 +1305,19 @@ class SqlAlchemyEvidenceStore:
                 loaded = _artifact_from_row(by_pk)
                 _check_artifact_compatible(loaded, artifact)
                 return loaded
+            bound_bundle = await db.scalar(
+                select(EvidenceBundleRow.evidence_id).where(
+                    EvidenceBundleRow.instance_id == artifact.instance_id,
+                    EvidenceBundleRow.run_id == artifact.run_id,
+                    EvidenceBundleRow.attempt == artifact.attempt,
+                )
+            )
+            if bound_bundle is not None and artifact.evidence_id != bound_bundle:
+                msg = (
+                    "cannot finalize a new artifact after the attempt bundle "
+                    "is finalized"
+                )
+                raise EvidenceImmutableError(msg)
             db.add(
                 EvidenceArtifactRow(
                     artifact_id=artifact.artifact_id,
@@ -1211,6 +1345,12 @@ class SqlAlchemyEvidenceStore:
                     deleted_at=artifact.deleted_at,
                 )
             )
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                raise UploadConflictError(
+                    "concurrent conflicting artifact insert"
+                ) from exc
             return artifact
 
     async def get_artifact(
@@ -1280,20 +1420,42 @@ class SqlAlchemyEvidenceStore:
     async def bind_artifacts_to_bundle(
         self, evidence_id: str, artifact_ids: Sequence[str]
     ) -> None:
-        """Bind artifacts to a finalized bundle."""
-        if not artifact_ids:
+        """Bind same-attempt artifacts to a finalized bundle."""
+        unique_ids = list(dict.fromkeys(artifact_ids))
+        if not unique_ids:
             return
         async with self._sessions.begin() as db:
-            await db.execute(
-                update(EvidenceArtifactRow)
-                .where(EvidenceArtifactRow.artifact_id.in_(list(artifact_ids)))
-                .values(evidence_id=evidence_id)
+            bundle = await db.get(EvidenceBundleRow, evidence_id)
+            if bundle is None:
+                raise EvidenceNotFoundError(f"bundle {evidence_id} not found")
+            result = cast(
+                "CursorResult[Any]",
+                await db.execute(
+                    update(EvidenceArtifactRow)
+                    .where(
+                        EvidenceArtifactRow.artifact_id.in_(unique_ids),
+                        EvidenceArtifactRow.instance_id == bundle.instance_id,
+                        EvidenceArtifactRow.run_id == bundle.run_id,
+                        EvidenceArtifactRow.attempt == bundle.attempt,
+                        EvidenceArtifactRow.evidence_id.in_((None, evidence_id)),
+                    )
+                    .values(evidence_id=evidence_id)
+                ),
             )
+            if result.rowcount != len(unique_ids):
+                raise CrossInstanceAccessError(
+                    "bundle binding references a foreign, missing, or already-bound "
+                    "artifact"
+                )
 
     async def save_bundle(
-        self, record: BundleRecord, shards: Sequence[ShardExecutionResult]
+        self,
+        record: BundleRecord,
+        shards: Sequence[ShardExecutionResult],
+        *,
+        artifact_ids: Sequence[str] = (),
     ) -> BundleRecord:
-        """Persist an immutable EvidenceBundle and its shard rows."""
+        """Persist an immutable EvidenceBundle, shards, and bindings in one tx."""
         async with self._sessions.begin() as db:
             existing = await db.scalar(
                 select(EvidenceBundleRow).where(
@@ -1315,6 +1477,23 @@ class SqlAlchemyEvidenceStore:
                     bundle=existing.document,
                     finalized_at=_utc(existing.finalized_at),
                 )
+            to_bind: list[EvidenceArtifactRow] = []
+            for artifact_id in dict.fromkeys(artifact_ids):
+                art_row = await db.get(EvidenceArtifactRow, artifact_id)
+                if (
+                    art_row is None
+                    or art_row.instance_id != record.instance_id
+                    or art_row.run_id != record.run_id
+                    or art_row.attempt != record.attempt
+                ):
+                    raise CrossInstanceAccessError(
+                        "bundle binding references a foreign or missing artifact"
+                    )
+                if art_row.evidence_id not in (None, record.evidence_id):
+                    raise EvidenceImmutableError(
+                        "artifact is already bound to another bundle"
+                    )
+                to_bind.append(art_row)
             doc = record.bundle
             db.add(
                 EvidenceBundleRow(
@@ -1356,6 +1535,8 @@ class SqlAlchemyEvidenceStore:
                         runner_identity=shard.runner_identity,
                     )
                 )
+            for art_row in to_bind:
+                art_row.evidence_id = record.evidence_id
             try:
                 await db.flush()
             except IntegrityError as exc:

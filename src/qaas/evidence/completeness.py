@@ -78,6 +78,13 @@ class CompletenessEvaluator:
         """Evaluate required shards/artifacts and record every missing item."""
         missing: list[str] = []
         reasons: list[str] = []
+        planned_ids = {req.shard_id for req in plan.shards}
+        for extra_id in sorted(set(results) - planned_ids):
+            missing.append(f"shard:{extra_id}:unplanned")
+            reasons.append(
+                f"shard '{extra_id}' reported a result but is not declared "
+                "in the run plan"
+            )
         for req_shard in sorted(
             plan.shards, key=lambda item: (item.ordinal, item.shard_id)
         ):
@@ -90,6 +97,16 @@ class CompletenessEvaluator:
                 missing.append(f"shard:{shard_id}:terminal_result")
                 reasons.append(
                     f"required shard '{shard_id}' has no terminal classification"
+                )
+            elif (
+                result.terminal_classification == ShardStatus.PASSED
+                and result.exit_code is not None
+                and result.exit_code != 0
+            ):
+                missing.append(f"shard:{shard_id}:exit_code")
+                reasons.append(
+                    f"required shard '{shard_id}' reported passed with non-zero "
+                    f"exit_code={result.exit_code}"
                 )
 
             for req_artifact in req_shard.required_artifacts:

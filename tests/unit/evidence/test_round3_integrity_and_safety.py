@@ -21,6 +21,7 @@ from helpers import (
     INSTANCE_ID,
     OTHER_INSTANCE_ID,
     RUN_ID,
+    build_plan,
     make_spec,
     open_backend_store,
     pe_bytes,
@@ -271,7 +272,7 @@ async def test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobbe
             permissions=ALL_PERMISSIONS,
         )
         assert stored.content == original
-        assert stored.digest == art1.digest
+        assert sha256_digest(stored.content) == art1.digest
 
 
 @pytest.mark.at("AT-005-02")
@@ -928,6 +929,8 @@ async def test_n1_post_finalize_quarantine_hold_revocation_and_release(
     restored = await store.get_artifact(INSTANCE_ID, target)
     assert restored is not None and restored.status == ArtifactStatus.VERIFIED
 
+    plan2 = build_plan(sample_plan.run_spec, evidence_fixtures, attempt=2)
+    await service.create_plan(plan2, permissions=ALL_PERMISSIONS)
     pem = b"-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n"
     q_art = await upload_artifact(
         service,
@@ -938,6 +941,7 @@ async def test_n1_post_finalize_quarantine_hold_revocation_and_release(
             filename="key.bin",
         ),
         pem,
+        attempt=2,
     )
     assert q_art.status == ArtifactStatus.QUARANTINED
     q_hold = await service.registry.place_hold(

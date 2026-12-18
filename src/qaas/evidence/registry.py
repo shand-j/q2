@@ -5,8 +5,15 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from pydantic import ValidationError
+
 from qaas.contracts.canonical import canonical_sha256, run_spec_sha256
-from qaas.contracts.common import CONTRACT_VERSION, RunStatus, parse_utc_timestamp
+from qaas.contracts.common import (
+    CONTRACT_VERSION,
+    RunStatus,
+    ShardStatus,
+    parse_utc_timestamp,
+)
 from qaas.contracts.models import EvidenceBundle, Proposal
 from qaas.contracts.validation import validate_contract
 from qaas.evidence.completeness import (
@@ -72,8 +79,12 @@ class EvidenceRegistry:
         self.safety_policy = safety_policy or SafetyPolicy()
         self.metrics = metrics
 
-    async def create_plan(self, plan: RunEvidencePlan) -> RunEvidencePlan:
+    async def create_plan(
+        self, plan: RunEvidencePlan, *, instance_id: str | None = None
+    ) -> RunEvidencePlan:
         """Register a run attempt plan after verifying its exact RunSpec digest."""
+        if instance_id is not None and plan.instance_id != instance_id:
+            raise CrossInstanceAccessError("plan instance_id differs from caller")
         actual_digest = run_spec_sha256(plan.run_spec)
         if actual_digest != plan.run_spec_sha256:
             msg = (
@@ -99,9 +110,19 @@ class EvidenceRegistry:
     ) -> None:
         """Record a terminal or incomplete shard outcome for a run attempt."""
         plan = await self._require_plan(instance_id, run_id, attempt)
-        if attempt != plan.attempt:
+        if attempt != plan.attempt or result.attempt != attempt:
             msg = "shard attempt does not match run plan attempt"
             raise EvidenceError(msg, code="attempt_mismatch")
+        if result.shard_id not in {req.shard_id for req in plan.shards}:
+            msg = f"shard '{result.shard_id}' is not declared in the run plan"
+            raise EvidenceError(msg, code="unplanned_shard")
+        if (
+            result.terminal_classification == ShardStatus.PASSED
+            and result.exit_code is not None
+            and result.exit_code != 0
+        ):
+            msg = "passed shard result must have exit_code 0 or null"
+            raise EvidenceError(msg, code="invalid_shard_result")
         with trace_operation(
             "evidence.shard.record",
             attributes={
@@ -213,25 +234,34 @@ class EvidenceRegistry:
                 "artifacts": [
                     item.to_manifest().model_dump(mode="json") for item in verified
                 ],
-                "environment": plan.environment.model_dump(
-                    mode="json", exclude_none=True
-                ),
+                "environment": {
+                    key: value
+                    for key, value in plan.environment.model_dump(mode="json").items()
+                    if not (key in _OPTIONAL_ENV_FIELDS and value is None)
+                },
                 "started_at": plan.started_at,
                 "ended_at": ended_at,
                 "completeness": completeness.model_dump(mode="json"),
             }
-            candidate = EvidenceBundle.model_validate(
-                {**unsigned, "bundle_sha256": "sha256:" + "0" * 64}
-            )
-            bundle_digest = compute_bundle_sha256(candidate)
-            document = bundle_to_wire(
-                candidate.model_copy(update={"bundle_sha256": bundle_digest})
-            )
-            validation = validate_contract("EvidenceBundle", document)
-            if not validation.valid:
-                msg = f"EvidenceBundle failed contract validation: {validation.errors}"
-                raise EvidenceError(msg, code="bundle_contract_invalid")
-            model = EvidenceBundle.model_validate(document)
+            try:
+                candidate = EvidenceBundle.model_validate(
+                    {**unsigned, "bundle_sha256": "sha256:" + "0" * 64}
+                )
+                bundle_digest = compute_bundle_sha256(candidate)
+                document = bundle_to_wire(
+                    candidate.model_copy(update={"bundle_sha256": bundle_digest})
+                )
+                validation = validate_contract("EvidenceBundle", document)
+                if not validation.valid:
+                    msg = (
+                        "EvidenceBundle failed contract validation: "
+                        f"{validation.errors}"
+                    )
+                    raise EvidenceError(msg, code="bundle_contract_invalid")
+                model = EvidenceBundle.model_validate(document)
+            except ValidationError as exc:
+                msg = "EvidenceBundle failed schema validation"
+                raise EvidenceError(msg, code="bundle_contract_invalid") from exc
             record = BundleRecord(
                 evidence_id=evidence_id,
                 instance_id=instance_id,
@@ -240,11 +270,11 @@ class EvidenceRegistry:
                 bundle=document,
                 finalized_at=utc_now(),
             )
-            saved = await self.store.save_bundle(record, results_list)
-            if saved.evidence_id == evidence_id:
-                await self.store.bind_artifacts_to_bundle(
-                    evidence_id, [item.artifact_id for item in verified]
-                )
+            await self.store.save_bundle(
+                record,
+                results_list,
+                artifact_ids=[item.artifact_id for item in verified],
+            )
             self.metrics.completeness_decisions.add(
                 1,
                 {
@@ -378,12 +408,6 @@ class EvidenceRegistry:
         created_by: str,
     ) -> EvidenceHold:
         """Place a legal, quarantine, security, or proposal hold on evidence."""
-        if hold_type == HoldType.QUARANTINE and scope == HoldScope.ARTIFACT:
-            artifact = await self.store.get_artifact(instance_id, target_id)
-            if artifact is not None and artifact.status == ArtifactStatus.VERIFIED:
-                await self.store.update_artifact_status(
-                    instance_id, target_id, ArtifactStatus.QUARANTINED
-                )
         hold = EvidenceHold(
             instance_id=instance_id,
             scope=scope,
@@ -393,15 +417,67 @@ class EvidenceRegistry:
             created_by=created_by,
             created_at=utc_now(),
         )
-        return await self.store.put_hold(hold)
+        stored_hold = await self.store.put_hold(hold)
+        if hold_type == HoldType.QUARANTINE and scope == HoldScope.ARTIFACT:
+            artifact = await self.store.get_artifact(instance_id, target_id)
+            if artifact is not None and artifact.status == ArtifactStatus.VERIFIED:
+                await self.store.update_artifact_status(
+                    instance_id, target_id, ArtifactStatus.QUARANTINED
+                )
+                if artifact.evidence_id is not None:
+                    await self.store.add_defect(
+                        EvidenceDefect(
+                            instance_id=instance_id,
+                            run_id=artifact.run_id,
+                            attempt=artifact.attempt,
+                            evidence_id=artifact.evidence_id,
+                            artifact_id=artifact.artifact_id,
+                            shard_id=artifact.shard_id or None,
+                            defect_type=DefectType.HOLD_PLACED,
+                            severity=DefectSeverity.CRITICAL,
+                            action=DefectAction.QUARANTINED,
+                            detail={
+                                "hold_id": stored_hold.hold_id,
+                                "hold_type": hold_type.value,
+                                "reason": reason,
+                                "qualification_revoked": True,
+                            },
+                            created_at=utc_now(),
+                        )
+                    )
+        return stored_hold
 
     async def release_hold(
         self, *, instance_id: str, hold_id: str, released_by: str
     ) -> EvidenceHold:
         """Release an active hold with audit attribution."""
-        return await self.store.release_hold(
+        released = await self.store.release_hold(
             instance_id, hold_id, released_by=released_by, released_at=utc_now()
         )
+        if (
+            released.scope == HoldScope.ARTIFACT
+            and released.hold_type == HoldType.QUARANTINE
+        ):
+            active_holds = await self.store.list_holds(instance_id, active_only=True)
+            still_held = any(
+                item.scope == HoldScope.ARTIFACT
+                and item.hold_type == HoldType.QUARANTINE
+                and item.target_id == released.target_id
+                for item in active_holds
+            )
+            if not still_held:
+                artifact = await self.store.get_artifact(
+                    instance_id, released.target_id
+                )
+                if (
+                    artifact is not None
+                    and artifact.status == ArtifactStatus.QUARANTINED
+                    and artifact.quarantine_reason is None
+                ):
+                    await self.store.update_artifact_status(
+                        instance_id, artifact.artifact_id, ArtifactStatus.VERIFIED
+                    )
+        return released
 
     async def link_proposal(self, proposal: Proposal) -> None:
         """Bind a Proposal's ``evidence_ids`` to protect them from deletion."""
