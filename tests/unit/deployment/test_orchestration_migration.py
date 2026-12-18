@@ -12,7 +12,9 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from qaas.deployment.migrations import (
     MIGRATIONS_DIR,
@@ -238,3 +240,41 @@ def test_async_sqlite_upgrade_head_creates_orchestration_tables(tmp_path: Path) 
         assert BASELINE_TABLE in inspect(sync_engine).get_table_names()
     finally:
         sync_engine.dispose()
+
+
+def test_offline_postgres_ddl_matches_orm_metadata(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Compile 0002_orchestration for PostgreSQL offline and match ORM DDL."""
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    cfg.attributes["qaas_database_url"] = make_url(
+        "postgresql://qaas@postgres.internal:5432/qaas_app"
+    )
+    command.upgrade(cfg, "head", sql=True)
+    migration_sql = " ".join(capsys.readouterr().out.split())
+
+    dialect = postgresql.dialect()
+    for table_name in sorted(EXPECTED_ORCHESTRATION_TABLES):
+        table = Base.metadata.tables[table_name]
+        orm_create = " ".join(str(CreateTable(table).compile(dialect=dialect)).split())
+        assert f"CREATE TABLE {table_name}" in migration_sql
+        assert f"CREATE TABLE {table_name} ( {orm_create.split('( ', 1)[1]}" in (
+            migration_sql
+        )
+        for index in table.indexes:
+            orm_index = " ".join(
+                str(CreateIndex(index).compile(dialect=dialect)).split()
+            )
+            assert orm_index in migration_sql
+
+    # Portable SQLAlchemy types only: no Postgres-only column types in schema.
+    for table_name in EXPECTED_ORCHESTRATION_TABLES:
+        ddl = " ".join(
+            str(
+                CreateTable(Base.metadata.tables[table_name]).compile(dialect=dialect)
+            ).split()
+        )
+        assert "JSONB" not in ddl
+        assert "UUID" not in ddl
+        assert "TIMESTAMP" not in ddl
