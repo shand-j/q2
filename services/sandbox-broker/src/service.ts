@@ -231,6 +231,11 @@ export class BrokerService {
               : {}),
             endpoint: options.config.railwayEndpoint,
             killGraceMs: options.config.killGraceMs,
+            ...(options.config.execSettleTimeoutMs !== undefined
+              ? { execSettleTimeoutMs: options.config.execSettleTimeoutMs }
+              : {}),
+            destroyTimeoutMs: options.config.destroyTimeoutMs,
+            filesTimeoutMs: options.config.filesTimeoutMs,
           }));
     this.credentials = options.credentials ?? new InMemoryTaskCredentialBroker();
     this.capacity = new CapacityController({

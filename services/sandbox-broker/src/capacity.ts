@@ -91,9 +91,12 @@ export class CapacityController {
     const leaseId = `lease_${this.#counter}`;
     this.#active.set(leaseId, structuredClone(demand));
     queueMicrotask(() => {
-      void run(leaseId).finally(() => {
-        this.release(leaseId);
-      });
+      void Promise.resolve()
+        .then(() => run(leaseId))
+        .then(
+          () => this.release(leaseId),
+          () => this.release(leaseId),
+        );
     });
     return leaseId;
   }

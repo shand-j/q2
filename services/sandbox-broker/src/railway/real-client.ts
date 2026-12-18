@@ -59,6 +59,7 @@ export interface RealRailwayClientOptions {
   execSettleTimeoutMs?: number;
   destroyTimeoutMs?: number;
   destroyPollMs?: number;
+  filesTimeoutMs?: number;
 }
 
 interface GraphQLResponse<T> {
@@ -119,6 +120,7 @@ export class RealRailwayClient implements SandboxClient {
   readonly #execSettleTimeoutMs: number;
   readonly #destroyTimeoutMs: number;
   readonly #destroyPollMs: number;
+  readonly #filesTimeoutMs: number;
   #environmentPromise: Promise<string> | undefined;
   readonly #pendingHandshakes = new Map<string, PendingHandshake>();
 
@@ -153,9 +155,11 @@ export class RealRailwayClient implements SandboxClient {
     this.#WebSocketImpl = options.webSocketImpl ?? globalThis.WebSocket;
     this.#readinessTimeoutMs = options.readinessTimeoutMs ?? 300_000;
     this.#killGraceMs = options.killGraceMs ?? 5_000;
-    this.#execSettleTimeoutMs = options.execSettleTimeoutMs ?? 10_000;
+    this.#execSettleTimeoutMs =
+      options.execSettleTimeoutMs ?? Math.min(this.#killGraceMs, 5_000);
     this.#destroyTimeoutMs = options.destroyTimeoutMs ?? 15_000;
     this.#destroyPollMs = options.destroyPollMs ?? 250;
+    this.#filesTimeoutMs = options.filesTimeoutMs ?? 30_000;
   }
 
   async #resolveEnvironmentId(): Promise<string> {
@@ -477,6 +481,10 @@ export class RealRailwayClient implements SandboxClient {
 
   get destroyPollMs(): number {
     return this.#destroyPollMs;
+  }
+
+  get filesTimeoutMs(): number {
+    return this.#filesTimeoutMs;
   }
 }
 
@@ -921,18 +929,31 @@ class RealSandboxHandle implements SandboxHandleLike {
     const WS = this.#client.WebSocketCtor;
     const ws = new WS(this.#client._wsEndpoint("files"), [SHELL_SUBPROTOCOL, watch.protocol, jwt]);
     ws.binaryType = "arraybuffer";
+    const timeoutMs = this.#client.filesTimeoutMs;
     try {
       await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          try {
+            ws.close(1000, "");
+          } catch {
+            // already closed
+          }
+          reject(new RailwayConnectionError(`Files WebSocket open timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref();
         ws.onopen = () => {
+          clearTimeout(timer);
           watch.dispose();
           resolve();
         };
         ws.onclose = (event: { code: number; reason: string }) => {
+          clearTimeout(timer);
           const limited = watch.rateLimit();
           watch.dispose();
           reject(limited ?? new RailwayConnectionError(`Files WebSocket closed before open (${event.code})`));
         };
         ws.onerror = () => {
+          clearTimeout(timer);
           const limited = watch.rateLimit();
           watch.dispose();
           reject(limited ?? new RailwayConnectionError("Files WebSocket failed before open"));
@@ -943,11 +964,17 @@ class RealSandboxHandle implements SandboxHandleLike {
         const id = String(nextId);
         nextId = nextId >= 65535 ? 1 : nextId + 1;
         return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            ws.removeEventListener("message", onMessage);
+            reject(new RailwayConnectionError(`Files RPC ${type} timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          timer.unref();
           const onMessage = (event: MessageEvent): void => {
             if (typeof event.data !== "string") return;
             try {
               const frame = JSON.parse(event.data) as { id?: string; type?: string; data?: unknown };
               if (frame.id !== id) return;
+              clearTimeout(timer);
               ws.removeEventListener("message", onMessage);
               if (frame.type === "error") {
                 reject(new RailwayConnectionError(`Remote files error: ${JSON.stringify(frame.data)}`));
@@ -955,7 +982,9 @@ class RealSandboxHandle implements SandboxHandleLike {
                 resolve(frame.data);
               }
             } catch {
-              // ignore malformed frame
+              clearTimeout(timer);
+              ws.removeEventListener("message", onMessage);
+              reject(new RailwayConnectionError(`Malformed files ${type} response frame`));
             }
           };
           ws.addEventListener("message", onMessage);
@@ -982,7 +1011,14 @@ class RealSandboxHandle implements SandboxHandleLike {
     await this.#withFiles("files:read", (_call, ws) => {
       return new Promise<void>((resolve, reject) => {
         const id = "1";
+        const timeoutMs = this.#client.filesTimeoutMs;
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new RailwayConnectionError(`File read timed out after ${timeoutMs}ms: ${path}`));
+        }, timeoutMs);
+        timer.unref();
         const cleanup = (): void => {
+          clearTimeout(timer);
           ws.removeEventListener("message", onMessage);
           ws.removeEventListener("close", onClose);
         };
@@ -1065,6 +1101,7 @@ class RealSandboxHandle implements SandboxHandleLike {
     ws.binaryType = "arraybuffer";
     let received = 0;
     let ended = false;
+    let idleTimer: NodeJS.Timeout | undefined;
     const closeWs = (): void => {
       if (ws.readyState === 3) return;
       try {
@@ -1073,21 +1110,32 @@ class RealSandboxHandle implements SandboxHandleLike {
         // already closed
       }
     };
+    const idleMs = this.#client.filesTimeoutMs;
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
+        const armIdle = (): void => {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            fail(new RailwayConnectionError(`File stream idle timeout after ${idleMs}ms: ${path}`));
+          }, idleMs);
+          idleTimer.unref();
+        };
         const fail = (error: unknown): void => {
           if (ended) return;
           ended = true;
+          if (idleTimer) clearTimeout(idleTimer);
           watch.dispose();
           closeWs();
           controller.error(error);
         };
+        armIdle();
         ws.onopen = () => {
           watch.dispose();
           ws.send(JSON.stringify({ type: "read", id: "1", data: { path, offset: 0, length: limit } }));
         };
         ws.onmessage = (event: MessageEvent) => {
           if (ended) return;
+          armIdle();
           if (event.data instanceof ArrayBuffer) {
             if (event.data.byteLength < 12) return;
             const view = new DataView(event.data);
@@ -1100,6 +1148,7 @@ class RealSandboxHandle implements SandboxHandleLike {
             }
             if (frameType === FILES_READ_END || received >= limit) {
               ended = true;
+              if (idleTimer) clearTimeout(idleTimer);
               watch.dispose();
               closeWs();
               controller.close();
@@ -1132,6 +1181,7 @@ class RealSandboxHandle implements SandboxHandleLike {
       },
       cancel: () => {
         ended = true;
+        if (idleTimer) clearTimeout(idleTimer);
         watch.dispose();
         closeWs();
       },

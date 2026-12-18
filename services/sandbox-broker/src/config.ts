@@ -50,6 +50,9 @@ export interface BrokerConfig {
   allowPrivateNetwork: boolean;
   defaultRegion: string | undefined;
   killGraceMs: number;
+  execSettleTimeoutMs?: number;
+  destroyTimeoutMs: number;
+  filesTimeoutMs: number;
   artifactMaxBytes: number;
   logMaxChunks: number;
   fakeScenarios?: FakeScenario[];
@@ -360,6 +363,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowPrivateNetwork: parseBoolEnv(env, "BROKER_ALLOW_PRIVATE_NETWORK") === true,
     defaultRegion: optionalNonEmpty(env, "BROKER_DEFAULT_REGION"),
     killGraceMs: parseIntEnv(env, "BROKER_KILL_GRACE_MS", 5000, 50, 60000),
+    ...(env["BROKER_EXEC_SETTLE_TIMEOUT_MS"]?.trim()
+      ? { execSettleTimeoutMs: parseIntEnv(env, "BROKER_EXEC_SETTLE_TIMEOUT_MS", 5000, 50, 120000) }
+      : {}),
+    destroyTimeoutMs: parseIntEnv(env, "BROKER_DESTROY_TIMEOUT_MS", 15000, 500, 120000),
+    filesTimeoutMs: parseIntEnv(env, "BROKER_FILES_TIMEOUT_MS", 30000, 500, 300000),
     artifactMaxBytes: parseIntEnv(env, "BROKER_ARTIFACT_MAX_BYTES", 64 * 1024 * 1024, 1024, 1024 * 1024 * 1024),
     logMaxChunks: parseIntEnv(env, "BROKER_LOG_MAX_CHUNKS", 4000, 16, 100000),
     ...(isFakeMode && !productionMode && env["BROKER_FAKE_SCENARIOS_JSON"]

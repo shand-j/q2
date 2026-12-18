@@ -319,16 +319,13 @@ export class FakeRailwayClient implements SandboxClient {
       const scenario = this.#scenarioQueue[0];
       if (scenario?.kind === "bootstrap_failure") {
         this.#scenarioQueue.shift();
-        return FakeExecHandle.completed(
-          {
-            exitCode: 78,
-            stdout: "",
-            stderr: "qaas-bootstrap: no packet filter available\n",
-            truncated: false,
-            timedOut: false,
-          },
-          options,
-        );
+        return FakeExecHandle.completed({
+          exitCode: 78,
+          stdout: "",
+          stderr: "qaas-bootstrap: no packet filter available\n",
+          truncated: false,
+          timedOut: false,
+        });
       }
       const applyBootstrap = (): ExecResult => {
         record.bootstrapped = true;
@@ -359,7 +356,7 @@ export class FakeRailwayClient implements SandboxClient {
         const delayMs = scenario.bootstrapDelayMs;
         return FakeExecHandle.delayed(delayMs, applyBootstrap, options);
       }
-      return FakeExecHandle.completed(applyBootstrap(), options);
+      return FakeExecHandle.completed(applyBootstrap());
     }
     if (command.includes("# qaas-egress-denial-probe-v1")) {
       const denials = record.files.get("/qaas/out/egress-denials.json");
@@ -811,26 +808,23 @@ export class FakeExecHandle implements ExecHandleLike {
     });
   }
 
-  static completed(result: ExecResult, options?: ExecOptions): FakeExecHandle {
-    if (options?.signal?.aborted) {
-      return new FakeExecHandle({ promise: Promise.reject(options.signal.reason) });
-    }
+  static completed(result: ExecResult): FakeExecHandle {
     return new FakeExecHandle({ promise: Promise.resolve(result) });
   }
 
   static delayed(delayMs: number, produce: () => ExecResult, options?: ExecOptions): FakeExecHandle {
-    const promise = new Promise<ExecResult>((resolve, reject) => {
+    const promise = new Promise<ExecResult>((resolve) => {
+      const finish = (aborted: boolean): void => {
+        const result = produce();
+        resolve(aborted ? { ...result, exitCode: 137 } : result);
+      };
       const timer = setTimeout(() => {
         options?.signal?.removeEventListener("abort", onAbort);
-        if (options?.signal?.aborted) {
-          reject(options.signal.reason);
-          return;
-        }
-        resolve(produce());
+        finish(options?.signal?.aborted === true);
       }, delayMs);
       const onAbort = (): void => {
         clearTimeout(timer);
-        reject(options?.signal?.reason);
+        finish(true);
       };
       options?.signal?.addEventListener("abort", onAbort, { once: true });
     });
