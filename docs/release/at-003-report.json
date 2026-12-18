@@ -208,6 +208,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
           "outcome": "passed"
         },
@@ -237,7 +241,7 @@
         }
       ],
       "failed": 0,
-      "passed": 24,
+      "passed": 25,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -258,6 +262,7 @@
         "tests/unit/orchestration/test_broker_provider.py::test_start_dispatch_error_classification[timeout-unknown-unknown-False]",
         "tests/unit/orchestration/test_broker_provider.py::test_unknown_outcome_reconcile_uses_original_identity",
         "tests/unit/orchestration/test_broker_provider.py::test_wait_command_stopped_timeout_and_missing_handles",
+        "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
         "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
         "tests/unit/orchestration/test_review_regressions.py::test_r2b1_multi_shard_reconcile_waits_for_siblings_and_finalize",
         "tests/unit/orchestration/test_review_regressions.py::test_r2b1_reconcile_with_failed_sibling_never_promotes_to_proposed",
@@ -520,6 +525,14 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_explicit_run_cancellation_cancels_broker_and_converges",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
           "outcome": "passed"
         },
@@ -609,13 +622,15 @@
         }
       ],
       "failed": 0,
-      "passed": 25,
+      "passed": 27,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/orchestration/test_at_003_05_cancellation_cleanup.py::test_cancellation_stops_shards_terminates_work_and_leaves_zero_orphans",
         "tests/unit/orchestration/test_at_003_05_cancellation_cleanup.py::test_unauthorized_and_cross_instance_cancellation_rejected",
         "tests/unit/orchestration/test_broker_provider.py::test_cancel_and_terminate_resolve_original_identity_after_worker_restart",
+        "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_explicit_run_cancellation_cancels_broker_and_converges",
+        "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
         "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
         "tests/unit/orchestration/test_review_regressions.py::test_cancel_dormant_run_succeeds_and_cleans_up",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
