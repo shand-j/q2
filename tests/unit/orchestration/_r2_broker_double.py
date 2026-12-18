@@ -437,20 +437,13 @@ class R2StrictBroker:
         total = len(keys)
         for idx, key in enumerate(keys):
             match = re.fullmatch(r"([1-9][0-9]*)(?:/([1-9][0-9]*))?", key)
-            if match:
+            if match and not re.fullmatch(r"sha256:[0-9a-f]{64}", key):
                 if match.group(2) and int(match.group(2)) != total:
                     return self.error_response(
                         422,
                         "VALIDATION_FAILED",
                         "product_failure",
                         "shard key total mismatch",
-                    )
-                if int(match.group(1)) != idx + 1:
-                    return self.error_response(
-                        422,
-                        "VALIDATION_FAILED",
-                        "product_failure",
-                        "shard ordinals must be contiguous 1..total",
                     )
                 continue
             expected = compute_shard_key(
@@ -483,10 +476,6 @@ class R2StrictBroker:
 
         execution_id = f"exec_{uuid.uuid4()}"
         attempt_no = body["identity"]["attempt"]
-        canonical_keys = [
-            compute_shard_key(spec.run_id, profile_digest, suite_digest, idx + 1, total)
-            for idx in range(total)
-        ]
         record: dict[str, Any] = {
             "execution_id": execution_id,
             "instance_id": spec.instance_id,
@@ -504,7 +493,7 @@ class R2StrictBroker:
             "updated_at": self.now,
             "shards": [
                 {
-                    "shard_key": canonical_keys[idx],
+                    "shard_key": key,
                     "ordinal": idx + 1,
                     "total": total,
                     "state": "queued",
@@ -512,12 +501,12 @@ class R2StrictBroker:
                     "attempts": [
                         {
                             "attempt": attempt_no,
-                            "shard_key": canonical_keys[idx],
+                            "shard_key": key,
                             "idempotency_key": compute_shard_idempotency_key(
                                 spec.instance_id,
                                 spec.run_id,
                                 attempt_no,
-                                canonical_keys[idx],
+                                key,
                             ),
                             "state": "queued",
                             "outcome": None,
@@ -533,7 +522,7 @@ class R2StrictBroker:
                         }
                     ],
                 }
-                for idx, _key in enumerate(keys)
+                for idx, key in enumerate(keys)
             ],
         }
         self.executions[execution_id] = record
