@@ -221,8 +221,10 @@ write_result() {
   : "${STDOUT_CAPTURED_BYTES:=0}" "${STDERR_CAPTURED_BYTES:=0}" "${STDOUT_FULL_BYTES:=0}" "${STDERR_FULL_BYTES:=0}"
 
   TIMED_OUT=0
-  if [ "$CANCELLED" -eq 0 ] && [ -f "$TIMEOUT_FLAG" ]; then
-    TIMED_OUT=1
+  if [ "$CANCELLED" -eq 0 ] && [ "${TIMEOUT_SEC:-0}" -gt 0 ] 2>/dev/null; then
+    if [ "$CHILD_RC" -eq 124 ] || [ -f "$TIMEOUT_FLAG" ]; then
+      TIMED_OUT=1
+    fi
   fi
 
   TRUNCATED=0

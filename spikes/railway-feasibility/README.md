@@ -117,6 +117,19 @@ npm run probe -- --json results/live-report.json
   `curl`/`wget` nor `iptables` (Railway injects `/usr/local/bin/nft`). Egress probes use `python3`
   (`urllib`/`socket`) plus `nft`, `unshare`, and `mount` so denials never false-pass on
   `command not found` (`rc=127`).
+- **PRIVATE mode DNS & approved private targets:** `PRIVATE` sandboxes resolve `*.railway.internal`
+  via `nameserver fd12::10` (IPv6 ULA, on `eth0`), and Railway's private fabric routes to deployed
+  services rather than peer sandbox `eth0` IPs. `bootstrap-runner.sh` resolves
+  `QAAS_BOOTSTRAP_ALLOW_TCP` as trusted root **before** applying `policy drop`, then inserts the
+  resolved `(ip, port)` tuples idempotently and pins `/etc/hosts`. With `preservePlatformAgent`,
+  the `meta skuid 0` rule precedes the IPv6 ULA reject so `rlwy-init` DNS/control stays healthy.
+- **Representative browser image (`SPIKE-11`):** `mcr.microsoft.com/playwright:v1.49.1-noble` ships
+  browser binaries (`/ms-playwright/chromium-*/chrome-linux/chrome`) without the `playwright` npm
+  package on Node's resolution path. The probe drives the pinned Chromium binary directly
+  (`--headless --no-sandbox --disable-dev-shm-usage --virtual-time-budget=1000 --dump-dom`) against a
+  synthetic `/tmp/pw-probe.html` page and asserts both `<title>synthetic-ok</title>` and JS-rendered
+  `pw-js-42` (Chromium's inner sandbox is disabled because `max_user_namespaces=0` and
+  `no_new_privs=1` already confine it inside the disposable microVM).
 
 ## Safety boundary
 

@@ -114,7 +114,8 @@ export async function runSpike11(ctx: ProbeContext): Promise<CheckResult> {
         [
           "chrome=$(ls -d /ms-playwright/chromium-*/chrome-linux/chrome 2>/dev/null | sort -V | tail -1)",
           '[ -n "$chrome" ] && [ -x "$chrome" ] || { echo "pinned chromium binary missing" >&2; exit 1; }',
-          'exec "$chrome" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom \'data:text/html,<title>synthetic-ok</title><div id=r></div><script>document.getElementById("r").textContent="pw-js-"+(6*7)</script>\'',
+          "printf '%s\\n' '<title>synthetic-ok</title><div id=r></div><script>document.getElementById(\"r\").textContent=\"pw-js-\"+(6*7)</script>' > /tmp/pw-probe.html",
+          'exec "$chrome" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --virtual-time-budget=1000 --dump-dom file:///tmp/pw-probe.html',
         ].join("; "),
       ], { timeoutSec: 45, env: { QAAS_READONLY_PATHS: "" } });
       representative.push({ workload: "playwright-chromium", exitCode: pwRun.exitCode, createMs: pw.createMs, execMs: pwRun.durationMs, output: pwRun.stdout.trim().slice(-200), stderrTail: pwRun.stderr.trim().slice(-200) });
