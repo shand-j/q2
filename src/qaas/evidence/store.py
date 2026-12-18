@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from typing import Any, Protocol, cast, runtime_checkable
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -73,7 +75,7 @@ class RestoreRollback:
     artifact_ids: tuple[str, ...] = ()
     rebound_artifact_ids: tuple[str, ...] = ()
     hold_ids: tuple[str, ...] = ()
-    proposal_ids: tuple[str, ...] = ()
+    proposal_links: tuple[tuple[str, str], ...] = ()
     defect_ids: tuple[str, ...] = ()
     retention_decision_ids: tuple[str, ...] = ()
 
@@ -342,14 +344,35 @@ def _check_spec_against_artifact(
         existing.run_id != session.run_id
         or existing.attempt != session.attempt
         or existing.shard_id != session.shard_id
-        or existing.digest != session.spec.digest
-        or existing.size_bytes != session.spec.size_bytes
+        or existing.declared_digest != session.spec.digest
+        or (
+            existing.digest == existing.declared_digest
+            and existing.size_bytes != session.spec.size_bytes
+        )
     ):
         msg = (
             f"artifact {session.spec.artifact_id} already exists for a different "
-            "run, attempt, shard, size, or digest"
+            "run, attempt, shard, declared digest, or size"
         )
         raise UploadConflictError(msg)
+
+
+def _canonical_field_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return _utc(value).isoformat()
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Mapping):
+        return {str(key): _canonical_field_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_field_value(item) for item in value]
+    return value
+
+
+def _records_field_identical(left: Any, right: Any) -> bool:
+    left_data = left.model_dump() if hasattr(left, "model_dump") else left
+    right_data = right.model_dump() if hasattr(right, "model_dump") else right
+    return bool(_canonical_field_value(left_data) == _canonical_field_value(right_data))
 
 
 def _check_reupload_compatible(
@@ -404,6 +427,11 @@ class InMemoryEvidenceStore:
                         "cannot replace evidence plan for an already finalized attempt"
                     )
                     raise EvidenceImmutableError(msg)
+                return
+            existing_plan = self._plans.get(key)
+            if existing_plan is not None and _records_field_identical(
+                existing_plan, plan
+            ):
                 return
             self._plans[key] = plan
 
@@ -628,11 +656,12 @@ class InMemoryEvidenceStore:
     async def bind_artifacts_to_bundle(
         self, evidence_id: str, artifact_ids: Sequence[str]
     ) -> None:
-        """Bind same-attempt artifacts to a finalized bundle."""
+        """Bind same-attempt artifacts to a finalized bundle atomically."""
         async with self._lock:
             record = self._bundles.get(evidence_id)
             if record is None:
                 raise EvidenceNotFoundError(f"bundle {evidence_id} not found")
+            staged: list[tuple[str, StoredArtifact]] = []
             for artifact_id in dict.fromkeys(artifact_ids):
                 artifact = self._artifacts.get(artifact_id)
                 if (
@@ -648,9 +677,14 @@ class InMemoryEvidenceStore:
                     raise EvidenceImmutableError(
                         "artifact is already bound to another bundle"
                     )
-                self._artifacts[artifact_id] = artifact.model_copy(
-                    update={"evidence_id": evidence_id}
+                staged.append(
+                    (
+                        artifact_id,
+                        artifact.model_copy(update={"evidence_id": evidence_id}),
+                    )
                 )
+            for artifact_id, updated in staged:
+                self._artifacts[artifact_id] = updated
 
     async def save_bundle(
         self,
@@ -723,8 +757,20 @@ class InMemoryEvidenceStore:
             return self._bundles.get(evidence_id) if evidence_id else None
 
     async def add_defect(self, defect: EvidenceDefect) -> None:
-        """Append a defect audit record."""
+        """Append a defect audit record, skipping exact-identical repeats."""
         async with self._lock:
+            for existing in self._defects:
+                if existing.defect_id == defect.defect_id:
+                    if existing.instance_id != defect.instance_id:
+                        raise CrossInstanceAccessError(
+                            "defect_id belongs to another instance"
+                        )
+                    if not _records_field_identical(existing, defect):
+                        raise EvidenceImmutableError(
+                            f"defect {defect.defect_id} already exists with "
+                            "different content"
+                        )
+                    return
             self._defects.append(defect)
 
     async def list_defects(
@@ -762,6 +808,8 @@ class InMemoryEvidenceStore:
             hold = self._holds.get(hold_id)
             if hold is None or hold.instance_id != instance_id:
                 raise EvidenceNotFoundError(f"hold {hold_id} not found")
+            if not hold.active:
+                return hold
             released = hold.model_copy(
                 update={
                     "active": False,
@@ -786,7 +834,13 @@ class InMemoryEvidenceStore:
     async def link_proposal(self, ref: ProposalEvidenceRef) -> None:
         """Link a proposal to a bundle."""
         async with self._lock:
-            self._proposals[(ref.proposal_id, ref.evidence_id)] = ref
+            key = (ref.proposal_id, ref.evidence_id)
+            existing = self._proposals.get(key)
+            if existing is not None and existing.instance_id != ref.instance_id:
+                raise CrossInstanceAccessError(
+                    "proposal reference belongs to another instance"
+                )
+            self._proposals[key] = ref
 
     async def list_proposal_refs(
         self, instance_id: str, *, evidence_id: str | None = None
@@ -801,8 +855,20 @@ class InMemoryEvidenceStore:
             ]
 
     async def add_retention_decision(self, decision: RetentionDecision) -> None:
-        """Append a retention decision."""
+        """Append a retention decision, skipping exact-identical repeats."""
         async with self._lock:
+            for existing in self._retention:
+                if existing.decision_id == decision.decision_id:
+                    if existing.instance_id != decision.instance_id:
+                        raise CrossInstanceAccessError(
+                            "retention decision_id belongs to another instance"
+                        )
+                    if not _records_field_identical(existing, decision):
+                        raise EvidenceImmutableError(
+                            f"retention decision {decision.decision_id} already "
+                            "exists with different content"
+                        )
+                    return
             self._retention.append(decision)
 
     async def list_retention_decisions(
@@ -859,13 +925,10 @@ class InMemoryEvidenceStore:
                 hold = self._holds.get(hold_id)
                 if hold is not None and hold.instance_id == rollback.instance_id:
                     self._holds.pop(hold_id, None)
-            for prop_key in list(self._proposals):
-                ref = self._proposals[prop_key]
-                if (
-                    ref.instance_id == rollback.instance_id
-                    and ref.proposal_id in rollback.proposal_ids
-                ):
-                    self._proposals.pop(prop_key, None)
+            for pair in rollback.proposal_links:
+                ref = self._proposals.get(pair)
+                if ref is not None and ref.instance_id == rollback.instance_id:
+                    self._proposals.pop(pair, None)
             self._defects = [
                 item
                 for item in self._defects
@@ -962,6 +1025,35 @@ def _check_hold_compatible(existing: EvidenceHold, candidate: EvidenceHold) -> N
         raise EvidenceImmutableError(msg)
 
 
+def _defect_from_row(row: EvidenceDefectRow) -> EvidenceDefect:
+    return EvidenceDefect(
+        defect_id=row.defect_id,
+        instance_id=row.instance_id,
+        run_id=row.run_id,
+        attempt=row.attempt,
+        evidence_id=row.evidence_id,
+        artifact_id=row.artifact_id,
+        shard_id=row.shard_id,
+        defect_type=DefectType(row.defect_type),
+        severity=DefectSeverity(row.severity),
+        action=DefectAction(row.action),
+        detail=row.detail,
+        created_at=_utc(row.created_at),
+    )
+
+
+def _retention_from_row(row: EvidenceRetentionEventRow) -> RetentionDecision:
+    return RetentionDecision(
+        decision_id=row.event_id,
+        artifact_id=row.artifact_id,
+        instance_id=row.instance_id,
+        action=RetentionAction(row.action),
+        reason=row.reason,
+        policy=row.policy,
+        evaluated_at=_utc(row.created_at),
+    )
+
+
 def _artifact_from_row(row: EvidenceArtifactRow) -> StoredArtifact:
     return StoredArtifact(
         artifact_id=row.artifact_id,
@@ -1000,11 +1092,30 @@ class SqlAlchemyEvidenceStore:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         """Initialize with an async session factory."""
         self._sessions = session_factory
+        factory_kw = getattr(session_factory, "kw", None)
+        bind = factory_kw.get("bind") if isinstance(factory_kw, dict) else None
+        self._is_sqlite = (
+            getattr(getattr(bind, "dialect", None), "name", None) == "sqlite"
+        )
+        self._sqlite_write_lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def _sqlite_lock_guard(self) -> AsyncIterator[None]:
+        if self._is_sqlite:
+            async with self._sqlite_write_lock:
+                yield
+        else:
+            yield
+
+    @asynccontextmanager
+    async def _write_tx(self) -> AsyncIterator[AsyncSession]:
+        async with self._sqlite_lock_guard(), self._sessions.begin() as session:
+            yield session
 
     async def upsert_plan(self, plan: RunEvidencePlan) -> None:
         """Insert or update an unfinalized run plan."""
         now = datetime.now(UTC)
-        async with self._sessions.begin() as session:
+        async with self._write_tx() as session:
             existing_bundle = await session.scalar(
                 select(EvidenceBundleRow.evidence_id).where(
                     EvidenceBundleRow.instance_id == plan.instance_id,
@@ -1035,6 +1146,8 @@ class SqlAlchemyEvidenceStore:
                     "run attempt already exists under another instance"
                 )
             else:
+                if _records_field_identical(_plan_from_row(row), plan):
+                    return
                 staged = (
                     row.plan.get("shard_results")
                     if isinstance(row.plan, dict)
@@ -1063,7 +1176,7 @@ class SqlAlchemyEvidenceStore:
         if result.attempt != attempt:
             msg = "shard result attempt does not match run attempt"
             raise UploadConflictError(msg)
-        async with self._sessions.begin() as session:
+        async with self._write_tx() as session:
             row = await session.get(EvidenceRunRow, (run_id, attempt))
             if row is None or row.instance_id != instance_id:
                 raise EvidenceNotFoundError("run evidence plan not found")
@@ -1087,7 +1200,7 @@ class SqlAlchemyEvidenceStore:
 
     async def create_upload(self, session: UploadSession) -> tuple[UploadSession, bool]:
         """Insert a resumable upload idempotently."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             existing = await db.scalar(
                 select(EvidenceUploadRow).where(
                     EvidenceUploadRow.instance_id == session.instance_id,
@@ -1175,7 +1288,7 @@ class SqlAlchemyEvidenceStore:
         self, session: UploadSession, *, expected_version: datetime | None = None
     ) -> None:
         """Update upload progress with optimistic version checking."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             stmt = (
                 update(EvidenceUploadRow)
                 .where(EvidenceUploadRow.upload_id == session.upload_id)
@@ -1198,7 +1311,7 @@ class SqlAlchemyEvidenceStore:
         self, upload_id: str, part: UploadPartRecord, *, retry_delta: int = 0
     ) -> tuple[bool, int]:
         """Atomically append a part and bump progress/retry in one transaction."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             upload = await db.get(EvidenceUploadRow, upload_id, with_for_update=True)
             if upload is None:
                 raise EvidenceNotFoundError(f"upload {upload_id} not found")
@@ -1270,7 +1383,7 @@ class SqlAlchemyEvidenceStore:
 
     async def delete_upload_parts(self, upload_id: str) -> list[str]:
         """Delete staging part rows and return their blob keys."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             rows = await db.scalars(
                 select(EvidenceUploadPartRow).where(
                     EvidenceUploadPartRow.upload_id == upload_id
@@ -1286,7 +1399,16 @@ class SqlAlchemyEvidenceStore:
 
     async def put_artifact(self, artifact: StoredArtifact) -> StoredArtifact:
         """Insert an artifact or return the existing identical logical record."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
+            await db.scalar(
+                select(EvidenceRunRow)
+                .where(
+                    EvidenceRunRow.instance_id == artifact.instance_id,
+                    EvidenceRunRow.run_id == artifact.run_id,
+                    EvidenceRunRow.attempt == artifact.attempt,
+                )
+                .with_for_update()
+            )
             existing = await db.scalar(
                 select(EvidenceArtifactRow).where(
                     EvidenceArtifactRow.instance_id == artifact.instance_id,
@@ -1398,7 +1520,7 @@ class SqlAlchemyEvidenceStore:
         deleted_at: datetime | None = None,
     ) -> None:
         """Update artifact lifecycle status."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             result = cast(
                 "CursorResult[Any]",
                 await db.execute(
@@ -1420,14 +1542,38 @@ class SqlAlchemyEvidenceStore:
     async def bind_artifacts_to_bundle(
         self, evidence_id: str, artifact_ids: Sequence[str]
     ) -> None:
-        """Bind same-attempt artifacts to a finalized bundle."""
+        """Bind same-attempt artifacts to a finalized bundle under the run lock."""
         unique_ids = list(dict.fromkeys(artifact_ids))
-        if not unique_ids:
-            return
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             bundle = await db.get(EvidenceBundleRow, evidence_id)
             if bundle is None:
                 raise EvidenceNotFoundError(f"bundle {evidence_id} not found")
+            await db.scalar(
+                select(EvidenceRunRow)
+                .where(
+                    EvidenceRunRow.instance_id == bundle.instance_id,
+                    EvidenceRunRow.run_id == bundle.run_id,
+                    EvidenceRunRow.attempt == bundle.attempt,
+                )
+                .with_for_update()
+            )
+            if not unique_ids:
+                return
+            for artifact_id in unique_ids:
+                art_row = await db.get(EvidenceArtifactRow, artifact_id)
+                if (
+                    art_row is None
+                    or art_row.instance_id != bundle.instance_id
+                    or art_row.run_id != bundle.run_id
+                    or art_row.attempt != bundle.attempt
+                ):
+                    raise CrossInstanceAccessError(
+                        "bundle binding references a foreign or missing artifact"
+                    )
+                if art_row.evidence_id not in (None, evidence_id):
+                    raise EvidenceImmutableError(
+                        "artifact is already bound to another bundle"
+                    )
             result = cast(
                 "CursorResult[Any]",
                 await db.execute(
@@ -1437,16 +1583,16 @@ class SqlAlchemyEvidenceStore:
                         EvidenceArtifactRow.instance_id == bundle.instance_id,
                         EvidenceArtifactRow.run_id == bundle.run_id,
                         EvidenceArtifactRow.attempt == bundle.attempt,
-                        EvidenceArtifactRow.evidence_id.in_((None, evidence_id)),
+                        or_(
+                            EvidenceArtifactRow.evidence_id.is_(None),
+                            EvidenceArtifactRow.evidence_id == evidence_id,
+                        ),
                     )
                     .values(evidence_id=evidence_id)
                 ),
             )
             if result.rowcount != len(unique_ids):
-                raise CrossInstanceAccessError(
-                    "bundle binding references a foreign, missing, or already-bound "
-                    "artifact"
-                )
+                raise EvidenceImmutableError("concurrent bundle binding conflict")
 
     async def save_bundle(
         self,
@@ -1456,7 +1602,16 @@ class SqlAlchemyEvidenceStore:
         artifact_ids: Sequence[str] = (),
     ) -> BundleRecord:
         """Persist an immutable EvidenceBundle, shards, and bindings in one tx."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
+            await db.scalar(
+                select(EvidenceRunRow)
+                .where(
+                    EvidenceRunRow.instance_id == record.instance_id,
+                    EvidenceRunRow.run_id == record.run_id,
+                    EvidenceRunRow.attempt == record.attempt,
+                )
+                .with_for_update()
+            )
             existing = await db.scalar(
                 select(EvidenceBundleRow).where(
                     EvidenceBundleRow.instance_id == record.instance_id,
@@ -1535,6 +1690,12 @@ class SqlAlchemyEvidenceStore:
                         runner_identity=shard.runner_identity,
                     )
                 )
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                raise EvidenceImmutableError(
+                    "concurrent bundle finalization conflict"
+                ) from exc
             for art_row in to_bind:
                 art_row.evidence_id = record.evidence_id
             try:
@@ -1586,8 +1747,24 @@ class SqlAlchemyEvidenceStore:
             )
 
     async def add_defect(self, defect: EvidenceDefect) -> None:
-        """Append a defect audit record."""
-        async with self._sessions.begin() as db:
+        """Append a defect audit record, skipping exact-identical repeats."""
+        async with self._write_tx() as db:
+            existing = await db.scalar(
+                select(EvidenceDefectRow).where(
+                    EvidenceDefectRow.defect_id == defect.defect_id
+                )
+            )
+            if existing is not None:
+                if existing.instance_id != defect.instance_id:
+                    raise CrossInstanceAccessError(
+                        "defect_id belongs to another instance"
+                    )
+                if not _records_field_identical(_defect_from_row(existing), defect):
+                    raise EvidenceImmutableError(
+                        f"defect {defect.defect_id} already exists with "
+                        "different content"
+                    )
+                return
             db.add(
                 EvidenceDefectRow(
                     defect_id=defect.defect_id,
@@ -1604,6 +1781,7 @@ class SqlAlchemyEvidenceStore:
                     created_at=defect.created_at,
                 )
             )
+            await db.flush()
 
     async def list_defects(
         self,
@@ -1622,27 +1800,11 @@ class SqlAlchemyEvidenceStore:
             if evidence_id is not None:
                 stmt = stmt.where(EvidenceDefectRow.evidence_id == evidence_id)
             rows = await db.scalars(stmt.order_by(EvidenceDefectRow.created_at))
-            return [
-                EvidenceDefect(
-                    defect_id=row.defect_id,
-                    instance_id=row.instance_id,
-                    run_id=row.run_id,
-                    attempt=row.attempt,
-                    evidence_id=row.evidence_id,
-                    artifact_id=row.artifact_id,
-                    shard_id=row.shard_id,
-                    defect_type=DefectType(row.defect_type),
-                    severity=DefectSeverity(row.severity),
-                    action=DefectAction(row.action),
-                    detail=row.detail,
-                    created_at=_utc(row.created_at),
-                )
-                for row in rows
-            ]
+            return [_defect_from_row(row) for row in rows]
 
     async def put_hold(self, hold: EvidenceHold) -> EvidenceHold:
         """Create a hold idempotently; existing holds cannot be altered or released."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             row = await db.get(EvidenceHoldRow, hold.hold_id)
             if row is None:
                 db.add(
@@ -1668,11 +1830,13 @@ class SqlAlchemyEvidenceStore:
     async def release_hold(
         self, instance_id: str, hold_id: str, *, released_by: str, released_at: datetime
     ) -> EvidenceHold:
-        """Release a hold with attribution."""
-        async with self._sessions.begin() as db:
+        """Release a hold with attribution, idempotently when already released."""
+        async with self._write_tx() as db:
             row = await db.get(EvidenceHoldRow, hold_id)
             if row is None or row.instance_id != instance_id:
                 raise EvidenceNotFoundError(f"hold {hold_id} not found")
+            if not row.active:
+                return _hold_from_row(row)
             row.active = False
             row.released_by = released_by
             row.released_at = released_at
@@ -1720,7 +1884,7 @@ class SqlAlchemyEvidenceStore:
 
     async def link_proposal(self, ref: ProposalEvidenceRef) -> None:
         """Link a proposal to a bundle."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             row = await db.get(
                 EvidenceProposalRefRow, (ref.proposal_id, ref.evidence_id)
             )
@@ -1733,6 +1897,10 @@ class SqlAlchemyEvidenceStore:
                         proposal_status=ref.proposal_status,
                         updated_at=ref.updated_at,
                     )
+                )
+            elif row.instance_id != ref.instance_id:
+                raise CrossInstanceAccessError(
+                    "proposal reference belongs to another instance"
                 )
             else:
                 row.proposal_status = ref.proposal_status
@@ -1761,8 +1929,26 @@ class SqlAlchemyEvidenceStore:
             ]
 
     async def add_retention_decision(self, decision: RetentionDecision) -> None:
-        """Append a retention decision."""
-        async with self._sessions.begin() as db:
+        """Append a retention decision, skipping exact-identical repeats."""
+        async with self._write_tx() as db:
+            existing = await db.scalar(
+                select(EvidenceRetentionEventRow).where(
+                    EvidenceRetentionEventRow.event_id == decision.decision_id
+                )
+            )
+            if existing is not None:
+                if existing.instance_id != decision.instance_id:
+                    raise CrossInstanceAccessError(
+                        "retention decision_id belongs to another instance"
+                    )
+                if not _records_field_identical(
+                    _retention_from_row(existing), decision
+                ):
+                    raise EvidenceImmutableError(
+                        f"retention decision {decision.decision_id} already "
+                        "exists with different content"
+                    )
+                return
             db.add(
                 EvidenceRetentionEventRow(
                     event_id=decision.decision_id,
@@ -1774,6 +1960,7 @@ class SqlAlchemyEvidenceStore:
                     created_at=decision.evaluated_at,
                 )
             )
+            await db.flush()
 
     async def list_retention_decisions(
         self, instance_id: str
@@ -1785,22 +1972,11 @@ class SqlAlchemyEvidenceStore:
                     EvidenceRetentionEventRow.instance_id == instance_id
                 )
             )
-            return [
-                RetentionDecision(
-                    decision_id=row.event_id,
-                    artifact_id=row.artifact_id,
-                    instance_id=row.instance_id,
-                    action=RetentionAction(row.action),
-                    reason=row.reason,
-                    policy=row.policy,
-                    evaluated_at=_utc(row.created_at),
-                )
-                for row in rows
-            ]
+            return [_retention_from_row(row) for row in rows]
 
     async def save_projection(self, record: ProjectionRecord) -> ProjectionRecord:
         """Save or update a reporting projection."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             row = await db.scalar(
                 select(EvidenceProjectionRow).where(
                     EvidenceProjectionRow.evidence_id == record.evidence_id,
@@ -1856,7 +2032,7 @@ class SqlAlchemyEvidenceStore:
 
     async def rollback_restore(self, rollback: RestoreRollback) -> None:
         """Delete rows inserted during a failed restore in one transaction."""
-        async with self._sessions.begin() as db:
+        async with self._write_tx() as db:
             if rollback.defect_ids:
                 await db.execute(
                     delete(EvidenceDefectRow).where(
@@ -1873,11 +2049,18 @@ class SqlAlchemyEvidenceStore:
                         ),
                     )
                 )
-            if rollback.proposal_ids:
+            if rollback.proposal_links:
+                pair_clauses = [
+                    and_(
+                        EvidenceProposalRefRow.proposal_id == proposal_id,
+                        EvidenceProposalRefRow.evidence_id == evidence_id,
+                    )
+                    for proposal_id, evidence_id in rollback.proposal_links
+                ]
                 await db.execute(
                     delete(EvidenceProposalRefRow).where(
                         EvidenceProposalRefRow.instance_id == rollback.instance_id,
-                        EvidenceProposalRefRow.proposal_id.in_(rollback.proposal_ids),
+                        or_(*pair_clauses),
                     )
                 )
             if rollback.hold_ids:

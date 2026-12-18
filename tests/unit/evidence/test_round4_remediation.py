@@ -748,7 +748,7 @@ async def test_rb5_pg_run_row_for_update_emitted_before_bundle_check() -> None:
     ]
     assert bundle_select_indices and bundle_select_indices[0] > 0
 
-    bind_session = _RecordingSession(run_row, art)
+    bind_session = _RecordingSession(run_row, art, return_artifact_on_get=True)
     bind_db = SqlAlchemyEvidenceStore(_RecordingFactory(bind_session))  # type: ignore[arg-type]
     orig_get = bind_session.get
 
