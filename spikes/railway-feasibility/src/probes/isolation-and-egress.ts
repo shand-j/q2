@@ -485,6 +485,9 @@ async function runEgressMode(ctx: ProbeContext, checkId: "SPIKE-06" | "SPIKE-07"
     sb = created.sandbox;
     assertions.push({ name: `sandbox reports networkIsolation=${mode}`, ok: sb.networkIsolation === mode, expected: mode, actual: sb.networkIsolation });
 
+    const bootstrapRun = await execHardened(sb, ["true"]);
+    assertions.push({ name: "root bootstrap established controls before dropping to uid=10001", ok: bootstrapRun.exitCode === 0 && bootstrapRun.result.uid === 10001, expected: 10001, actual: bootstrapRun.result.uid });
+
     const rootRules = await sb.exec("nft -n list table inet qaas_egress");
     assertions.push({ name: "root verifies qaas_egress active with default policy drop", ok: rootRules.exitCode === 0 && rootRules.stdout.includes("policy drop"), expected: "policy drop", actual: rootRules.exitCode });
 

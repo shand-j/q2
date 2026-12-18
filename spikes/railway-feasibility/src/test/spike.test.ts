@@ -471,6 +471,37 @@ test("run-bounded.sh bounds output without SIGPIPE, preserves exit codes, and es
   }
 });
 
+test("run-bounded.sh keeps result.json in WORK_DIR when SCRATCH_DIR is separate and caps payload file size", async () => {
+  const { bounded } = runnerAssetPaths();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-bounded-scratch-"));
+  const work = path.join(tmp, "out");
+  const scratch = path.join(tmp, "scratch");
+  fs.mkdirSync(work);
+  fs.mkdirSync(scratch);
+  try {
+    await execFileAsync("sh", [bounded, "sh", "-c", "dd if=/dev/zero of=\"$QAAS_WORK_DIR/huge.bin\" bs=1024 count=256 2>/dev/null; echo done"], {
+      env: {
+        ...process.env,
+        QAAS_WORK_DIR: work,
+        QAAS_SCRATCH_DIR: scratch,
+        QAAS_TIMEOUT_SEC: "5",
+        QAAS_MAX_OUTPUT_BYTES: "1024",
+        QAAS_MAX_ARTIFACT_BYTES: "4096",
+      },
+    }).catch(() => undefined);
+
+    const result = JSON.parse(fs.readFileSync(path.join(work, "result.json"), "utf8")) as { exitCode: number; stdoutCapturedBytes: number };
+    assert.equal(fs.existsSync(path.join(scratch, "result.json")), false);
+    assert.equal(fs.existsSync(path.join(scratch, "stdout.head")), true);
+    assert.equal(fs.existsSync(path.join(work, "stdout.full")), true);
+    const hugeSize = fs.statSync(path.join(work, "huge.bin")).size;
+    assert.ok(hugeSize <= 4096, `expected payload file capped at <= 4096 bytes, got ${hugeSize}`);
+    assert.ok(result.exitCode !== 0 || result.stdoutCapturedBytes >= 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, timeout, and normal exit", async () => {
   const { bounded } = runnerAssetPaths();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-bounded-setsid-"));

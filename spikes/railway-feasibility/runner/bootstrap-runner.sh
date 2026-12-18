@@ -153,8 +153,6 @@ if [ "$CURRENT_UID" -eq 0 ]; then
     done
   fi
 
-  mkdir -p "$OUT_DIR"
-  mount -t tmpfs -o "size=${ARTIFACT_FS_MAX_MB}m,uid=${RUNNER_UID},gid=${RUNNER_GID},mode=0700,nosuid,nodev" tmpfs "$OUT_DIR" 2>/dev/null || chmod 0777 "$OUT_DIR"
   if ! id "$RUNNER_UID" >/dev/null 2>&1; then
     if command -v useradd >/dev/null 2>&1; then
       groupadd -g "$RUNNER_GID" qaasrunner 2>/dev/null || true
@@ -164,10 +162,21 @@ if [ "$CURRENT_UID" -eq 0 ]; then
       adduser -D -u "$RUNNER_UID" -G qaasrunner -s /sbin/nologin qaasrunner 2>/dev/null || true
     fi
   fi
-  chown -R "$RUNNER_UID:$RUNNER_GID" "$OUT_DIR" 2>/dev/null || true
+
+  # Keep OUT_DIR on the VM root filesystem so Railway's SFTP server (/writeable/merged)
+  # can read result.json and artifacts; guest-only mounts are invisible to host-side SFTP.
+  mkdir -p "$OUT_DIR"
+  chown "$RUNNER_UID:$RUNNER_GID" "$OUT_DIR" 2>/dev/null || true
+  chmod 0700 "$OUT_DIR" 2>/dev/null || true
+
+  SCRATCH_DIR="${QAAS_SCRATCH_DIR:-$RUN_DIR/scratch}"
+  mkdir -p "$SCRATCH_DIR"
+  mount -t tmpfs -o "size=${ARTIFACT_FS_MAX_MB}m,uid=${RUNNER_UID},gid=${RUNNER_GID},mode=0700,nosuid,nodev" tmpfs "$SCRATCH_DIR" 2>/dev/null || chmod 0777 "$SCRATCH_DIR"
+  QAAS_SCRATCH_DIR="$SCRATCH_DIR"
+  export QAAS_SCRATCH_DIR
 
   if [ -z "${QAAS_MAX_ARTIFACT_BYTES:-}" ]; then
-    SAFE_ARTIFACT_BYTES=$(( (ARTIFACT_FS_MAX_MB * 1048576 - 4194304) / 2 ))
+    SAFE_ARTIFACT_BYTES=$(( (ARTIFACT_FS_MAX_MB * 1048576) / 2 ))
     if [ "$SAFE_ARTIFACT_BYTES" -lt 262144 ]; then
       SAFE_ARTIFACT_BYTES=262144
     fi
