@@ -341,7 +341,8 @@ async def test_b4_bundle_save_and_artifact_binding_are_atomic_in_sql(
         finalized_at=now,
     )
     with pytest.raises(
-        (CrossInstanceAccessError, EvidenceNotFoundError, EvidenceImmutableError)
+        CrossInstanceAccessError,
+        match="bundle binding references a foreign or missing artifact",
     ):
         await sql_store.save_bundle(
             record,

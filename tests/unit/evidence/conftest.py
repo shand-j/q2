@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from helpers import build_plan
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -73,10 +74,22 @@ async def sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
-        connect_args={"check_same_thread": False},
+        connect_args={"check_same_thread": False, "timeout": 15},
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _attach_with_fk(dbapi_conn: Any, _record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("ATTACH DATABASE ':memory:' AS evidence")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.close()
+
     async with engine.begin() as conn:
-        await conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS evidence")
         await conn.run_sync(EvidenceBase.metadata.create_all)
-    yield SqlAlchemyEvidenceStore(async_sessionmaker(engine, expire_on_commit=False))
-    await engine.dispose()
+    try:
+        yield SqlAlchemyEvidenceStore(
+            async_sessionmaker(engine, expire_on_commit=False)
+        )
+    finally:
+        await engine.dispose()

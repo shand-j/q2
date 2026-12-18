@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from qaas.contracts.adapter_spi import Deadline, IdempotencyIdentity, StartRequest
 from qaas.contracts.canonical import sha256_digest
@@ -129,19 +130,69 @@ def png_bytes(payload: bytes = b"synthetic-pixel-data") -> bytes:
 
 @asynccontextmanager
 async def open_sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
-    """Yield a real async-SQLite SqlAlchemyEvidenceStore and dispose its engine."""
+    """Yield an FK-enforcing async-SQLite store and dispose its engine."""
     pytest.importorskip("aiosqlite")
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
-        connect_args={"check_same_thread": False},
+        connect_args={"check_same_thread": False, "timeout": 15},
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _attach_with_fk(dbapi_conn: Any, _record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("ATTACH DATABASE ':memory:' AS evidence")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.close()
+
     try:
         async with engine.begin() as conn:
-            await conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS evidence")
             await conn.run_sync(EvidenceBase.metadata.create_all)
         yield SqlAlchemyEvidenceStore(
             async_sessionmaker(engine, expire_on_commit=False)
+        )
+    finally:
+        await engine.dispose()
+
+
+@asynccontextmanager
+async def open_file_sql_store(
+    directory: Path, *, label: str = "evidence"
+) -> AsyncIterator[tuple[SqlAlchemyEvidenceStore, list[int]]]:
+    """Yield a file-backed FK-enforcing store (NullPool) and per-connect FK values."""
+    pytest.importorskip("aiosqlite")
+    directory.mkdir(parents=True, exist_ok=True)
+    main_db = (
+        (directory / f"{label}-main.sqlite").resolve().as_posix().replace("'", "''")
+    )
+    ev_db = (
+        (directory / f"{label}-evidence.sqlite").resolve().as_posix().replace("'", "''")
+    )
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{main_db}",
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False, "timeout": 20},
+    )
+    fk_values: list[int] = []
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _attach_with_fk(dbapi_conn: Any, _record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute(f"ATTACH DATABASE '{ev_db}' AS evidence")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=20000")
+        cursor.execute("PRAGMA foreign_keys")
+        row = cursor.fetchone()
+        fk_values.append(int(row[0]) if row is not None else -1)
+        cursor.close()
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(EvidenceBase.metadata.create_all)
+        yield (
+            SqlAlchemyEvidenceStore(async_sessionmaker(engine, expire_on_commit=False)),
+            fk_values,
         )
     finally:
         await engine.dispose()
@@ -413,6 +464,7 @@ __all__ = [
     "elf_bytes",
     "make_spec",
     "open_backend_store",
+    "open_file_sql_store",
     "open_sql_store",
     "pe_bytes",
     "png_bytes",
