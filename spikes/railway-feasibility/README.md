@@ -54,7 +54,7 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
 ```bash
 npm ci
 npm run typecheck
-npm test                 # 16 unit tests (policy, tuples, counters-only fallback, platform-agent rule, hypervisor CPU cap, egress script, helpers, 9.9 MB scrollback bytes, x32 seccomp, PARTIAL, pagination, supervisor + scratch/fsize + setsid)
+npm test                 # 17 unit tests (policy, tuples, counters-only fallback, platform-agent rule, hypervisor CPU cap, egress script, helpers, 9.9 MB scrollback bytes, x32 seccomp, async destroy polling, PARTIAL, pagination, supervisor + scratch/fsize + setsid)
 
 # Fail-closed preflight (exit 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS when no token is set)
 npm run preflight
@@ -137,6 +137,10 @@ npm run probe -- --json results/live-report.json
   `timeoutSec`). Likewise, lazy `bytearray(64MB)` `mmap` allocations stall in kernel reclaim under
   host CPU throttling; `SPIKE-04` touches every 4 KiB page so cgroup `memory.max` triggers
   `oom_kill >= 1` deterministically in ~4s.
+- **Asynchronous destroy (`SPIKE-12`):** `Sandbox.destroy()` resolves when the GraphQL mutation is
+  accepted; `Sandbox.connect(id)` can still report `DESTROYING` immediately afterward.
+  `waitForSandboxDestroyed()` polls (bounded 15s, failing closed on any other status or error) until
+  `DESTROYED` or `SandboxNotFoundError`.
 
 ## Safety boundary
 

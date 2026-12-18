@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { Sandbox } from "railway";
+import { Sandbox, SandboxNotFoundError } from "railway";
 import type { CreateOptions, ExecOptions, ExecResult, SandboxNetworkIsolation, SandboxResources } from "railway";
 import { renderEgressRuleset, runnerAssetPaths } from "./egress.js";
 import type { EgressPolicy, RenderedEgress } from "./egress.js";
@@ -277,6 +277,39 @@ export async function reconcileOrphans(
     orphansDestroyed,
     remainingOrphans,
   };
+}
+
+export async function waitForSandboxDestroyed(
+  sandboxId: string,
+  auth: { token: string; authType: "project-token" | "bearer"; endpoint: string; environmentId: string },
+  opts: { timeoutMs?: number; pollMs?: number; connect?: (id: string) => Promise<{ status: string }> } = {},
+): Promise<{ destroyed: boolean; observedStatuses: string[]; elapsedMs: number }> {
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const pollMs = opts.pollMs ?? 500;
+  const connect = opts.connect ?? ((id: string) => Sandbox.connect(id, auth));
+  const start = performance.now();
+  const observedStatuses: string[] = [];
+  for (;;) {
+    try {
+      const check = await connect(sandboxId);
+      const status = String(check.status);
+      if (observedStatuses.at(-1) !== status) observedStatuses.push(status);
+      if (status === "DESTROYED") {
+        return { destroyed: true, observedStatuses, elapsedMs: Math.round(performance.now() - start) };
+      }
+    } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        observedStatuses.push("NOT_FOUND");
+        return { destroyed: true, observedStatuses, elapsedMs: Math.round(performance.now() - start) };
+      }
+      const label = `ERROR:${error instanceof Error ? error.name : "Unknown"}`;
+      if (observedStatuses.at(-1) !== label) observedStatuses.push(label);
+    }
+    if (performance.now() - start >= timeoutMs) {
+      return { destroyed: false, observedStatuses, elapsedMs: Math.round(performance.now() - start) };
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
 }
 
 export function shellQuote(value: string): string {

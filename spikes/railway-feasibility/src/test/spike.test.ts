@@ -12,6 +12,7 @@ import { classifyShardOutcome, validateRunSpecPolicy } from "../policy.js";
 import { runPreflight } from "../preflight.js";
 import { buildEgressAdversarialScript } from "../probes/isolation-and-egress.js";
 import { listAllSandboxesPaginated } from "../railway-api.js";
+import { waitForSandboxDestroyed } from "../sandbox-helpers.js";
 import { computeSuiteStatus } from "../suite-status.js";
 import { EXIT_CODES, SPIKE_IDS } from "../types.js";
 import type { CheckResult, RunSpecInput, SpikeId } from "../types.js";
@@ -316,6 +317,27 @@ test("seccomp-exec kills x32 ABI syscalls (nr >= 0x40000000) while allowing norm
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("waitForSandboxDestroyed polls through DESTROYING to DESTROYED and fails closed on RUNNING", async () => {
+  const auth = { token: "synthetic", authType: "project-token" as const, endpoint: "https://example.invalid", environmentId: "env-1" };
+  const seq = ["DESTROYING", "DESTROYING", "DESTROYED"];
+  let calls = 0;
+  const ok = await waitForSandboxDestroyed("sbx-1", auth, {
+    pollMs: 1,
+    timeoutMs: 200,
+    connect: async () => ({ status: seq[Math.min(calls++, seq.length - 1)]! }),
+  });
+  assert.equal(ok.destroyed, true);
+  assert.deepEqual(ok.observedStatuses, ["DESTROYING", "DESTROYED"]);
+
+  const stuck = await waitForSandboxDestroyed("sbx-2", auth, {
+    pollMs: 1,
+    timeoutMs: 20,
+    connect: async () => ({ status: "RUNNING" }),
+  });
+  assert.equal(stuck.destroyed, false);
+  assert.deepEqual(stuck.observedStatuses, ["RUNNING"]);
 });
 
 test("computeSuiteStatus reports PARTIAL for subset/blocked runs and FAILED on failures/orphans/drift", () => {

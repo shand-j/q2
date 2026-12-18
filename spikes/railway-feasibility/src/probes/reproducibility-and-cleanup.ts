@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Sandbox, SandboxFailedError } from "railway";
 import { COGLABS, PINNED_IMAGES } from "../constants.js";
 import { diffProtectedWebsite, inspectProtectedWebsite } from "../railway-api.js";
-import { createHardenedSandbox, destroyTracked, execHardened, reconcileOrphans, sdkAuth } from "../sandbox-helpers.js";
+import { createHardenedSandbox, destroyTracked, execHardened, reconcileOrphans, sdkAuth, waitForSandboxDestroyed } from "../sandbox-helpers.js";
 import type { CheckDefinition, CheckResult, ProbeContext } from "../types.js";
 
 export const REPRODUCIBILITY_AND_CLEANUP_DEFS: CheckDefinition[] = [
@@ -197,14 +197,14 @@ export async function runSpike12(ctx: ProbeContext): Promise<CheckResult> {
     const okSb = await createHardenedSandbox(ctx, "SPIKE-12", { image: PINNED_IMAGES.unitDebian.image, resources: { cpu: 0.5, memoryGB: 1 } });
     await okSb.sandbox.exec("true");
     await destroyTracked(ctx, "SPIKE-12", okSb.sandbox);
-    let okGone = false;
-    try {
-      const check = await Sandbox.connect(okSb.sandbox.id, sdkAuth(ctx));
-      okGone = check.status === "DESTROYED";
-    } catch {
-      okGone = true;
-    }
-    assertions.push({ name: "successful sandbox explicitly destroyed and unconnectable/DESTROYED", ok: okGone, expected: "DESTROYED/not found", actual: okGone });
+    const okTeardown = await waitForSandboxDestroyed(okSb.sandbox.id, sdkAuth(ctx));
+    measurements.successfulDestroy = okTeardown;
+    assertions.push({
+      name: "successful sandbox explicitly destroyed and reaches DESTROYED/not-found within 15s",
+      ok: okTeardown.destroyed,
+      expected: "DESTROYED or SandboxNotFoundError within 15000ms",
+      actual: okTeardown,
+    });
 
     const failExecSb = await createHardenedSandbox(ctx, "SPIKE-12", { image: PINNED_IMAGES.unitDebian.image, resources: { cpu: 0.5, memoryGB: 1 } });
     const failedExec = await execHardened(failExecSb.sandbox, ["sh", "-c", "exit 42"]);
