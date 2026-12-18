@@ -343,7 +343,7 @@ async def test_f4_mismatched_run_spec_identity_rejected_before_any_http_dispatch
         other["idempotency_key"] = f"{other['instance_id']}:{uuid.uuid4()}:other"
     elif case == "intent_id_attribute":
         other["intent_id"] = str(uuid.uuid4())
-        identity.__dict__["intent_id"] = other["intent_id"]
+        identity.__dict__["intent_id"] = spec["intent_id"]
     elif case == "intent_id_stored":
         other["intent_id"] = str(uuid.uuid4())
 

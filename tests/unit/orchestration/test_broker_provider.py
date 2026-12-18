@@ -1208,10 +1208,10 @@ async def test_finalize_artifacts_health_and_active_resource_tracking() -> None:
     broker.executions[exec_id]["shards"][0]["attempts"][-1]["sandbox_id"] = "sbx-live-1"
 
     active = await provider.list_active_resources(instance_id=spec["instance_id"])
-    assert active.sandbox_vm_ids == ["sbx-live-1"]
+    assert active.sandbox_vm_ids == [exec_id]
     assert active.command_handles == [exec_id]
     owners = await provider.list_resource_owners(instance_id=spec["instance_id"])
-    assert owners["sbx-live-1"] == spec["run_id"]
+    assert owners[exec_id] == spec["run_id"]
     assert (
         await provider.list_active_resources(instance_id=FOREIGN_INSTANCE)
     ).sandbox_vm_ids == []

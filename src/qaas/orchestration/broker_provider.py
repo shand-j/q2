@@ -17,7 +17,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 from pydantic import Field, ValidationError, field_validator
@@ -34,7 +34,6 @@ from qaas.contracts.adapter_spi import (
 )
 from qaas.contracts.canonical import (
     compute_shard_idempotency_key,
-    compute_shard_key,
     run_spec_sha256,
 )
 from qaas.contracts.common import (
@@ -61,11 +60,22 @@ from qaas.orchestration.ports import (
     failed_outcome,
     unknown_timeout_outcome,
 )
+from qaas.orchestration.sharding import (
+    SUBKEY_SUFFIXES,
+    shard_key_for,
+    shard_profile_digest,
+    strip_subkey,
+)
+
+if TYPE_CHECKING:
+    from qaas.orchestration.db import OrchestrationStore
 
 DEFAULT_BROKER_TOKEN_REF = "env-ref://BROKER_SERVICE_TOKEN"
 _ENV_REF_RE = re.compile(r"^env-ref://[A-Za-z_][A-Za-z0-9_]*$")
 _ORDINAL_RE = re.compile(r"^shard-([1-9][0-9]*)-")
-_SUBKEY_SUFFIXES = (":cred", ":exec", ":test", ":revoke", ":destroy")
+_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHARD_IDEM_RE = re.compile(r"^idem:[0-9a-f]{64}$")
+_SUBKEY_SUFFIXES = SUBKEY_SUFFIXES
 _ACTIVE_OPERATION_STATES = frozenset({"accepted", "running", "waiting"})
 _TERMINAL_SHARD_STATES = frozenset(
     {
@@ -340,10 +350,28 @@ def _parse_execution(raw: Any) -> _ExecutionView:
 
 
 def _strip_subkey(idempotency_key: str) -> str:
-    for suffix in _SUBKEY_SUFFIXES:
-        if idempotency_key.endswith(suffix):
-            return idempotency_key[: -len(suffix)]
-    return idempotency_key
+    return strip_subkey(idempotency_key)
+
+
+def _dump_spi_request(model: ContractModel) -> dict[str, Any]:
+    """Serialize SPI request models omitting unset optional fields.
+
+    ``IdempotencyIdentity.request_sha256`` is an optional string (not nullable)
+    in SPI ``common.json``; ``StatusRequest``/``CancelRequest``/``ReconcileRequest``
+    contain no required-nullable fields, so ``exclude_none=True`` is exact on
+    them. Canonical ``run_spec`` mappings are NEVER dumped with this helper
+    because RunSpec requires explicit ``null`` for ``event_id``,
+    ``context_manifest``, and ``authoring_profile``.
+    """
+    if isinstance(model, (StatusRequest, CancelRequest, ReconcileRequest)):
+        return model.model_dump(mode="json", exclude_none=True)
+    data = model.model_dump(mode="json")
+    if isinstance(model, IdempotencyIdentity):
+        if model.request_sha256 is None:
+            data.pop("request_sha256", None)
+        if model.shard_id is None:
+            data.pop("shard_id", None)
+    return data
 
 
 def _ordinal_from_shard_id(shard_id: str | None) -> int | None:
@@ -392,6 +420,7 @@ class HttpBrokerEffectProvider:
         shard_parameters: Mapping[str, Mapping[int, dict[str, Any]]] | None = None,
         notifier: Notifier | None = None,
         clock: Clock | None = None,
+        store: OrchestrationStore | None = None,
     ) -> None:
         """Initialize the bridge, failing closed if URL or token is invalid."""
         self.config = config
@@ -408,9 +437,11 @@ class HttpBrokerEffectProvider:
         self._shard_parameters = dict(shard_parameters or {})
         self._notifier = notifier
         self._clock = clock or SystemClock()
+        self._store = store
         self._run_specs: dict[tuple[str, str], RunSpec] = {}
         self._run_idem_keys: dict[tuple[str, str, int], str] = {}
         self._executions: dict[tuple[str, str, int], str] = {}
+        self._sandbox_to_execution: dict[str, str] = {}
         self._shard_plans: dict[tuple[str, str, int], int] = {}
         self._start_locks: dict[tuple[str, str, int], asyncio.Lock] = {}
         self._state_lock = asyncio.Lock()
@@ -667,21 +698,171 @@ class HttpBrokerEffectProvider:
             )
         return None
 
+    def _security_failure(
+        self, code: str, message: str, *, handle: str | None = None
+    ) -> EffectOutcome:
+        return failed_outcome(
+            ErrorClass.SECURITY_SIGNAL,
+            code,
+            message,
+            retryable=False,
+            handle=handle,
+        )
+
+    def _verify_result_identity(
+        self,
+        result: OperationResult,
+        *,
+        expected: IdempotencyIdentity,
+        expected_handle: str | None = None,
+        verify_key: bool = True,
+    ) -> None:
+        """Verify broker OperationResult identity before caching or succeeding."""
+        actual = result.identity
+        mismatch = (
+            actual.instance_id != expected.instance_id
+            or actual.run_id != expected.run_id
+            or actual.attempt != expected.attempt
+            or (verify_key and actual.idempotency_key != expected.idempotency_key)
+            or (
+                expected.request_sha256 is not None
+                and actual.request_sha256 is not None
+                and actual.request_sha256 != expected.request_sha256
+            )
+            or (actual.shard_id is not None and actual.shard_id != expected.shard_id)
+            or (
+                expected_handle is not None
+                and result.provider_handle is not None
+                and result.provider_handle != expected_handle
+            )
+        )
+        if mismatch:
+            raise _BrokerCallError(
+                self._security_failure(
+                    "broker_identity_mismatch",
+                    "broker OperationResult.identity does not match the "
+                    "requested execution identity",
+                    handle=expected_handle or result.provider_handle,
+                )
+            )
+
+    def _key_is_run_level(self, idempotency_key: str) -> bool:
+        return not idempotency_key.startswith(
+            "idem:"
+        ) and not idempotency_key.startswith(("revoke:", "orphan-cleanup:"))
+
+    async def _validate_pre_dispatch_binding(
+        self, identity: IdempotencyIdentity, spec: RunSpec
+    ) -> EffectOutcome | None:
+        """Validate RunSpec and identity binding before any cache write or HTTP."""
+        if (
+            identity.instance_id != self.instance_id
+            or spec.instance_id != self.instance_id
+            or identity.instance_id != spec.instance_id
+            or spec.source.instance_id not in (None, self.instance_id)
+        ):
+            return self._security_failure(
+                "cross_instance_access_denied",
+                "run_spec and identity instance_id must match the broker engagement",
+            )
+        if spec.run_id != identity.run_id:
+            return self._security_failure(
+                "identity_binding_mismatch",
+                "run_spec.run_id does not match identity.run_id",
+            )
+        digest = run_spec_sha256(spec)
+        if identity.request_sha256 and identity.request_sha256 != digest:
+            return self._security_failure(
+                "idempotency_conflict",
+                "identity.request_sha256 does not match canonical RunSpec digest",
+            )
+        identity_intent = getattr(identity, "intent_id", None)
+        if identity_intent is not None and identity_intent != spec.intent_id:
+            return self._security_failure(
+                "identity_binding_mismatch",
+                "run_spec.intent_id does not match identity intent_id",
+            )
+        if self._run_spec_loader is not None:
+            stored_raw = await self._run_spec_loader(
+                identity.instance_id, identity.run_id
+            )
+            if stored_raw is not None:
+                try:
+                    stored = RunSpec.model_validate(stored_raw)
+                except ValidationError:
+                    stored = None
+                if (
+                    stored is not None
+                    and stored.instance_id == spec.instance_id
+                    and stored.run_id == spec.run_id
+                ):
+                    if stored.intent_id != spec.intent_id:
+                        return self._security_failure(
+                            "identity_binding_mismatch",
+                            "run_spec.intent_id does not match durable run intent_id",
+                        )
+                    if stored.idempotency_key != spec.idempotency_key:
+                        return self._security_failure(
+                            "idempotency_conflict",
+                            "run_spec.idempotency_key does not match durable run key",
+                        )
+
+        key = identity.idempotency_key
+        run_key_match = key == spec.idempotency_key or key.startswith(
+            f"{spec.idempotency_key}:"
+        )
+        if not run_key_match:
+            base_key = _strip_subkey(key)
+            if not _SHARD_IDEM_RE.match(base_key):
+                return self._security_failure(
+                    "idempotency_conflict",
+                    "identity.idempotency_key does not match run_spec.idempotency_key "
+                    "or a canonical shard idempotency key",
+                )
+            ordinal = _ordinal_from_shard_id(identity.shard_id)
+            if ordinal is not None:
+                total = self._shard_plans.get(
+                    (spec.instance_id, spec.run_id, identity.attempt),
+                    spec.resources.resolved_shard_limit,
+                )
+                if ordinal < 1 or ordinal > total:
+                    return self._security_failure(
+                        "idempotency_conflict",
+                        "identity.shard_id ordinal is outside the shard plan",
+                    )
+        return None
+
+    async def _resolve_profile_digest(self, spec: RunSpec) -> str:
+        """Resolve PRD-004 profileDigest for shard key / suite digest hashing."""
+        if spec.execution_profile.sha256:
+            return spec.execution_profile.sha256
+        try:
+            payload = await self._call(
+                "GET",
+                "/v1/profiles",
+                allow_not_found=True,
+                dispatched=False,
+            )
+        except _BrokerCallError:
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("profiles"), list):
+            for item in payload["profiles"]:
+                if (
+                    isinstance(item, dict)
+                    and item.get("profile_id") == spec.execution_profile.profile_id
+                    and item.get("version") in (None, spec.execution_profile.version)
+                    and isinstance(item.get("digest"), str)
+                    and _DIGEST_RE.match(item["digest"])
+                ):
+                    return str(item["digest"])
+        return shard_profile_digest(spec)
+
     async def _ensure_execution(
         self, *, identity: IdempotencyIdentity, spec: RunSpec
     ) -> OperationResult:
-        if denial := self._validate_instance(identity.instance_id):
+        denial = await self._validate_pre_dispatch_binding(identity, spec)
+        if denial is not None:
             raise _BrokerCallError(denial)
-        digest = run_spec_sha256(spec)
-        if identity.request_sha256 and identity.request_sha256 != digest:
-            raise _BrokerCallError(
-                failed_outcome(
-                    ErrorClass.SECURITY_SIGNAL,
-                    "idempotency_conflict",
-                    "identity.request_sha256 does not match canonical RunSpec digest",
-                    retryable=False,
-                )
-            )
         if spec.policy is None or spec.policy.decision != "allow":
             raise _BrokerCallError(
                 failed_outcome(
@@ -693,6 +874,7 @@ class HttpBrokerEffectProvider:
                 )
             )
 
+        digest = run_spec_sha256(spec)
         key = (spec.instance_id, spec.run_id, identity.attempt)
         async with self._state_lock:
             lock = self._start_locks.setdefault(key, asyncio.Lock())
@@ -706,8 +888,7 @@ class HttpBrokerEffectProvider:
                 request_sha256=digest,
             )
             total = self._shard_plans.get(key, spec.resources.resolved_shard_limit)
-            profile_digest = spec.execution_profile.sha256 or spec.runner_image_digest
-            suite_digest = spec.source.suite_digest or digest
+            profile_digest = await self._resolve_profile_digest(spec)
             wire_spec = spec.canonical_wire_dict()
             parameters = self._shard_parameters.get(
                 spec.execution_profile.profile_id
@@ -719,7 +900,7 @@ class HttpBrokerEffectProvider:
                     "/v1/executions",
                     body={
                         "run_spec": wire_spec,
-                        "identity": run_identity.model_dump(mode="json"),
+                        "identity": _dump_spi_request(run_identity),
                         "shards": [
                             {
                                 "ordinal": ordinal,
@@ -742,14 +923,17 @@ class HttpBrokerEffectProvider:
                 result = self._record_to_operation(view)
             else:
                 shard_keys = [
-                    compute_shard_key(
-                        spec.run_id, profile_digest, suite_digest, ordinal, total
+                    shard_key_for(
+                        spec,
+                        ordinal=ordinal,
+                        total=total,
+                        resolved_profile_digest=profile_digest,
                     )
                     for ordinal in range(1, total + 1)
                 ]
                 body = {
                     "contract_version": CONTRACT_VERSION,
-                    "identity": run_identity.model_dump(mode="json"),
+                    "identity": _dump_spi_request(run_identity),
                     "deadline": {
                         "timeout_seconds": max(
                             1, int(spec.resources.deadline_seconds or 1800)
@@ -765,6 +949,7 @@ class HttpBrokerEffectProvider:
                 )
                 result = self._parse_operation_result(raw, dispatched=True)
 
+            self._verify_result_identity(result, expected=run_identity, verify_key=True)
             if result.state == "failed" or result.state == "cancelled":
                 raise _BrokerCallError(self._operation_error_outcome(result, None))
             if result.state == "unknown" or result.provider_handle is None:
@@ -834,60 +1019,105 @@ class HttpBrokerEffectProvider:
         self, identity: IdempotencyIdentity, execution_id: str | None
     ) -> IdempotencyIdentity:
         key = (identity.instance_id, identity.run_id, identity.attempt)
-        stripped = _strip_subkey(identity.idempotency_key)
         async with self._state_lock:
             known_key = self._run_idem_keys.get(key)
             cached_spec = self._run_specs.get((identity.instance_id, identity.run_id))
-        if known_key is None and cached_spec is not None:
-            known_key = cached_spec.idempotency_key
-        if known_key is None and self._run_spec_loader is not None:
+        if cached_spec is None and self._run_spec_loader is not None:
             raw_spec = await self._run_spec_loader(
                 identity.instance_id, identity.run_id
             )
             if raw_spec is not None:
-                loaded = RunSpec.model_validate(raw_spec)
-                self._remember_spec(loaded, identity.attempt)
-                known_key = loaded.idempotency_key
-        if known_key is None and execution_id is not None:
-            view = await self._get_execution(execution_id)
+                try:
+                    loaded = RunSpec.model_validate(raw_spec)
+                except ValidationError:
+                    loaded = None
+                if (
+                    loaded is not None
+                    and loaded.instance_id == identity.instance_id
+                    and loaded.run_id == identity.run_id
+                ):
+                    cached_spec = loaded
+                    self._remember_spec(loaded, identity.attempt)
+        digest: str | None = None
+        if cached_spec is not None:
+            known_key = cached_spec.idempotency_key
+            digest = run_spec_sha256(cached_spec)
+        if execution_id is not None and known_key is None:
+            view = await self._get_execution(
+                execution_id,
+                expected_run_id=identity.run_id,
+                expected_attempt=identity.attempt,
+            )
             if view is not None:
-                known_key = view.idempotency_key
-        if known_key is None and not stripped.startswith("idem:"):
+                known_key = known_key or view.idempotency_key
+                digest = digest or view.run_spec_sha256
+        if digest is not None and not _DIGEST_RE.match(digest):
+            digest = None
+        stripped = _strip_subkey(identity.idempotency_key)
+        if (
+            known_key is None
+            and not stripped.startswith("idem:")
+            and not stripped.startswith(("revoke:", "orphan-cleanup:"))
+        ):
             known_key = stripped
         return IdempotencyIdentity(
             instance_id=identity.instance_id,
             run_id=identity.run_id,
             attempt=identity.attempt,
+            shard_id=identity.shard_id,
             idempotency_key=known_key or identity.idempotency_key,
-            request_sha256=identity.request_sha256,
+            request_sha256=digest,
         )
 
     async def _resolve_execution(
         self,
         identity: IdempotencyIdentity,
         provider_handle: str | None = None,
+        *,
+        fallback_on_missing: bool = True,
     ) -> tuple[str | None, OperationResult | None]:
         if denial := self._validate_instance(identity.instance_id):
             raise _BrokerCallError(denial)
         key = (identity.instance_id, identity.run_id, identity.attempt)
         async with self._state_lock:
             execution_id = provider_handle or self._executions.get(key)
+            if execution_id is not None:
+                execution_id = self._sandbox_to_execution.get(
+                    execution_id, execution_id
+                )
         original = await self._resolve_original_identity(identity, execution_id)
-        request = StatusRequest(
-            contract_version=CONTRACT_VERSION,
-            identity=original,
-            provider_handle=execution_id,
-        )
-        payload = await self._call(
-            "POST",
-            "/execution/status",
-            body=request.model_dump(mode="json"),
-            allow_not_found=True,
-            handle=execution_id,
-        )
-        if payload is None:
+
+        async def _status(handle: str | None) -> OperationResult | None:
+            request = StatusRequest(
+                contract_version=CONTRACT_VERSION,
+                identity=original,
+                provider_handle=handle,
+            )
+            payload = await self._call(
+                "POST",
+                "/execution/status",
+                body=_dump_spi_request(request),
+                allow_not_found=True,
+                handle=handle,
+            )
+            if payload is None:
+                return None
+            result = self._parse_operation_result(payload, dispatched=False)
+            self._verify_result_identity(
+                result,
+                expected=original,
+                expected_handle=handle,
+                verify_key=self._key_is_run_level(original.idempotency_key),
+            )
+            return result
+
+        result = await _status(execution_id)
+        if result is None and execution_id is not None and fallback_on_missing:
+            # A non-execution or stale handle must not masquerade as an absent VM
+            # when the execution is still present under its original identity.
+            result = await _status(None)
+        if result is None:
             return execution_id, None
-        result = self._parse_operation_result(payload, dispatched=False)
         resolved_id = result.provider_handle or execution_id
         async with self._state_lock:
             if resolved_id is not None:
@@ -895,7 +1125,13 @@ class HttpBrokerEffectProvider:
             self._run_idem_keys[key] = result.identity.idempotency_key
         return resolved_id, result
 
-    async def _get_execution(self, execution_id: str) -> _ExecutionView | None:
+    async def _get_execution(
+        self,
+        execution_id: str,
+        *,
+        expected_run_id: str | None = None,
+        expected_attempt: int | None = None,
+    ) -> _ExecutionView | None:
         payload = await self._call(
             "GET",
             f"/v1/executions/{execution_id}",
@@ -919,6 +1155,16 @@ class HttpBrokerEffectProvider:
                     handle=execution_id,
                 )
             )
+        if (expected_run_id is not None and view.run_id != expected_run_id) or (
+            expected_attempt is not None and view.attempt != expected_attempt
+        ):
+            raise _BrokerCallError(
+                self._security_failure(
+                    "broker_identity_mismatch",
+                    "broker execution view does not match requested identity",
+                    handle=execution_id,
+                )
+            )
         async with self._state_lock:
             self._executions[(view.instance_id, view.run_id, view.attempt)] = (
                 view.execution_id
@@ -926,6 +1172,9 @@ class HttpBrokerEffectProvider:
             self._run_idem_keys[(view.instance_id, view.run_id, view.attempt)] = (
                 view.idempotency_key
             )
+            for shard in view.shards:
+                if shard.sandbox_id:
+                    self._sandbox_to_execution[shard.sandbox_id] = view.execution_id
         return view
 
     async def _get_shards(self, execution_id: str) -> list[_ShardView]:
@@ -939,9 +1188,14 @@ class HttpBrokerEffectProvider:
             if not isinstance(raw_shards, list):
                 msg = "shards response must contain a shards list"
                 raise ValueError(msg)
-            return [_parse_shard(s) for s in raw_shards]
+            shards = [_parse_shard(s) for s in raw_shards]
         except ValueError as exc:
             raise _BrokerCallError(self._malformed(str(exc), dispatched=False)) from exc
+        async with self._state_lock:
+            for shard in shards:
+                if shard.sandbox_id:
+                    self._sandbox_to_execution[shard.sandbox_id] = execution_id
+        return shards
 
     @staticmethod
     def _find_shard(
@@ -1017,7 +1271,12 @@ class HttpBrokerEffectProvider:
             )
         outcome = shard.outcome or shard.state
         classification = shard.classification or ""
-        if outcome == "passed" and not shard.missing_evidence:
+        if (
+            outcome == "passed"
+            and shard.state == "passed"
+            and not shard.missing_evidence
+            and shard.egress_denials == 0
+        ):
             return EffectOutcome(
                 state="succeeded",
                 provider_handle=execution_id,
@@ -1180,7 +1439,7 @@ class HttpBrokerEffectProvider:
             )
         try:
             execution_id, status = await self._resolve_execution(
-                identity, sandbox_vm_id
+                identity, sandbox_vm_id, fallback_on_missing=False
             )
             if execution_id is None or status is None:
                 return failed_outcome(
@@ -1230,7 +1489,7 @@ class HttpBrokerEffectProvider:
         while True:
             try:
                 execution_id, status = await self._resolve_execution(
-                    identity, sandbox_vm_id
+                    identity, sandbox_vm_id, fallback_on_missing=False
                 )
                 if execution_id is None or status is None:
                     return failed_outcome(
@@ -1281,7 +1540,11 @@ class HttpBrokerEffectProvider:
                     execution_id,
                     "broker shards are still active; cannot finalize artifacts",
                 )
-            view = await self._get_execution(execution_id)
+            view = await self._get_execution(
+                execution_id,
+                expected_run_id=identity.run_id,
+                expected_attempt=identity.attempt,
+            )
         except _BrokerCallError as exc:
             return exc.outcome
         artifacts = [
@@ -1348,7 +1611,11 @@ class HttpBrokerEffectProvider:
                 return EffectOutcome(
                     state="succeeded",
                     provider_handle=provider_handle,
-                    result={"cancelled": True, "already_absent": True},
+                    result={
+                        "cancelled": True,
+                        "already_absent": True,
+                        "terminated": True,
+                    },
                 )
             if status.state in ("succeeded", "failed", "cancelled"):
                 return EffectOutcome(
@@ -1358,6 +1625,7 @@ class HttpBrokerEffectProvider:
                         "cancelled": True,
                         "already_terminal": True,
                         "broker_state": status.state,
+                        "terminated": True,
                     },
                 )
             original = await self._resolve_original_identity(identity, execution_id)
@@ -1374,17 +1642,24 @@ class HttpBrokerEffectProvider:
             raw = await self._call(
                 "POST",
                 "/execution/cancel",
-                body=request.model_dump(mode="json"),
+                body=_dump_spi_request(request),
                 dispatched=True,
                 handle=execution_id,
             )
             cancelled = self._parse_operation_result(raw, dispatched=True)
+            self._verify_result_identity(
+                cancelled,
+                expected=original,
+                expected_handle=execution_id,
+                verify_key=self._key_is_run_level(original.idempotency_key),
+            )
         except _BrokerCallError as exc:
             return exc.outcome
         if cancelled.state == "unknown":
             return self._unknown(execution_id)
         if cancelled.state == "failed":
             return self._operation_error_outcome(cancelled, execution_id)
+        terminated = cancelled.state in ("succeeded", "failed", "cancelled")
         return EffectOutcome(
             state="succeeded",
             provider_handle=execution_id,
@@ -1392,6 +1667,7 @@ class HttpBrokerEffectProvider:
                 "cancelled": True,
                 "broker_state": cancelled.state,
                 "reason": reason,
+                "terminated": terminated,
             },
         )
 
@@ -1417,7 +1693,7 @@ class HttpBrokerEffectProvider:
                 "provider_handle": command_handle,
                 "result": {
                     **outcome.result,
-                    "terminated": True,
+                    "terminated": bool(outcome.result.get("terminated", False)),
                     "signal": signal,
                 },
             }
@@ -1428,13 +1704,26 @@ class HttpBrokerEffectProvider:
     ) -> bool:
         """Poll the broker until the execution is terminal or timeout elapses."""
         async with self._state_lock:
-            known = command_handle in self._executions.values()
-        if not known and not command_handle.startswith("exec_"):
+            handle = self._sandbox_to_execution.get(command_handle, command_handle)
+            expected = next(
+                (
+                    (iid, rid, att)
+                    for (iid, rid, att), exec_id in self._executions.items()
+                    if exec_id == handle and iid == self.instance_id
+                ),
+                None,
+            )
+            known = expected is not None or handle.startswith("exec_")
+        if not known:
             return False
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         while True:
             try:
-                view = await self._get_execution(command_handle)
+                view = await self._get_execution(
+                    handle,
+                    expected_run_id=expected[1] if expected else None,
+                    expected_attempt=expected[2] if expected else None,
+                )
             except _BrokerCallError:
                 return False
             if (
@@ -1456,7 +1745,11 @@ class HttpBrokerEffectProvider:
     async def _shard_inactive(
         self, execution_id: str, identity: IdempotencyIdentity
     ) -> tuple[bool, _ExecutionView | None]:
-        view = await self._get_execution(execution_id)
+        view = await self._get_execution(
+            execution_id,
+            expected_run_id=identity.run_id,
+            expected_attempt=identity.attempt,
+        )
         if view is None:
             return True, None
         shard = self._find_shard(view.shards, identity)
@@ -1495,10 +1788,31 @@ class HttpBrokerEffectProvider:
         )
         if cancelled.state != "succeeded":
             return cancelled
+        stopped = bool(cancelled.result.get("terminated", False)) or (
+            await self.wait_command_stopped(
+                command_handle=execution_id,
+                timeout_seconds=max(
+                    0.5, min(10.0, float(self.config.term_grace_seconds))
+                ),
+            )
+        )
+        if not stopped:
+            return failed_outcome(
+                ErrorClass.INFRASTRUCTURE_FAILURE,
+                "sandbox_destroy_unconfirmed",
+                "broker execution still active after cancel; sandbox "
+                "destruction is not yet confirmed",
+                retryable=True,
+                handle=sandbox_vm_id,
+            )
         return EffectOutcome(
             state="succeeded",
             provider_handle=sandbox_vm_id,
-            result={"destroyed": True, "cancel_requested": True},
+            result={
+                "destroyed": True,
+                "broker_managed": True,
+                "cancel_requested": True,
+            },
         )
 
     async def revoke_credentials(
@@ -1513,7 +1827,11 @@ class HttpBrokerEffectProvider:
                     provider_handle=credential_id,
                     result={"revoked": True, "already_absent": True},
                 )
-            view = await self._get_execution(execution_id)
+            view = await self._get_execution(
+                execution_id,
+                expected_run_id=identity.run_id,
+                expected_attempt=identity.attempt,
+            )
             inactive, _ = await self._shard_inactive(execution_id, identity)
             if inactive or (view is not None and view.cancellation_requested):
                 return EffectOutcome(
@@ -1533,7 +1851,11 @@ class HttpBrokerEffectProvider:
         return EffectOutcome(
             state="succeeded",
             provider_handle=credential_id,
-            result={"revoked": True, "cancel_requested": True},
+            result={
+                "revoked": True,
+                "broker_managed": True,
+                "cancel_requested": True,
+            },
         )
 
     async def query_by_identity(
@@ -1563,22 +1885,21 @@ class HttpBrokerEffectProvider:
                 raw = await self._call(
                     "POST",
                     "/execution/reconcile",
-                    body=reconcile_req.model_dump(mode="json"),
+                    body=_dump_spi_request(reconcile_req),
                     dispatched=True,
                     handle=execution_id,
                 )
                 reconciled = self._parse_operation_result(raw, dispatched=True)
+                self._verify_result_identity(
+                    reconciled,
+                    expected=original,
+                    expected_handle=execution_id,
+                    verify_key=self._key_is_run_level(original.idempotency_key),
+                )
                 if reconciled.state != "unknown":
                     status = reconciled
         except _BrokerCallError as exc:
-            if exc.outcome.state == "failed" and kind in (
-                SideEffectKind.SANDBOX_CREATE,
-                SideEffectKind.CREDENTIAL_ISSUE,
-                SideEffectKind.COMMAND_START,
-                SideEffectKind.TEST_EXECUTE,
-            ):
-                return self._unknown(provider_handle)
-            return exc.outcome
+            return self._post_dispatch_outcome(exc, provider_handle)
 
         if execution_id is None or status is None:
             applied = kind in (
@@ -1651,12 +1972,7 @@ class HttpBrokerEffectProvider:
                 shard = self._find_shard(shards, identity)
                 if shard is None or not shard.terminal:
                     return self._unknown(execution_id)
-                outcome = shard.outcome or shard.state
-                classification = (
-                    "passed"
-                    if outcome == "passed" and not shard.missing_evidence
-                    else _terminal_shard_status(shard)
-                )
+                classification = _terminal_shard_status(shard)
                 return EffectOutcome(
                     state="succeeded",
                     provider_handle=execution_id,
@@ -1664,6 +1980,9 @@ class HttpBrokerEffectProvider:
                         "found": True,
                         "applied": True,
                         "classification": classification,
+                        "broker_classification": shard.classification,
+                        "missing_evidence": list(shard.missing_evidence),
+                        "exit_code": 0 if classification == "passed" else None,
                         "evidence_refs": self._evidence_refs(execution_id, shard),
                         "artifacts": shard.artifacts,
                         "recovered_from": "unknown",
@@ -1674,7 +1993,7 @@ class HttpBrokerEffectProvider:
                     return self._unknown(execution_id)
                 return await self.finalize_artifacts(identity=identity, shards=[])
         except _BrokerCallError as exc:
-            return exc.outcome
+            return self._post_dispatch_outcome(exc, provider_handle)
 
         applied = status.state in ("succeeded", "failed", "cancelled")
         return EffectOutcome(
@@ -1687,18 +2006,47 @@ class HttpBrokerEffectProvider:
             },
         )
 
+    async def _candidate_execution_ids(self, instance_id: str) -> list[str]:
+        """Collect tracked execution handles from memory and durable shards."""
+        async with self._state_lock:
+            candidates = {
+                exec_id
+                for (iid, _run_id, _attempt), exec_id in self._executions.items()
+                if iid == instance_id
+            }
+        if self._store is not None:
+            for shard in await self._store.list_shards(instance_id):
+                for handle in (shard.sandbox_vm_id, shard.command_handle):
+                    if not handle:
+                        continue
+                    resolved = self._sandbox_to_execution.get(handle, handle)
+                    if resolved.startswith("exec_"):
+                        candidates.add(resolved)
+        return sorted(candidates)
+
+    @staticmethod
+    def _shard_credential_handle(view: _ExecutionView, shard: _ShardView) -> str:
+        shard_id = (
+            f"shard-{shard.ordinal:03d}-{shard.shard_key.removeprefix('sha256:')[:12]}"
+        )
+        return deterministic_id(
+            "credential",
+            view.instance_id,
+            view.run_id,
+            str(view.attempt),
+            shard_id,
+        )
+
     async def list_active_resources(self, *, instance_id: str) -> ActiveResources:
-        """List un-destroyed VMs, active commands, and credentials for tracked runs."""
+        """List live execution-scoped handles matching persisted shard handles.
+
+        ``ShardState.sandbox_vm_id`` and broker command handles for this bridge
+        are ``exec_<id>`` execution handles (never raw ``sbx_...`` VM names), so
+        orphan sweeps pass handles that resolve directly to the execution.
+        """
         if instance_id != self.instance_id:
             return ActiveResources()
-        async with self._state_lock:
-            execution_ids = sorted(
-                {
-                    exec_id
-                    for (iid, _run_id, _attempt), exec_id in self._executions.items()
-                    if iid == instance_id
-                }
-            )
+        execution_ids = await self._candidate_execution_ids(instance_id)
         vms: list[str] = []
         commands: list[str] = []
         credentials: list[str] = []
@@ -1709,20 +2057,13 @@ class HttpBrokerEffectProvider:
                 continue
             if view is None or view.state == "terminal":
                 continue
-            for shard in view.shards:
-                if shard.terminal:
-                    continue
-                if shard.sandbox_id and not shard.destroyed:
-                    vms.append(shard.sandbox_id)
-                commands.append(execution_id)
-                cred_id = deterministic_id(
-                    "credential",
-                    view.instance_id,
-                    view.run_id,
-                    str(view.attempt),
-                    f"shard-{shard.ordinal:03d}-{shard.shard_key.removeprefix('sha256:')[:12]}",
-                )
-                credentials.append(cred_id)
+            active_shards = [s for s in view.shards if not s.terminal]
+            if not active_shards:
+                continue
+            vms.append(execution_id)
+            commands.append(execution_id)
+            for shard in active_shards:
+                credentials.append(self._shard_credential_handle(view, shard))
         return ActiveResources(
             sandbox_vm_ids=sorted(set(vms)),
             command_handles=sorted(set(commands)),
@@ -1730,17 +2071,10 @@ class HttpBrokerEffectProvider:
         )
 
     async def list_resource_owners(self, *, instance_id: str) -> dict[str, str]:
-        """Map tracked live broker resource IDs to their owning run IDs."""
+        """Map live canonical resource handles to their owning run IDs."""
         if instance_id != self.instance_id:
             return {}
-        async with self._state_lock:
-            execution_ids = sorted(
-                {
-                    exec_id
-                    for (iid, _run_id, _attempt), exec_id in self._executions.items()
-                    if iid == instance_id
-                }
-            )
+        execution_ids = await self._candidate_execution_ids(instance_id)
         owners: dict[str, str] = {}
         for execution_id in execution_ids:
             try:
@@ -1749,12 +2083,13 @@ class HttpBrokerEffectProvider:
                 continue
             if view is None or view.state == "terminal":
                 continue
-            for shard in view.shards:
-                if shard.terminal:
-                    continue
-                if shard.sandbox_id and not shard.destroyed:
-                    owners[shard.sandbox_id] = view.run_id
-                owners[execution_id] = view.run_id
+            active_shards = [s for s in view.shards if not s.terminal]
+            if not active_shards:
+                continue
+            owners[execution_id] = view.run_id
+            for shard in active_shards:
+                cred_id = self._shard_credential_handle(view, shard)
+                owners[cred_id] = view.run_id
         return owners
 
     async def health(self, contract_version: str = CONTRACT_VERSION) -> HealthResult:
@@ -1789,14 +2124,23 @@ def _error_class_for_shard(shard: _ShardView | None) -> ErrorClass:
 
 
 def _terminal_shard_status(shard: _ShardView) -> str:
-    if shard.outcome == "passed" and not shard.missing_evidence:
+    outcome = shard.outcome or shard.state
+    if (
+        outcome == "passed"
+        and shard.state == "passed"
+        and not shard.missing_evidence
+        and shard.egress_denials == 0
+    ):
         return "passed"
-    if shard.egress_denials > 0 or shard.outcome == "quarantined":
+    if shard.egress_denials > 0 or outcome == "quarantined":
         return "quarantined"
-    if shard.outcome == "failed":
+    if outcome == "failed":
         return "failed"
-    if shard.outcome in _TERMINAL_SHARD_STATES:
-        return shard.outcome
+    if outcome == "passed":
+        # Passed process exit without complete mandatory evidence never passes.
+        return "incomplete"
+    if outcome in _TERMINAL_SHARD_STATES:
+        return outcome
     return "incomplete"
 
 
