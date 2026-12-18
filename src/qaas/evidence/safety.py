@@ -202,15 +202,23 @@ _TOKEN_ASSIGNMENT_RE = re.compile(
     r"(?i)\b(api[_-]?key|client[_-]?secret|secret[_-]?key|access[_-]?token|"
     r"auth[_-]?token|password|passwd|authorization|cookie)\b"
     r"(\s*[:=]\s*)([\"']?)(?!\[REDACTED\]|secret://|vault://|env-ref://)"
-    r"([^\s\"']{6,})\3"
+    r"([^\s\"']{6,})\3",
+    re.ASCII,
 )
 _URL_PASSWORD_RE = re.compile(
     r"\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)"
-    r"://([^\s:/@]+):([^\s/@]+)@"
+    r"://([^\s:/@]+):([^\s/@]+)@",
+    re.ASCII,
 )
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-_BASIC_RE = re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{8,}\b")
-_SYNTHETIC_TOKEN_RE = re.compile(r"\bsk-synthetic-[A-Za-z0-9_-]{4,}\b")
+_JWT_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", re.ASCII
+)
+_BASIC_RE = re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{8,}\b", re.ASCII)
+_SYNTHETIC_TOKEN_RE = re.compile(r"\bsk-synthetic-[A-Za-z0-9_-]{4,}\b", re.ASCII)
+_ASCII_TOKEN_VALUE_PATTERNS = tuple(
+    re.compile(pattern.pattern, (pattern.flags & ~re.UNICODE) | re.ASCII)
+    for pattern in TOKEN_VALUE_PATTERNS
+)
 
 
 class DefectFinding(BaseModel):
@@ -413,7 +421,7 @@ def redact_secrets(text: str, *, media_type: str) -> tuple[str, list[str]]:
             working, json_hits = _redact_structured_json(working)
             hits.extend(json_hits)
 
-    for index, pattern in enumerate(TOKEN_VALUE_PATTERNS):
+    for index, pattern in enumerate(_ASCII_TOKEN_VALUE_PATTERNS):
         if pattern.search(working):
             hits.append(f"token_pattern_{index}")
         working = pattern.sub(REDACTED, working)
@@ -626,11 +634,6 @@ def _scan_archive_member(
         text, source_encoding = decoded
         redacted, hits = redact_secrets(text, media_type=_member_media_type(name))
         if hits:
-            action = (
-                DefectAction.REDACTED
-                if policy.secret_action == "redact"
-                else DefectAction.QUARANTINED
-            )
             detail: dict[str, Any] = {
                 "member": safe_name,
                 "archive_digest": archive_digest,
@@ -638,15 +641,23 @@ def _scan_archive_member(
             }
             if source_encoding != "utf-8":
                 detail["source_encoding"] = source_encoding
-            finding = DefectFinding(
-                defect_type=DefectType.SECRET_DETECTED,
-                severity=DefectSeverity.CRITICAL,
-                action=action,
-                detail=detail,
-            )
             if policy.secret_action == "quarantine":
+                finding = DefectFinding(
+                    defect_type=DefectType.SECRET_DETECTED,
+                    severity=DefectSeverity.CRITICAL,
+                    action=DefectAction.QUARANTINED,
+                    detail=detail,
+                )
                 return content, [finding], True, "secret_detected"
-            return redacted.encode("utf-8"), [finding], False, None
+            redacted_bytes = redacted.encode("utf-8")
+            if not _has_binary_token(redacted_bytes):
+                finding = DefectFinding(
+                    defect_type=DefectType.SECRET_DETECTED,
+                    severity=DefectSeverity.CRITICAL,
+                    action=DefectAction.REDACTED,
+                    detail=detail,
+                )
+                return redacted_bytes, [finding], False, None
         if _has_binary_token(content):
             finding = DefectFinding(
                 defect_type=DefectType.SECRET_DETECTED,
@@ -684,7 +695,7 @@ def _has_binary_token(data: bytes) -> bool:
     if _has_private_key(data):
         return True
     sample = data.decode("latin-1")
-    if any(pattern.search(sample) for pattern in TOKEN_VALUE_PATTERNS):
+    if any(pattern.search(sample) for pattern in _ASCII_TOKEN_VALUE_PATTERNS):
         return True
     if (
         _SYNTHETIC_TOKEN_RE.search(sample)
@@ -695,7 +706,7 @@ def _has_binary_token(data: bytes) -> bool:
     if b"\x00" in data:
         for encoding in ("utf-16-le", "utf-16-be"):
             decoded = data.decode(encoding, errors="ignore")
-            if any(pattern.search(decoded) for pattern in TOKEN_VALUE_PATTERNS):
+            if any(pattern.search(decoded) for pattern in _ASCII_TOKEN_VALUE_PATTERNS):
                 return True
     return False
 
@@ -807,6 +818,19 @@ def _repack_zip(members: list[tuple[str, bytes, bool]], policy: SafetyPolicy) ->
 
 def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanResult:
     archive_digest = sha256_digest(data)
+    eocd_pos = data.rfind(b"PK\x05\x06")
+    if eocd_pos < 0 or eocd_pos + 22 > len(data):
+        msg = "missing or truncated ZIP EOCD record"
+        raise HostileArtifactError(msg, code="mime_mismatch")
+    comment_len = int.from_bytes(data[eocd_pos + 20 : eocd_pos + 22], "little")
+    cd_size = int.from_bytes(data[eocd_pos + 12 : eocd_pos + 16], "little")
+    cd_offset = int.from_bytes(data[eocd_pos + 16 : eocd_pos + 20], "little")
+    if eocd_pos + 22 + comment_len != len(data):
+        msg = "trailing data after ZIP EOCD record"
+        raise HostileArtifactError(msg, code="mime_mismatch")
+    if cd_offset + cd_size != eocd_pos:
+        msg = "ZIP central directory offsets do not match EOCD"
+        raise HostileArtifactError(msg, code="mime_mismatch")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             infos = archive.infolist()
@@ -1032,6 +1056,7 @@ def _inspect_gzip(
 
 def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanResult:
     archive_digest = sha256_digest(data)
+    last_member_end = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             count = 0
@@ -1045,6 +1070,8 @@ def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanRe
                     msg = f"tar exceeds {policy.max_archive_entries} entries"
                     raise HostileArtifactError(msg, code="archive_bomb")
                 _check_path_traversal(member.name)
+                member_end = ((member.offset_data + member.size + 511) // 512) * 512
+                last_member_end = max(last_member_end, member_end)
                 if member.issym() or member.islnk():
                     msg = f"tar link rejected: {_safe_label(member.name)!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
@@ -1093,6 +1120,9 @@ def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanRe
     except tarfile.TarError as exc:
         msg = "corrupt or invalid tar archive"
         raise HostileArtifactError(msg, code="mime_mismatch") from exc
+    if last_member_end + 1024 > len(data) or data[last_member_end:].strip(b"\x00"):
+        msg = "missing end blocks or non-zero trailing data after TAR archive"
+        raise HostileArtifactError(msg, code="mime_mismatch")
     if not changed:
         return ArchiveScanResult(data=data, findings=findings)
     buffer = io.BytesIO()
