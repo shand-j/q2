@@ -2,9 +2,12 @@
 
 ## Status
 
-**Proposed** (2026-12-16) — requires independent QA/security review
-(`needs-independent-qa`). Live Railway execution remains blocked on spike #16,
-PRD-003 Temporal integration, and this review.
+**Proposed** (2026-12-16; round-3 remediation 2026-12-18) — requires independent
+QA/security review (`needs-independent-qa`). Spike #16 live Railway feasibility
+passed 12/12 in PR #46 (`fix/railway-spike-live-remediation`, pending its
+independent review/merge); unreviewed production execution remains gated on
+PR #46 merge, PRD-003 Temporal HTTP integration (#44), PRD-002 IaC wiring, and
+fresh exact-head review of this PR.
 
 ## Context
 
@@ -59,9 +62,12 @@ contracts.
   `BROKER_ALLOW_SYNTHETIC_TEST_KEYS=true`. Railway/production mode requires
   `BROKER_SIGNING_KEYS_PATH` and `BROKER_STATE_PATH` explicitly.
 - The runtime Docker stage installs production dependencies only, copies only
-  compiled `dist/src`, canonical schemas, and the (empty in git)
-  `profiles/runners/v1` directory, and fails the build if any `*synthetic*` or
-  `*test-only*` file appears under `/app`. Both `FROM` lines are digest-pinned.
+  compiled `dist/src`, top-level canonical JSON schemas (`contracts/v1/*.json`
+  and `contracts/adapter-spi/v1/*.json`, excluding `examples/` and
+  `test-vectors/` so the public PRD-001 vector secret is not shipped in the
+  runtime image), and the (empty in git) `profiles/runners/v1` directory, and
+  fails the build if any `*synthetic*`, `*test-only*`, `*test-vectors*`, or
+  `*vector*` file appears under `/app`. Both `FROM` lines are digest-pinned.
 
 ### 2. Durable Copy-on-Write State and Single-Writer Locking
 
@@ -90,7 +96,10 @@ contracts.
   time). Foreign-hostname locks, unknown-boot locks, and live PIDs are never
   reclaimed by elapsed time; startup fails closed with `STATE_LOCK_HELD` and
   operator remediation instructions. `close()` removes the lock directory only
-  if `lock_id` still matches.
+  if `lock_id` still matches. If lock acquisition fails after `mkdir(lockDir)`
+  (for example while writing `owner.json` or the initial heartbeat), the
+  partially created lock directory is removed so no ownerless lock blocks the
+  next startup.
 
 ### 3. Write-Ahead Provision Intents and Paginated Orphan Reconciliation
 
@@ -105,10 +114,30 @@ contracts.
   - Remote VMs matching an open provision intent (by `QAAS_PROVISION_INTENT_ID`
     label when available, else by image + network mode + `createdAt >= intent.created_at - 10s`)
     are **adopted**: `sandbox_id` and provenance are persisted before
-    reconciliation.
-  - Any remote VM not backing an active tracked attempt is **destroyed**,
+    reconciliation. Railway's GraphQL `Sandbox` type exposes no custom labels,
+    so `RealRailwayClient` relies on the deterministic `(image, networkIsolation,
+    createdAt)` heuristic scoped to the engagement's environment; ambiguous
+    multi-match candidates fail safe (never adopted, destroyed as orphans).
+  - Every **non-terminal** persisted attempt with a bound `sandbox_id` and
+    `provenance.destroyed === false` — including attempts marked `unknown` or
+    `reconciling` during startup — is treated as **live-tracked** during the
+    orphan sweep, so per-shard `reconcileShard()` can reattach by
+    `session_name` or read `result.json` before the VM is destroyed. Terminal
+    attempts whose prior `destroy()` failed are still swept and destroyed.
+  - Any remote VM not backing a non-terminal tracked attempt is **destroyed**,
     counted in `orphan_count` / `destroyed_orphans`, and marked destroyed in
-    durable state.
+    durable state. `RealSandboxHandle.destroy()` polls the asynchronous
+    `DESTROYING -> DESTROYED` transition (bounded by
+    `BROKER_DESTROY_TIMEOUT_MS`, default 15s) and fails closed if the VM does
+    not reach `DESTROYED`.
+- **Restart before provisioning:** if a broker restarts while a shard is still
+  `queued` (or crashed after `insertExecution` before any `provision_intent`
+  was persisted), no remote side effect was ever initiated. Startup and
+  `reconcileShard()` classify it `infrastructure_failed` (`retryable: true`)
+  rather than non-retryable `unknown`, so Temporal can immediately link
+  `attempt + 1`. Likewise, if `client.connect()` returns
+  `SandboxNotFoundError` and no `result.json` exists, the attempt is
+  `infrastructure_failed` (`retryable: true`).
 
 ### 4. Deterministic Sessions and Authoritative Exit Codes
 
@@ -124,6 +153,28 @@ contracts.
   Thus an exit-0 run recovered after a crash is `passed` (provided all required
   artifacts exist), never `failed`. If `result.json` is absent, the shard is
   `incomplete` (or `unknown` if the sandbox cannot be reached), never `passed`.
+- **Root-owned evidence staging & symlink confinement (INV-007):** `/qaas` is
+  root-owned (`0755`); only `/qaas/work` and `/qaas/out` are writable by
+  `uid=10001`. After the payload exits, the root runner wrapper stages evidence
+  into `/qaas/evidence` (`0700`, `root:root`, files `0600`), accepting only
+  regular non-symlink files whose `readlink -f` path matches the literal
+  `/qaas/out/...` path (rejecting symlinks, `..`, and directory escapes). The
+  broker reads evidence from `/qaas/evidence` (falling back to `/qaas/out` only
+  when no staged file exists, e.g. adopted legacy VMs) and independently
+  rejects symlinks (`S_IFLNK`), non-regular files, and blob entry names that are
+  not plain `*.zip` basenames.
+- **Bounded `report_data`:** `playwright_json` and `k6_summary` are persisted in
+  durable state only when the raw and canonical JSON each fit within 256 KiB;
+  `junit_xml` is stored only as a bounded `{ present, size_bytes, sha256 }`
+  summary rather than raw XML. Oversized or unparseable reports are omitted from
+  `state.json` while their artifact digests remain recorded.
+- **Playwright report contract:** the signed Playwright profile runs
+  `--reporter=blob,line,json` with `PLAYWRIGHT_BLOB_OUTPUT_DIR=/qaas/out/blob-report`
+  and `PLAYWRIGHT_JSON_OUTPUT_NAME=/qaas/out/playwright-results.json` (Playwright
+  otherwise writes `blob-report/` under the working directory and never writes
+  JSON). If `playwright-results.json` is absent, the broker extracts
+  `report.json` from the collected `playwright_blob` ZIP via
+  `parsePlaywrightBlobZip()` so real blob-only runs still merge and pass.
 
 ### 5. Strict-Mode Approved Targets (Security Finding F3 / Issue #36)
 
@@ -264,6 +315,99 @@ run_spec_sha256, policy_version, checked_by, checked_at)` under a dedicated
 policy key) and require verification in strict mode once `contracts/**` admits
 the field.
 
+### 8. Round-3 Peer/QA Remediation and Live Railway microVM Carry-overs (PR #46)
+
+Round-3 independent peer (`peer-pr29`) and QA/security (`qa-pr29`) reviews, plus
+live 12/12 Railway microVM qualification on `fix/railway-spike-live-remediation`
+(PR #46), drove the following lifecycle, resource-bound, and VM invariants:
+
+1. **End-to-end cancellation (Peer B1 / QA-2):** each shard registers its
+   `ActiveHandle` / `AbortController` in `#activeHandles` synchronously before
+   transitioning to `provisioning` (before `client.create()`), passes the signal
+   into `client.create()` and the root `bootstrap` exec, and re-checks both the
+   in-memory flag and durable `cancellation_requested` after `create()`, after
+   bootstrap, after egress proof verification, and immediately before runner
+   `exec`. Cancelling during VM creation or bootstrap skips/aborts the runner,
+   destroys the VM, and classifies `cancelled`.
+2. **Explicit TERM -> grace -> KILL + settle deadlines (QA-4):** Railway's
+   `ExecHandle.kill()` delivers a single signal with no automatic escalation.
+   `RealRailwayClient` sends `TERM`, escalates to `KILL` after `killGraceMs`,
+   and arms a post-KILL hard settle timer (default
+   `min(killGraceMs, 5000)` ms, overridable via
+   `BROKER_EXEC_SETTLE_TIMEOUT_MS`) plus an optional `idleTimeoutMs`. If a wedged
+   agent or half-open tcp-proxy delivers neither `exit` nor `close`, the exec
+   rejects with `ExecInterruptedError` so the shard reconciles instead of
+   leaking a concurrency slot forever. `CapacityController` also attaches
+   rejection handlers when releasing leases so no abort path creates an
+   unhandled rejection.
+3. **Wire- and heap-bounded artifacts and logs (Peer B3 / OBS-1 / OBS-2):**
+   `RealSandboxHandle.readFileStream(path, { maxBytes })` stats the file, sends
+   `length = min(stat.size, maxBytes + 1)` on `/ws/files`, enqueues binary frames
+   incrementally without buffering or UTF-16 round-tripping, closes the socket
+   as soon as the bound or `FILES_READ_END` is reached, and aborts on consumer
+   `cancel()`. `readFileText(path, { length })` bounds the wire read and rejects
+   oversized or malformed frames; all `/ws/files` handshakes, RPCs, and stream
+   idle periods are bounded by `BROKER_FILES_TIMEOUT_MS` (default 30s).
+   `onStdout`/`onStderr` stop at `maxOutputBytes` counted in UTF-8 bytes (with
+   streaming UTF-8 decoding across frame boundaries), and `#log()` slices log
+   chunks by UTF-8 bytes rather than UTF-16 code units.
+4. **Idempotency and SPI binding (QA-5 / Peer NB-1 / NB-2 / OBS-3 / OBS-4):**
+   - Concurrent in-process `startExecution()` calls catch
+     `IDEMPOTENCY_CONFLICT` from `insertExecution` and return the winning record
+     as `duplicate: true` when `run_spec_sha256` and `profile_digest` match.
+   - `sha256:` `shard_keys` validate against the resolved signed `profileDigest`
+     even when optional `execution_profile.sha256` is omitted.
+   - SPI `provider_handle` lookups (`status`, `shards`, `logs`, `reconcile`)
+     verify `instance_id`, `run_id`, `idempotency_key`, and `attempt` against
+     `identity` (`403 CROSS_ENGAGEMENT` / `409 IDEMPOTENCY_CONFLICT`).
+   - SPI `start.deadline` (`deadline_at` and `timeout_seconds`) and RunSpec
+     deadlines are validated pre-VM (expired deadlines fail `POLICY_REJECTED`)
+     and cap the runner's `timeoutSec` via persisted `deadline_at`.
+   - REST `identity.attempt` and `identity.idempotency_key` must match the
+     top-level `attempt` and `run_spec.idempotency_key`.
+5. **Pre-firewall toolchain and nftables correctness (Peer NB-3 / OBS-5, live
+   `SPIKE-06`/`SPIKE-07`):** runner images must pre-install `nft`, `setpriv`,
+   `prlimit`, `getent`, `awk`, `readlink`, `sha256sum`, and `mktemp`; bootstrap
+   fails closed (`exit 78`) rather than running `apt-get`/`apk`/`dnf` over
+   unrestricted NAT before the firewall is active. The unreachable `iptables`
+   fallback (`NFT_ACTIVE=0` vs required `nft_active === 1`) is removed. When the
+   Railway kernel lacks `nfnetlink_log`, bootstrap renders a counters-only
+   ruleset to a `0600` `mktemp` file, validates with `nft -c -f`, applies with
+   `nft -f <file>`, and verifies `hook output` + `policy drop` via numeric
+   `nft -n list table inet qaas_egress`.
+6. **Railway PID 1 (`rlwy-init`) preservation (live `SPIKE-06`/`SPIKE-07`):**
+   `policy drop` on `hook output` orders rules as: `ct state invalid` drop ->
+   cloud-metadata IPv4/IPv6 denies -> **`meta skuid 0 oifname "eth0" counter
+   accept`** -> private/loopback/control IPv4 and IPv6 ULA denies -> loopback /
+   resolver / approved `(ip, port)` accepts -> `ct state established,related`
+   accept -> `QAAS_EGRESS_DENY` log + drop. Without the root-only exemption
+   after metadata denies and before private/IPv6 denies, `rlwy-init` health
+   probes and `fd12::10` DNS fail and tcp-proxy drops the VM into recovery mode.
+   Untrusted payloads run as `uid=10001` with `no_new_privs`, empty capability
+   sets, and read-only `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, so they
+   can never match `skuid=0`; validated approved hosts are pinned in `/etc/hosts`
+   before DNS is restricted.
+7. **SFTP visibility and disk ceilings (live `SPIKE-05` / `SPIKE-10`):** Railway's
+   host-side SFTP (`/writeable/merged`) cannot see guest tmpfs mounts, so
+   `/qaas/out` stays on the root ext4 filesystem (never a guest tmpfs), while
+   `/qaas/scratch` is a size-capped `tmpfs` (`nosuid,nodev,noexec`) for runner
+   scratch files. The root wrapper runs the payload under
+   `prlimit --fsize=BROKER_ARTIFACT_MAX_BYTES --core=0` so no single payload
+   file can exhaust the VM root filesystem.
+8. **Hypervisor CPU ceiling (live `SPIKE-04`):** Railway enforces `resources.cpu`
+   at the Firecracker hypervisor (`max(1, ceil(cpu))` guest vCPUs); guest cgroup
+   v2 `cpu.max` remains `max 100000`. Broker provenance and capacity accounting
+   therefore rely on profile `resources.cpu` + hypervisor vCPU count rather than
+   expecting a finite guest `cpu.max`, while `memoryGB` is enforced in guest
+   cgroup v2 `memory.max`.
+9. **Task credential minting disposition (Peer NB-4d):** artifact collection is
+   broker-pull over short-lived, sandbox-scoped `/ws/files` shell tokens held
+   only in `RealRailwayClient`. No artifact-upload token is minted or injected
+   into the untrusted VM, so `TaskCredentialBroker.mint()` remains an unwired
+   interface boundary reserved for a future push-based artifact store;
+   `revokeForExecution()` still runs on every terminal, cancellation, and
+   teardown path.
+
 ## Consequences
 
 ### Positive
@@ -277,8 +421,8 @@ the field.
 - Broker crashes at any point in the VM lifecycle converge to a safe state:
   no duplicate command execution, no silent log loss, no leaked orphan VMs, and
   no false `passed` or false `failed` classifications.
-- Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all 33
-  TypeScript tests and 27 Python SPI/startup tests run offline in seconds.
+- Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all 53
+  TypeScript tests and 32 Python SPI/startup tests run offline in seconds.
 
 ### Negative / Trade-offs
 
@@ -295,9 +439,9 @@ the field.
 ## Verification
 
 - `npm run --workspace services/sandbox-broker typecheck`
-- `npm run --workspace services/sandbox-broker test` (33/33 passing)
+- `npm run --workspace services/sandbox-broker test` (53/53 passing)
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
-  (27 passing; scoped AT-004-01..05 evidence only — full-suite coverage runs
+  (32 passing; scoped AT-004-01..05 evidence only — full-suite coverage runs
   write to a separate `--at-report` path so `at-001`..`at-003` stay untouched)
 - Local Docker build + runtime inspection + fail-closed startup check.
 
