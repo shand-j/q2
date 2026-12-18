@@ -297,7 +297,7 @@ async def test_export_and_restore_into_fresh_store_preserves_digests_without_rep
     # Restore into a completely fresh store + blob root with zero Allure projections.
     fresh_store = InMemoryEvidenceStore()
     fresh_blobs = LocalFilesystemBlobStore(tmp_path / "restored-blobs")
-    restorer = EvidenceRestorer(fresh_store, fresh_blobs)
+    restorer = EvidenceRestorer(fresh_store, fresh_blobs, export_root=export_root)
     report = await restorer.restore_directory(export_dir)
     assert report.status == "verified"
     assert report.bundles_restored == 1
@@ -360,7 +360,9 @@ async def test_tampered_or_traversing_export_is_rejected_on_restore(
             dst.addfile(info, io.BytesIO(data))
     with pytest.raises(ExportIntegrityError):
         await EvidenceRestorer(
-            InMemoryEvidenceStore(), LocalFilesystemBlobStore(tmp_path / "r1")
+            InMemoryEvidenceStore(),
+            LocalFilesystemBlobStore(tmp_path / "r1"),
+            export_root=tmp_path,
         ).restore_tar(tampered_tar)
 
     evil_tar = tmp_path / "evil.tar"
@@ -370,7 +372,9 @@ async def test_tampered_or_traversing_export_is_rejected_on_restore(
         archive.addfile(info, io.BytesIO(b"{}"))
     with pytest.raises(ExportIntegrityError):
         await EvidenceRestorer(
-            InMemoryEvidenceStore(), LocalFilesystemBlobStore(tmp_path / "r2")
+            InMemoryEvidenceStore(),
+            LocalFilesystemBlobStore(tmp_path / "r2"),
+            export_root=tmp_path,
         ).restore_tar(evil_tar)
 
     forged_dir = export_root / "forged"
@@ -386,7 +390,9 @@ async def test_tampered_or_traversing_export_is_rejected_on_restore(
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(ExportIntegrityError):
         await EvidenceRestorer(
-            InMemoryEvidenceStore(), LocalFilesystemBlobStore(tmp_path / "r3")
+            InMemoryEvidenceStore(),
+            LocalFilesystemBlobStore(tmp_path / "r3"),
+            export_root=export_root,
         ).restore_directory(forged_dir)
 
 

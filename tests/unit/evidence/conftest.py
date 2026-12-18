@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from helpers import build_plan
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
+from qaas.evidence.models import EvidenceBase
 from qaas.evidence.service import EvidenceService
 from qaas.evidence.specs import RunEvidencePlan
 from qaas.evidence.storage import LocalFilesystemBlobStore
-from qaas.evidence.store import InMemoryEvidenceStore
+from qaas.evidence.store import InMemoryEvidenceStore, SqlAlchemyEvidenceStore
 
 
 @pytest.fixture
@@ -61,3 +65,18 @@ def sample_plan(
     run_spec_dict: dict[str, Any], evidence_fixtures: Path
 ) -> RunEvidencePlan:
     return build_plan(run_spec_dict, evidence_fixtures)
+
+
+@pytest.fixture
+async def sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
+    pytest.importorskip("aiosqlite")
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS evidence")
+        await conn.run_sync(EvidenceBase.metadata.create_all)
+    yield SqlAlchemyEvidenceStore(async_sessionmaker(engine, expire_on_commit=False))
+    await engine.dispose()

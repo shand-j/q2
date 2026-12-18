@@ -180,7 +180,7 @@ async def test_f4_dotdot_traversal_is_rejected(
     assert not (tmp_path / "outside.tar").exists()
 
     outside = tmp_path / "outside"
-    await EvidenceExporter(store, blob_store).export_directory(
+    await EvidenceExporter(store, blob_store, export_root=tmp_path).export_directory(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=outside,
@@ -229,12 +229,12 @@ async def test_f4_absolute_paths_outside_export_root_are_rejected(
         assert exported.json()["error"]["code"] == "export_integrity_failure"
         assert not destination.exists()
 
-    await EvidenceExporter(store, blob_store).export_directory(
+    await EvidenceExporter(store, blob_store, export_root=tmp_path).export_directory(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=outside_dir,
     )
-    await EvidenceExporter(store, blob_store).export_tar(
+    await EvidenceExporter(store, blob_store, export_root=tmp_path).export_tar(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=outside_tar,
@@ -276,12 +276,12 @@ async def test_f4_symlink_and_dangling_link_escapes_are_rejected(
     outside = tmp_path / "outside"
     outside_dir = outside / "valid-export"
     outside_tar = outside / "valid.tar"
-    await EvidenceExporter(store, blob_store).export_directory(
+    await EvidenceExporter(store, blob_store, export_root=tmp_path).export_directory(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=outside_dir,
     )
-    await EvidenceExporter(store, blob_store).export_tar(
+    await EvidenceExporter(store, blob_store, export_root=tmp_path).export_tar(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=outside_tar,
@@ -363,7 +363,7 @@ async def test_f4_router_and_service_fail_closed_without_configured_root(
     service = EvidenceService(store, blob_store)
     bundle = await register_complete_run(service, sample_plan, evidence_fixtures)
     real_export = tmp_path / "real-export"
-    await EvidenceExporter(store, blob_store).export_directory(
+    await EvidenceExporter(store, blob_store, export_root=tmp_path).export_directory(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=real_export,

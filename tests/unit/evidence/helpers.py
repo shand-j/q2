@@ -8,8 +8,14 @@ import struct
 import tarfile
 import zipfile
 import zlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 from qaas.contracts.adapter_spi import Deadline, IdempotencyIdentity, StartRequest
 from qaas.contracts.canonical import sha256_digest
@@ -25,6 +31,11 @@ from qaas.evidence.specs import (
     ShardExecutionResult,
     ShardRequirement,
     StoredArtifact,
+)
+from qaas.evidence.store import (
+    EvidenceStore,
+    InMemoryEvidenceStore,
+    SqlAlchemyEvidenceStore,
 )
 
 INSTANCE_ID = "11111111-1111-4111-8111-111111111111"
@@ -114,6 +125,38 @@ def png_bytes(payload: bytes = b"synthetic-pixel-data") -> bytes:
         + _png_chunk(b"IDAT", idat)
         + _png_chunk(b"IEND", b"")
     )
+
+
+@asynccontextmanager
+async def open_sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
+    """Yield a real async-SQLite SqlAlchemyEvidenceStore and dispose its engine."""
+    pytest.importorskip("aiosqlite")
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    try:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS evidence")
+            await conn.run_sync(EvidenceBase.metadata.create_all)
+        yield SqlAlchemyEvidenceStore(
+            async_sessionmaker(engine, expire_on_commit=False)
+        )
+    finally:
+        await engine.dispose()
+
+
+@asynccontextmanager
+async def open_backend_store(backend: str) -> AsyncIterator[EvidenceStore]:
+    """Yield an in-memory or real-SQLite evidence store for parametrized tests."""
+    if backend == "memory":
+        yield InMemoryEvidenceStore()
+    elif backend == "sql":
+        async with open_sql_store() as store:
+            yield store
+    else:
+        raise ValueError(f"unknown store backend: {backend}")
 
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
@@ -369,6 +412,8 @@ __all__ = [
     "build_plan",
     "elf_bytes",
     "make_spec",
+    "open_backend_store",
+    "open_sql_store",
     "pe_bytes",
     "png_bytes",
     "register_complete_run",
