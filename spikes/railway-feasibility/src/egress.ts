@@ -200,13 +200,13 @@ export function renderCountersOnlyRuleset(ruleset: string): string {
 export function parseHostPort(value: string, defaultPort: number): DestinationPort {
   const trimmed = value.trim();
   const m = /^(.+):(\d{1,5})$/.exec(trimmed);
-  if (m) {
-    const port = Number(m[2]);
-    assertValidPort(port);
-    return { host: m[1]!, port };
+  const host = m ? m[1]! : trimmed;
+  const port = m ? Number(m[2]) : defaultPort;
+  assertValidPort(port);
+  if (!net.isIP(host) && !IPV4_RE.test(host) && !IPV6_RE.test(host) && !HOSTNAME_RE.test(host)) {
+    throw new Error(`Invalid host in target: ${host}`);
   }
-  assertValidPort(defaultPort);
-  return { host: trimmed, port: defaultPort };
+  return { host, port };
 }
 
 export function runnerAssetPaths(): { bootstrap: string; bounded: string; template: string; seccompSource: string } {

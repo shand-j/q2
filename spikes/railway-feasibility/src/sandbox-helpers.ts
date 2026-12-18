@@ -52,6 +52,7 @@ export function defaultEgressPolicy(): EgressPolicy {
       "ssh.railway.com",
     ],
     pinHosts: true,
+    preservePlatformAgent: true,
   };
 }
 
@@ -170,9 +171,23 @@ export async function execHardened(
   });
   const durationMs = Math.round(performance.now() - start);
 
-  const resultText = await sandbox.files.read("/run/qaas/out/result.json");
+  const readOptional = async (path: string): Promise<string | null> => {
+    try {
+      return await sandbox.files.read(path);
+    } catch {
+      return null;
+    }
+  };
+  const resultText = await readOptional("/run/qaas/out/result.json");
+  const isolationText = await readOptional("/run/qaas/isolation.json");
+  if (resultText === null || isolationText === null) {
+    const missing = [resultText === null ? "/run/qaas/out/result.json" : null, isolationText === null ? "/run/qaas/isolation.json" : null].filter(Boolean).join(", ");
+    const stderrTail = raw.stderr.trim().slice(-600);
+    throw new Error(
+      `Hardened exec did not produce ${missing} (exitCode=${raw.exitCode}, timedOut=${raw.timedOut})${stderrTail ? `: ${stderrTail}` : ""}`,
+    );
+  }
   const result = JSON.parse(resultText) as Record<string, unknown>;
-  const isolationText = await sandbox.files.read("/run/qaas/isolation.json");
   const isolation = JSON.parse(isolationText) as Record<string, unknown>;
   const stdout = await sandbox.files.read("/run/qaas/out/stdout.captured");
   const stderr = await sandbox.files.read("/run/qaas/out/stderr.captured");

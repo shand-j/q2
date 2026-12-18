@@ -6,6 +6,8 @@ export interface CpuCeilingInput {
   cpuMax?: string;
   cfsQuotaUs?: string;
   cfsPeriodUs?: string;
+  guestVisibleVcpus?: number;
+  hypervisorEnforced?: boolean;
 }
 
 export interface CpuCeilingVerdict {
@@ -14,11 +16,44 @@ export interface CpuCeilingVerdict {
   detail: string;
 }
 
+export function countCpusetCpus(spec: string | undefined): number | null {
+  const trimmed = spec?.trim();
+  if (!trimmed) return null;
+  let total = 0;
+  for (const part of trimmed.split(",")) {
+    const m = /^(\d+)(?:-(\d+))?$/.exec(part.trim());
+    if (!m) return null;
+    const start = Number(m[1]);
+    const end = m[2] === undefined ? start : Number(m[2]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
+    total += end - start + 1;
+  }
+  return total > 0 ? total : null;
+}
+
+export function expectedGuestVcpus(requestedCpu: number): number {
+  return Math.max(1, Math.ceil(requestedCpu));
+}
+
 export function evaluateCpuCeiling(input: CpuCeilingInput, requestedCpu: number): CpuCeilingVerdict {
   const cpuMax = input.cpuMax?.trim();
   if (cpuMax) {
     const [quota, periodStr] = cpuMax.split(/\s+/);
     if (quota === "max") {
+      const expectedVcpus = expectedGuestVcpus(requestedCpu);
+      if (
+        input.hypervisorEnforced === true &&
+        typeof input.guestVisibleVcpus === "number" &&
+        Number.isInteger(input.guestVisibleVcpus) &&
+        input.guestVisibleVcpus >= 1 &&
+        input.guestVisibleVcpus <= expectedVcpus
+      ) {
+        return {
+          ok: true,
+          quotaCores: null,
+          detail: `guest cpu.max="${cpuMax}" (no inner guest quota); hypervisor caps guest at ${input.guestVisibleVcpus} vCPU(s) <= ceil(${requestedCpu})=${expectedVcpus}`,
+        };
+      }
       return { ok: false, quotaCores: null, detail: `cpu.max is unlimited: "${cpuMax}"` };
     }
     const period = Number(periodStr);
