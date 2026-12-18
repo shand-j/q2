@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,7 @@ class ExecutionSpiClient:
             timeout=10.0,
         )
         self.validator = SpiSchemaValidator(repo_root)
+        self.broker_process: subprocess.Popen[bytes] | None = None
 
     async def __aenter__(self) -> ExecutionSpiClient:
         """Enter async context."""

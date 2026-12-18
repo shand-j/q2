@@ -149,6 +149,7 @@ def broker_factory(broker_dist: Path, tmp_path: Path) -> Callable[..., Any]:
             async with ExecutionSpiClient(
                 base_url, SERVICE_TOKEN, instance_id, REPO_ROOT
             ) as client:
+                client.broker_process = proc
                 yield client, base_url
         finally:
             if proc.poll() is None:
