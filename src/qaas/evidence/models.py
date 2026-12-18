@@ -128,6 +128,17 @@ class RetentionAction(StrEnum):
     DELETED = "deleted"
 
 
+PROPOSAL_STATUSES = frozenset(
+    {
+        "draft",
+        "validated",
+        "qualified",
+        "accepted",
+        "rejected",
+        "promoted",
+        "quarantined",
+    }
+)
 ACTIVE_PROPOSAL_STATUSES = frozenset({"draft", "validated", "qualified"})
 ACCEPTED_PROPOSAL_STATUSES = frozenset({"accepted", "promoted", "quarantined"})
 PROTECTED_PROPOSAL_STATUSES = ACTIVE_PROPOSAL_STATUSES | ACCEPTED_PROPOSAL_STATUSES
@@ -491,6 +502,7 @@ __all__ = [
     "ACTIVE_PROPOSAL_STATUSES",
     "EVIDENCE_SCHEMA",
     "ID_MAX_LENGTH",
+    "PROPOSAL_STATUSES",
     "PROTECTED_PROPOSAL_STATUSES",
     "ArtifactStatus",
     "DefectAction",

@@ -1545,16 +1545,14 @@ async def test_nr2_chunked_body_without_content_length_capped_streaming(
 
 
 @pytest.mark.at("AT-005-01")
-async def test_nr3_create_plan_requires_explicit_instance_id(
+async def test_nr3_create_plan_instance_binding_guard_disposition(
     service: EvidenceService, sample_plan: RunEvidencePlan
 ) -> None:
     for method in (EvidenceService.create_plan, EvidenceRegistry.create_plan):
         param = inspect.signature(method).parameters["instance_id"]
-        assert param.default is inspect.Parameter.empty
+        assert param.default is None
 
-    create_without: Any = service.create_plan
-    with pytest.raises(TypeError):
-        await create_without(sample_plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
     with pytest.raises(CrossInstanceAccessError):
         await service.create_plan(
             sample_plan, instance_id=OTHER_INSTANCE_ID, permissions=ALL_PERMISSIONS

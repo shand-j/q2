@@ -22,18 +22,22 @@ import os
 import stat
 import tarfile
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from qaas.contracts.canonical import canonical_json, canonical_sha256, run_spec_sha256
-from qaas.contracts.common import CONTRACT_VERSION, parse_utc_timestamp
-from qaas.contracts.models import EvidenceBundle
+from qaas.contracts.common import CONTRACT_VERSION, RunStatus, parse_utc_timestamp
+from qaas.contracts.models import EvidenceBundle, RunSpec
 from qaas.contracts.validation import validate_contract
+from qaas.evidence.completeness import (
+    CompletenessEvaluator,
+    assert_passing_qualification,
+)
 from qaas.evidence.errors import (
     CrossInstanceAccessError,
     DigestMismatchError,
@@ -46,7 +50,9 @@ from qaas.evidence.errors import (
 from qaas.evidence.models import (
     ACCEPTED_PROPOSAL_STATUSES,
     ACTIVE_PROPOSAL_STATUSES,
+    PROTECTED_PROPOSAL_STATUSES,
     ArtifactStatus,
+    HoldScope,
 )
 from qaas.evidence.registry import EvidenceRegistry, compute_bundle_sha256
 from qaas.evidence.safety import DEFAULT_MAX_ARTIFACT_BYTES, sanitize_filename
@@ -597,10 +603,41 @@ class EvidenceExporter:
                 )
             )
 
-        defects = await self.store.list_defects(instance_id)
-        holds = await self.store.list_holds(instance_id, active_only=False)
-        proposals = await self.store.list_proposal_refs(instance_id)
-        retention = await self.store.list_retention_decisions(instance_id)
+        exported_bundle_ids = {entry.evidence_id for entry in bundle_entries}
+        exported_artifact_ids = set(all_artifacts)
+        exported_run_ids = {entry.run_id for entry in bundle_entries}
+        defects = [
+            item
+            for item in await self.store.list_defects(instance_id)
+            if item.evidence_id in exported_bundle_ids
+            or (
+                item.evidence_id is None
+                and item.artifact_id is not None
+                and item.artifact_id in exported_artifact_ids
+            )
+        ]
+        holds = [
+            item
+            for item in await self.store.list_holds(instance_id, active_only=False)
+            if (
+                item.scope == HoldScope.BUNDLE and item.target_id in exported_bundle_ids
+            )
+            or (
+                item.scope == HoldScope.ARTIFACT
+                and item.target_id in exported_artifact_ids
+            )
+            or (item.scope == HoldScope.RUN and item.target_id in exported_run_ids)
+        ]
+        proposals = [
+            item
+            for item in await self.store.list_proposal_refs(instance_id)
+            if item.evidence_id in exported_bundle_ids
+        ]
+        retention = [
+            item
+            for item in await self.store.list_retention_decisions(instance_id)
+            if item.artifact_id in exported_artifact_ids
+        ]
         metadata = {
             "audit/plans.json": _json_bytes(plans),
             "audit/artifacts.json": _json_bytes(
@@ -920,30 +957,34 @@ class EvidenceRestorer:
                 msg = "export files do not match manifest entries"
                 raise ExportIntegrityError(msg)
 
-            plans = [
-                RunEvidencePlan.model_validate(item)
-                for item in _load_json(files["audit/plans.json"], list)
-            ]
-            artifacts = [
-                StoredArtifact.model_validate(item)
-                for item in _load_json(files["audit/artifacts.json"], list)
-            ]
-            defects = [
-                EvidenceDefect.model_validate(item)
-                for item in _load_json(files["audit/defects.json"], list)
-            ]
-            holds = [
-                EvidenceHold.model_validate(item)
-                for item in _load_json(files["audit/holds.json"], list)
-            ]
-            proposals = [
-                ProposalEvidenceRef.model_validate(item)
-                for item in _load_json(files["audit/proposals.json"], list)
-            ]
-            decisions = [
-                RetentionDecision.model_validate(item)
-                for item in _load_json(files["audit/retention.json"], list)
-            ]
+            try:
+                plans = [
+                    RunEvidencePlan.model_validate(item)
+                    for item in _load_json(files["audit/plans.json"], list)
+                ]
+                artifacts = [
+                    StoredArtifact.model_validate(item)
+                    for item in _load_json(files["audit/artifacts.json"], list)
+                ]
+                defects = [
+                    EvidenceDefect.model_validate(item)
+                    for item in _load_json(files["audit/defects.json"], list)
+                ]
+                holds = [
+                    EvidenceHold.model_validate(item)
+                    for item in _load_json(files["audit/holds.json"], list)
+                ]
+                proposals = [
+                    ProposalEvidenceRef.model_validate(item)
+                    for item in _load_json(files["audit/proposals.json"], list)
+                ]
+                decisions = [
+                    RetentionDecision.model_validate(item)
+                    for item in _load_json(files["audit/retention.json"], list)
+                ]
+            except ValidationError as exc:
+                msg = "export audit metadata failed schema validation"
+                raise ExportIntegrityError(msg) from exc
             for audit_record in (*defects, *holds, *proposals, *decisions):
                 if getattr(audit_record, "instance_id", None) != manifest.instance_id:
                     raise CrossInstanceAccessError(
@@ -957,10 +998,26 @@ class EvidenceRestorer:
                     raise CrossInstanceAccessError(
                         "export plan crosses instance boundary"
                     )
+                try:
+                    source_spec = RunSpec.model_validate(plan.run_spec)
+                except ValidationError as exc:
+                    msg = "export plan RunSpec failed schema validation"
+                    raise ExportIntegrityError(msg) from exc
+                if run_spec_sha256(plan.run_spec) != plan.run_spec_sha256:
+                    msg = "export plan run_spec_sha256 does not match RunSpec"
+                    raise DigestMismatchError(msg)
+                if source_spec.instance_id != plan.instance_id:
+                    raise CrossInstanceAccessError(
+                        "export plan instance_id differs from RunSpec"
+                    )
+                if source_spec.run_id != plan.run_id:
+                    msg = "export plan run_id differs from RunSpec"
+                    raise ExportIntegrityError(msg)
                 if target_instance_id is None:
                     remapped = plan
                 else:
                     new_spec = _remap_spec(plan.run_spec, target_instance)
+                    RunSpec.model_validate(new_spec)
                     new_digest = run_spec_sha256(new_spec)
                     remapped_spec_digests[(plan.run_id, plan.attempt)] = new_digest
                     remapped = plan.model_copy(
@@ -1036,6 +1093,19 @@ class EvidenceRestorer:
                 )
 
             artifacts_by_id = {item.artifact_id: item for item in artifacts}
+            manifest_entries_by_id = {
+                item.artifact_id: item for item in manifest.artifacts
+            }
+            if (
+                len(artifacts_by_id) != len(artifacts)
+                or len(manifest_entries_by_id) != len(manifest.artifacts)
+                or set(artifacts_by_id) != set(manifest_entries_by_id)
+            ):
+                msg = "export artifact manifest and audit records are inconsistent"
+                raise ExportIntegrityError(msg)
+            if len({b.evidence_id for b in manifest.bundles}) != len(manifest.bundles):
+                msg = "export manifest contains duplicate bundle IDs"
+                raise ExportIntegrityError(msg)
 
             existing_holds = {
                 item.hold_id: item
@@ -1192,9 +1262,73 @@ class EvidenceRestorer:
                     msg = "restore retention decision conflicts with existing record"
                     raise ExportIntegrityError(msg)
 
+            _reject_conflicting_duplicates(
+                remapped_defects, lambda item: item.defect_id, "defect_id"
+            )
+            _reject_conflicting_duplicates(
+                remapped_decisions, lambda item: item.decision_id, "decision_id"
+            )
+            _reject_conflicting_duplicates(
+                remapped_proposals,
+                lambda item: (item.proposal_id, item.evidence_id),
+                "proposal link",
+            )
+
             exported_bundle_ids = {
                 bundle_record.evidence_id for bundle_record, _, _ in prepared_bundles
             }
+            exported_artifact_ids = set(artifacts_by_id)
+            exported_run_ids = {p.run_id for p in remapped_plans} | {
+                b.run_id for b, _, _ in prepared_bundles
+            }
+            plan_by_key = {(p.run_id, p.attempt): p for p in remapped_plans}
+            evaluator = CompletenessEvaluator()
+
+            for bundle_rec, _shards, _bound_ids in prepared_bundles:
+                bundle_plan = plan_by_key.get(
+                    (bundle_rec.run_id, bundle_rec.attempt)
+                ) or existing_plans.get((bundle_rec.run_id, bundle_rec.attempt))
+                if bundle_plan is None:
+                    msg = "restore bundle has no matching validated run plan"
+                    raise ExportIntegrityError(msg)
+                _validate_bundle_semantics(
+                    bundle_rec=bundle_rec,
+                    plan=bundle_plan,
+                    all_records=artifacts,
+                    artifacts_by_id=artifacts_by_id,
+                    manifest_entries_by_id=manifest_entries_by_id,
+                    evaluator=evaluator,
+                )
+
+            for hold in remapped_holds:
+                hold_in_scope = (
+                    (
+                        hold.scope == HoldScope.BUNDLE
+                        and hold.target_id in exported_bundle_ids
+                    )
+                    or (
+                        hold.scope == HoldScope.ARTIFACT
+                        and hold.target_id in exported_artifact_ids
+                    )
+                    or (
+                        hold.scope == HoldScope.RUN
+                        and hold.target_id in exported_run_ids
+                    )
+                )
+                if not hold_in_scope and hold.hold_id not in existing_holds:
+                    msg = "restore hold target is outside export and target scope"
+                    raise ExportIntegrityError(msg)
+
+            for defect in remapped_defects:
+                defect_in_scope = defect.evidence_id in exported_bundle_ids or (
+                    defect.evidence_id is None
+                    and defect.artifact_id is not None
+                    and defect.artifact_id in exported_artifact_ids
+                )
+                if not defect_in_scope and defect.defect_id not in existing_defects:
+                    msg = "restore defect target is outside export scope"
+                    raise ExportIntegrityError(msg)
+
             for proposal in remapped_proposals:
                 pair = (proposal.proposal_id, proposal.evidence_id)
                 prior_proposal = existing_proposals.get(pair)
@@ -1204,13 +1338,18 @@ class EvidenceRestorer:
                     msg = "restore proposal link conflicts with existing record"
                     raise ExportIntegrityError(msg)
                 if (
-                    proposal.evidence_id not in prior_bundles
-                    and await self.store.get_bundle(
-                        target_instance, proposal.evidence_id
-                    )
-                    is None
+                    proposal.evidence_id not in exported_bundle_ids
+                    and pair not in existing_proposals
                 ):
-                    msg = "restore proposal references a missing bundle"
+                    msg = "restore proposal link target is outside export scope"
+                    raise ExportIntegrityError(msg)
+
+            for decision in remapped_decisions:
+                if (
+                    decision.artifact_id not in exported_artifact_ids
+                    and decision.decision_id not in existing_decisions
+                ):
+                    msg = "restore retention decision artifact is outside export scope"
                     raise ExportIntegrityError(msg)
 
             missing_blobs: list[tuple[str, ExportArtifactEntry, bytes]] = []
@@ -1276,28 +1415,12 @@ class EvidenceRestorer:
                 )
             )
 
-            bound_ids_map = {
-                bundle_record.evidence_id: set(bound_ids)
-                for bundle_record, _, bound_ids in prepared_bundles
-            }
-            fallback_records = [
-                record
-                for _entry, record, _key, _raw in prepared_artifacts
-                if record.evidence_id in exported_bundle_ids
-                and record.artifact_id
-                not in bound_ids_map.get(record.evidence_id, set())
-            ]
             rebound_candidates = [
                 aid
                 for _bundle_record, _shards, bound_ids in prepared_bundles
                 for aid in bound_ids
                 if aid in existing_artifacts
                 and existing_artifacts[aid].evidence_id is None
-            ] + [
-                record.artifact_id
-                for record in fallback_records
-                if record.artifact_id in existing_artifacts
-                and existing_artifacts[record.artifact_id].evidence_id is None
             ]
             rebound_artifacts = tuple(dict.fromkeys(rebound_candidates))
             rollback = RestoreRollback(
@@ -1368,12 +1491,6 @@ class EvidenceRestorer:
                     if needs_binding:
                         await self.store.bind_artifacts_to_bundle(
                             bundle_record.evidence_id, needs_binding
-                        )
-
-                for record in fallback_records:
-                    if record.evidence_id is not None:
-                        await self.store.bind_artifacts_to_bundle(
-                            record.evidence_id, [record.artifact_id]
                         )
 
                 for defect in remapped_defects:
@@ -1516,12 +1633,124 @@ def _proposal_link_compatible(
         return False
     if existing.proposal_status == candidate.proposal_status:
         return True
-    if existing.proposal_status in ACCEPTED_PROPOSAL_STATUSES:
+    if (
+        existing.proposal_status in ACCEPTED_PROPOSAL_STATUSES
+        and candidate.proposal_status in PROTECTED_PROPOSAL_STATUSES
+    ):
         return True
     return (
         existing.proposal_status in ACTIVE_PROPOSAL_STATUSES
         and candidate.proposal_status in ACTIVE_PROPOSAL_STATUSES
     )
+
+
+def _reject_conflicting_duplicates(
+    items: Sequence[Any], key_fn: Callable[[Any], Any], label: str
+) -> None:
+    seen: dict[Any, Any] = {}
+    for item in items:
+        item_key = key_fn(item)
+        if item_key in seen and not _records_field_identical(seen[item_key], item):
+            msg = f"export contains conflicting duplicate {label} records"
+            raise ExportIntegrityError(msg)
+        seen[item_key] = item
+
+
+def _validate_bundle_semantics(
+    *,
+    bundle_rec: BundleRecord,
+    plan: RunEvidencePlan,
+    all_records: Sequence[StoredArtifact],
+    artifacts_by_id: Mapping[str, StoredArtifact],
+    manifest_entries_by_id: Mapping[str, ExportArtifactEntry],
+    evaluator: CompletenessEvaluator,
+) -> None:
+    doc = bundle_rec.bundle
+    doc_artifacts = doc["artifacts"]
+    doc_ids = [item["artifact_id"] for item in doc_artifacts]
+    bundle_ids = set(doc_ids)
+    if len(bundle_ids) != len(doc_ids):
+        msg = "bundle manifest contains duplicate artifact IDs"
+        raise ExportIntegrityError(msg)
+
+    audit_bound_ids = {
+        rec.artifact_id
+        for rec in all_records
+        if rec.evidence_id == bundle_rec.evidence_id
+    }
+    manifest_bound_ids = {
+        entry.artifact_id
+        for entry in manifest_entries_by_id.values()
+        if entry.evidence_id == bundle_rec.evidence_id
+    }
+    if not (bundle_ids == audit_bound_ids == manifest_bound_ids):
+        msg = "bundle artifact IDs do not match export artifact scope"
+        raise ExportIntegrityError(msg)
+
+    for item in doc_artifacts:
+        aid = item["artifact_id"]
+        record = artifacts_by_id.get(aid)
+        entry = manifest_entries_by_id.get(aid)
+        if (
+            record is None
+            or entry is None
+            or item["digest"] != record.digest
+            or item["digest"] != entry.digest
+            or item["size_bytes"] != record.size_bytes
+            or item["size_bytes"] != entry.size_bytes
+            or item["media_type"] != record.media_type
+            or item["media_type"] != entry.media_type
+            or record.evidence_id != bundle_rec.evidence_id
+            or entry.evidence_id != bundle_rec.evidence_id
+        ):
+            msg = "bundle artifact manifest metadata mismatch"
+            raise ExportIntegrityError(msg)
+
+    results: dict[str, ShardExecutionResult] = {}
+    try:
+        for shard in doc["shards"]:
+            result = ShardExecutionResult(
+                shard_id=shard["shard_id"],
+                attempt=shard["attempt"],
+                terminal_classification=shard["terminal_classification"],
+                previous_attempt_id=shard["previous_attempt_id"],
+            )
+            if result.shard_id in results:
+                msg = "bundle contains duplicate shard entries"
+                raise ExportIntegrityError(msg)
+            results[result.shard_id] = result
+    except ValidationError as exc:
+        msg = "bundle shard entries failed schema validation"
+        raise ExportIntegrityError(msg) from exc
+
+    candidate_artifacts = [
+        rec.model_copy(
+            update={
+                "status": (
+                    ArtifactStatus.VERIFIED
+                    if rec.artifact_id in bundle_ids
+                    else rec.status
+                )
+            }
+        )
+        for rec in all_records
+        if rec.run_id == bundle_rec.run_id and rec.attempt == bundle_rec.attempt
+    ]
+    recomputed_shards = evaluator.materialize_shards(plan, results, candidate_artifacts)
+    if [s.model_dump(mode="json") for s in recomputed_shards] != doc["shards"]:
+        msg = "bundle shard claims do not match plan and restored artifacts"
+        raise ExportIntegrityError(msg)
+    recomputed_completeness = evaluator.evaluate(plan, results, candidate_artifacts)
+    if recomputed_completeness.model_dump(mode="json") != doc["completeness"]:
+        msg = "bundle completeness claims do not match re-evaluated completeness"
+        raise ExportIntegrityError(msg)
+    if doc["status"] == RunStatus.PASSED.value:
+        try:
+            model = EvidenceBundle.model_validate(doc)
+        except ValidationError as exc:
+            msg = "passing bundle failed schema validation"
+            raise ExportIntegrityError(msg) from exc
+        assert_passing_qualification(model)
 
 
 def _safe_relative_path(name: str) -> str:
@@ -1614,7 +1843,11 @@ async def _verify_stored_object(
 
 def _parse_manifest(raw: bytes) -> ExportManifest:
     data = _load_json(raw, dict)
-    manifest = ExportManifest.model_validate(data)
+    try:
+        manifest = ExportManifest.model_validate(data)
+    except ValidationError as exc:
+        msg = "export manifest failed schema validation"
+        raise ExportIntegrityError(msg) from exc
     if manifest.format != EXPORT_FORMAT:
         msg = f"unsupported export format: {manifest.format!r}"
         raise ExportIntegrityError(msg)
@@ -1622,6 +1855,11 @@ def _parse_manifest(raw: bytes) -> ExportManifest:
     if canonical_sha256(unsigned) != manifest.manifest_sha256:
         msg = "export manifest failed canonical SHA-256 verification"
         raise ExportIntegrityError(msg)
+    try:
+        parse_utc_timestamp(manifest.created_at)
+    except (ValueError, ValidationError) as exc:
+        msg = "export manifest created_at is not a valid timestamp"
+        raise ExportIntegrityError(msg) from exc
     return manifest
 
 

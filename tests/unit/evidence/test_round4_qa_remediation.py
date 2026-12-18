@@ -287,11 +287,12 @@ async def test_qa_high2_restore_cannot_downgrade_or_forge_proposal_status(
         assert [r.proposal_status for r in refs] == ["accepted"]
         after = await svc.retention.apply_retention(INSTANCE_ID, now=past)
         assert not any(d.action == RetentionAction.DELETED for d in after.decisions)
-        assert all(
-            (await store.get_artifact(INSTANCE_ID, a.artifact_id)).status
-            == ArtifactStatus.VERIFIED
-            for a in bundle.artifacts
-        )
+        for manifest_artifact in bundle.artifacts:
+            art_row = await store.get_artifact(
+                INSTANCE_ID, manifest_artifact.artifact_id
+            )
+            assert art_row is not None
+            assert art_row.status == ArtifactStatus.VERIFIED
 
         bad_status_files = _audit_files()
         bad_status_files["audit/proposals.json"] = json.dumps(

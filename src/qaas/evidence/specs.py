@@ -26,6 +26,7 @@ from qaas.contracts.models import (
     RunSpec,
 )
 from qaas.evidence.models import (
+    PROPOSAL_STATUSES,
     ArtifactStatus,
     DefectAction,
     DefectSeverity,
@@ -281,6 +282,14 @@ class ProposalEvidenceRef(EvidenceSpecModel):
     instance_id: Identifier
     proposal_status: str = Field(min_length=1)
     updated_at: datetime
+
+    @field_validator("proposal_status")
+    @classmethod
+    def _validate_proposal_status(cls, value: str) -> str:
+        if value not in PROPOSAL_STATUSES:
+            msg = "proposal_status must be a canonical Proposal status"
+            raise ValueError(msg)
+        return value
 
 
 class RetentionDecision(EvidenceSpecModel):

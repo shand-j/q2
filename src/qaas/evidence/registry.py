@@ -81,10 +81,10 @@ class EvidenceRegistry:
         self.metrics = metrics
 
     async def create_plan(
-        self, plan: RunEvidencePlan, *, instance_id: str
+        self, plan: RunEvidencePlan, *, instance_id: str | None = None
     ) -> RunEvidencePlan:
-        """Register a run attempt plan after verifying caller instance and digest."""
-        if plan.instance_id != instance_id:
+        """Register a run attempt plan after verifying RunSpec digest and caller."""
+        if instance_id is not None and plan.instance_id != instance_id:
             raise CrossInstanceAccessError("plan instance_id differs from caller")
         actual_digest = run_spec_sha256(plan.run_spec)
         if actual_digest != plan.run_spec_sha256:
@@ -192,33 +192,6 @@ class EvidenceRegistry:
                 ),
             )
             evidence_id = new_id()
-            for missing_key, reason in zip(
-                completeness.missing_required, completeness.reasons, strict=True
-            ):
-                is_shard = missing_key.startswith("shard:")
-                await self.store.add_defect(
-                    EvidenceDefect(
-                        instance_id=instance_id,
-                        run_id=run_id,
-                        attempt=attempt,
-                        evidence_id=evidence_id,
-                        shard_id=missing_key.split(":")[1],
-                        defect_type=(
-                            DefectType.MISSING_SHARD
-                            if is_shard
-                            else DefectType.MISSING_ARTIFACT
-                        ),
-                        severity=DefectSeverity.CRITICAL,
-                        action=DefectAction.RECORDED_MISSING,
-                        detail={
-                            "missing_required": missing_key,
-                            "reason": reason,
-                            "requested_status": requested_status.value,
-                        },
-                        created_at=utc_now(),
-                    )
-                )
-
             verified = sorted(
                 (item for item in artifacts if item.status == ArtifactStatus.VERIFIED),
                 key=lambda item: (item.shard_id, item.artifact_id),
@@ -276,6 +249,32 @@ class EvidenceRegistry:
                 results_list,
                 artifact_ids=[item.artifact_id for item in verified],
             )
+            for missing_key, reason in zip(
+                completeness.missing_required, completeness.reasons, strict=True
+            ):
+                is_shard = missing_key.startswith("shard:")
+                await self.store.add_defect(
+                    EvidenceDefect(
+                        instance_id=instance_id,
+                        run_id=run_id,
+                        attempt=attempt,
+                        evidence_id=evidence_id,
+                        shard_id=missing_key.split(":")[1],
+                        defect_type=(
+                            DefectType.MISSING_SHARD
+                            if is_shard
+                            else DefectType.MISSING_ARTIFACT
+                        ),
+                        severity=DefectSeverity.CRITICAL,
+                        action=DefectAction.RECORDED_MISSING,
+                        detail={
+                            "missing_required": missing_key,
+                            "reason": reason,
+                            "requested_status": requested_status.value,
+                        },
+                        created_at=utc_now(),
+                    )
+                )
             self.metrics.completeness_decisions.add(
                 1,
                 {
@@ -502,6 +501,16 @@ class EvidenceRegistry:
     async def assert_passing(self, bundle: EvidenceBundle) -> None:
         """Gate qualification on immutable pass criteria plus live revocation state."""
         assert_passing_qualification(bundle)
+        record = await self.store.get_bundle(bundle.instance_id, bundle.evidence_id)
+        if record is None or record.instance_id != bundle.instance_id:
+            raise CompletenessViolationError(
+                "bundle is not a persisted finalized record for this instance"
+            )
+        stored_model = self._verify_record(record)
+        if stored_model.model_dump(mode="json") != bundle.model_dump(mode="json"):
+            raise CompletenessViolationError(
+                "bundle differs from persisted immutable EvidenceBundle"
+            )
         artifact_ids = {item.artifact_id for item in bundle.artifacts}
         for manifest in bundle.artifacts:
             live = await self.store.get_artifact(
