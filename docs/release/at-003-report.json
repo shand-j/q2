@@ -36,6 +36,26 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_graceful_worker_shutdown_mid_cleanup_converges",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb4_omitted_profile_sha_lists_matching_credential_handles",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb7_sweep_remaining_deduplicates_execution_handles",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_notification_transient_audit_failure_retries_and_persists_once",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_query_by_identity_notification_never_uses_broker_state",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_concurrent_conflicting_starts_persist_exactly_one_run",
           "outcome": "passed"
         },
@@ -105,7 +125,7 @@
         }
       ],
       "failed": 0,
-      "passed": 25,
+      "passed": 30,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -117,6 +137,11 @@
         "tests/unit/orchestration/test_broker_provider.py::test_provision_sandbox_matches_golden_vector_and_is_idempotent",
         "tests/unit/orchestration/test_broker_provider.py::test_temporal_workflow_with_mock_broker_completes_shards",
         "tests/unit/orchestration/test_broker_provider.py::test_v1_executions_explicit_parameters_and_context_manager_close",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_graceful_worker_shutdown_mid_cleanup_converges",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb4_omitted_profile_sha_lists_matching_credential_handles",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb7_sweep_remaining_deduplicates_execution_handles",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_notification_transient_audit_failure_retries_and_persists_once",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_query_by_identity_notification_never_uses_broker_state",
         "tests/unit/orchestration/test_review_regressions.py::test_concurrent_conflicting_starts_persist_exactly_one_run",
         "tests/unit/orchestration/test_review_regressions.py::test_concurrent_identical_starts_all_succeed_with_single_run",
         "tests/unit/orchestration/test_review_regressions.py::test_direct_spi_status_rejects_cross_instance_identity",
@@ -212,6 +237,34 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cached_completed_pass_requires_verified_cleanup",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb6_cold_unresolved_synthetic_key_not_false_already_absent",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result0]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result1]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result2]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result3]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_preserve_phase_unconfirmed_cleanup_stays_open",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
           "outcome": "passed"
         },
@@ -241,7 +294,7 @@
         }
       ],
       "failed": 0,
-      "passed": 25,
+      "passed": 32,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -263,6 +316,13 @@
         "tests/unit/orchestration/test_broker_provider.py::test_unknown_outcome_reconcile_uses_original_identity",
         "tests/unit/orchestration/test_broker_provider.py::test_wait_command_stopped_timeout_and_missing_handles",
         "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cached_completed_pass_requires_verified_cleanup",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb6_cold_unresolved_synthetic_key_not_false_already_absent",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result0]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result1]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result2]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result3]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_preserve_phase_unconfirmed_cleanup_stays_open",
         "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
         "tests/unit/orchestration/test_review_regressions.py::test_r2b1_multi_shard_reconcile_waits_for_siblings_and_finalize",
         "tests/unit/orchestration/test_review_regressions.py::test_r2b1_reconcile_with_failed_sibling_never_promotes_to_proposed",
@@ -372,6 +432,22 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb1_response_missing_digest_rejected_when_expected_set",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb1_runspec_key_with_idem_prefix_still_verifies_response_key",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb2_pre_dispatch_rejects_unbound_idem_and_suffix_keys[arbitrary_idem]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb2_pre_dispatch_rejects_unbound_idem_and_suffix_keys[arbitrary_suffix]",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
           "outcome": "passed"
         },
@@ -417,7 +493,7 @@
         }
       ],
       "failed": 0,
-      "passed": 35,
+      "passed": 39,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -445,6 +521,10 @@
         "tests/unit/orchestration/test_broker_provider.py::test_start_dispatch_error_classification[bad_json-unknown-malformed_response-False]",
         "tests/unit/orchestration/test_broker_provider.py::test_start_dispatch_error_classification[connect_error-failed-infrastructure_failure-True]",
         "tests/unit/orchestration/test_broker_provider.py::test_start_dispatch_error_classification[timeout-unknown-unknown-False]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb1_response_missing_digest_rejected_when_expected_set",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb1_runspec_key_with_idem_prefix_still_verifies_response_key",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb2_pre_dispatch_rejects_unbound_idem_and_suffix_keys[arbitrary_idem]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb2_pre_dispatch_rejects_unbound_idem_and_suffix_keys[arbitrary_suffix]",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[security-QUARANTINED]",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[unknown-REJECTED]",
@@ -530,6 +610,66 @@
         },
         {
           "nodeid": "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cancel_run_rejects_unconfirmed_closed_phase[cancelled]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cancel_run_rejects_unconfirmed_closed_phase[completed]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cancel_run_rejects_unconfirmed_closed_phase[incomplete]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cleanup_preserves_vm_handle_until_provenance_destroyed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_bounded_poll_confirms_late_teardown",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_requires_provenance_destroyed[cancelled]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_requires_provenance_destroyed[failed]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_requires_provenance_destroyed[passed]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_graceful_worker_shutdown_mid_cleanup_converges",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nonpassed_cancelled_unconfirmed_release_stays_terminating[422]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nonpassed_cancelled_unconfirmed_release_stays_terminating[500]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_orphan_backstop_uses_actual_attempt[False]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_orphan_backstop_uses_actual_attempt[True]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_revoke_not_confirmed_by_cancellation_requested_alone",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_sweep_reconciles_lease_expired_inflight_effects",
           "outcome": "passed"
         },
         {
@@ -622,7 +762,7 @@
         }
       ],
       "failed": 0,
-      "passed": 27,
+      "passed": 42,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -631,6 +771,21 @@
         "tests/unit/orchestration/test_broker_provider.py::test_cancel_and_terminate_resolve_original_identity_after_worker_restart",
         "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_explicit_run_cancellation_cancels_broker_and_converges",
         "tests/unit/orchestration/test_r2_reconcile_and_restart.py::test_graceful_worker_shutdown_preserves_handles_and_recovers",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cancel_run_rejects_unconfirmed_closed_phase[cancelled]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cancel_run_rejects_unconfirmed_closed_phase[completed]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cancel_run_rejects_unconfirmed_closed_phase[incomplete]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_cleanup_preserves_vm_handle_until_provenance_destroyed",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_bounded_poll_confirms_late_teardown",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_requires_provenance_destroyed[cancelled]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_requires_provenance_destroyed[failed]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_destroy_sandbox_requires_provenance_destroyed[passed]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_graceful_worker_shutdown_mid_cleanup_converges",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nonpassed_cancelled_unconfirmed_release_stays_terminating[422]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nonpassed_cancelled_unconfirmed_release_stays_terminating[500]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_orphan_backstop_uses_actual_attempt[False]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_orphan_backstop_uses_actual_attempt[True]",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_revoke_not_confirmed_by_cancellation_requested_alone",
+        "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_sweep_reconciles_lease_expired_inflight_effects",
         "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
         "tests/unit/orchestration/test_review_regressions.py::test_cancel_dormant_run_succeeds_and_cleans_up",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
