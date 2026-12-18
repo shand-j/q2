@@ -131,10 +131,12 @@ class EvidenceRoute(APIRoute):
         endpoint: Callable[..., Any],
         *,
         authenticate: AuthenticateDep,
+        max_chunk_bytes: int | None = None,
         **kwargs: Any,
     ) -> None:
         """Bind the router's injected authenticator to each route."""
         self._authenticate = authenticate
+        self._max_chunk_bytes = max_chunk_bytes
         super().__init__(path, endpoint, **kwargs)
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
@@ -144,6 +146,17 @@ class EvidenceRoute(APIRoute):
         async def _handler(request: Request) -> Response:
             try:
                 request.state.evidence_principal = await self._authenticate(request)
+                if self._max_chunk_bytes is not None:
+                    raw_length = request.headers.get("content-length")
+                    if raw_length is not None:
+                        try:
+                            declared = int(raw_length)
+                        except ValueError:
+                            declared = -1
+                        if declared < 0 or declared > self._max_chunk_bytes:
+                            raise ArtifactTooLargeError(
+                                "upload chunk exceeds maximum chunk size"
+                            )
                 return await original(request)
             except EvidenceError as exc:
                 return _error_response(exc)
@@ -205,7 +218,18 @@ def build_evidence_router(
         def __init__(
             self, path: str, endpoint: Callable[..., Any], **kwargs: Any
         ) -> None:
-            super().__init__(path, endpoint, authenticate=authenticate, **kwargs)
+            chunk_limit = (
+                service.uploads.policy.max_chunk_bytes
+                if path.endswith("/chunks")
+                else None
+            )
+            super().__init__(
+                path,
+                endpoint,
+                authenticate=authenticate,
+                max_chunk_bytes=chunk_limit,
+                **kwargs,
+            )
 
     router = APIRouter(
         prefix="/v1/evidence",

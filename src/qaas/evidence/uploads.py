@@ -66,6 +66,7 @@ class UploadPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_artifact_bytes: int = Field(default=DEFAULT_MAX_ARTIFACT_BYTES, ge=1)
+    max_chunk_bytes: int = Field(default=8 * 1024 * 1024, ge=1)
     allowed_media_types: frozenset[str] = DEFAULT_ALLOWED_MEDIA_TYPES
     per_type_max_bytes: dict[str, int] = Field(
         default_factory=lambda: {
@@ -209,6 +210,12 @@ class ResumableUploadManager:
         if offset < 0:
             msg = "chunk offset must be >= 0"
             raise ValueError(msg)
+        if len(data) > self.policy.max_chunk_bytes:
+            msg = (
+                f"chunk size {len(data)} exceeds "
+                f"max_chunk_bytes={self.policy.max_chunk_bytes}"
+            )
+            raise ArtifactTooLargeError(msg)
         session = await self._require_upload(upload_id)
         if session.state == UploadState.CANCELLED:
             raise UploadStateError("upload was cancelled", code="upload_cancelled")

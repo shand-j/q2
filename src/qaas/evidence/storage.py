@@ -29,6 +29,7 @@ from qaas.evidence.errors import (
     EvidenceError,
     EvidenceNotFoundError,
 )
+from qaas.evidence.safety import sanitize_filename
 
 DEFAULT_CHUNK_SIZE = 64 * 1024
 DEFAULT_MULTIPART_THRESHOLD = 8 * 1024 * 1024
@@ -544,12 +545,17 @@ class S3BlobStore:
                 media_type=media_type,
             )
 
+        multipart_extra: dict[str, Any] = {}
+        if media_type:
+            multipart_extra["ContentType"] = media_type
+        if self.config.server_side_encryption:
+            multipart_extra["ServerSideEncryption"] = self.config.server_side_encryption
         created = await anyio.to_thread.run_sync(
             lambda: self._client.create_multipart_upload(
                 Bucket=self.config.bucket,
                 Key=full_key,
                 ChecksumAlgorithm="SHA256",
-                **({"ContentType": media_type} if media_type else {}),
+                **multipart_extra,
             )
         )
         upload_id = str(created["UploadId"])
@@ -790,6 +796,11 @@ class S3BlobStore:
         safe_disposition = (
             disposition if disposition in {"inline", "attachment"} else "attachment"
         )
+        safe_name = sanitize_filename(filename)
+        safe_media_type = (
+            re.sub(r"[^A-Za-z0-9.+/_-]", "", media_type.split(";", 1)[0])
+            or "application/octet-stream"
+        )
         return str(
             self._client.generate_presigned_url(
                 "get_object",
@@ -797,9 +808,9 @@ class S3BlobStore:
                     "Bucket": self.config.bucket,
                     "Key": self.full_key(key),
                     "ResponseContentDisposition": (
-                        f'{safe_disposition}; filename="{filename}"'
+                        f'{safe_disposition}; filename="{safe_name}"'
                     ),
-                    "ResponseContentType": media_type,
+                    "ResponseContentType": safe_media_type,
                 },
                 ExpiresIn=expires_seconds,
             )

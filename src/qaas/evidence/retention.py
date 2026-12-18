@@ -230,6 +230,12 @@ class RetentionEngine:
             await self.blobs.delete(artifact.storage_key)
         except (OSError, BotoCoreError, ClientError) as exc:
             self.metrics.deletion_backlog.add(1, {"reason": "backend_error"})
+            if artifact.status != ArtifactStatus.PENDING_DELETION:
+                await self.store.update_artifact_status(
+                    artifact.instance_id,
+                    artifact.artifact_id,
+                    ArtifactStatus.PENDING_DELETION,
+                )
             return decision.model_copy(
                 update={
                     "action": RetentionAction.PENDING_DELETION,

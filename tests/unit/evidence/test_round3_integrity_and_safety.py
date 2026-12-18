@@ -765,7 +765,7 @@ async def test_low4_failed_physical_delete_persists_pending_deletion_status(
     tmp_path: Path,
 ) -> None:
     class _FailingBlobs(LocalFilesystemBlobStore):
-        fail = True
+        fail = False
 
         async def delete(self, key: str) -> bool:
             if self.fail:
@@ -775,6 +775,7 @@ async def test_low4_failed_physical_delete_persists_pending_deletion_status(
     blobs = _FailingBlobs(tmp_path / "flaky-blobs")
     svc = EvidenceService(store, blobs, export_root=tmp_path)
     await register_complete_run(svc, sample_plan, evidence_fixtures)
+    blobs.fail = True
     past = datetime(2027, 7, 1, tzinfo=UTC)
     report = await svc.retention.apply_retention(INSTANCE_ID, now=past)
     pending = [
@@ -827,7 +828,8 @@ async def test_low3_s3_download_url_sanitizes_filename() -> None:
     disposition = parse_qs(urlsplit(url).query)["response-content-disposition"][0]
     assert "\r" not in disposition and "\n" not in disposition
     assert disposition.startswith('attachment; filename="report.txt_')
-    assert '"' not in disposition.split("filename=", 1)[1]
+    inner = disposition.split('filename="', 1)[1].removesuffix('"')
+    assert '"' not in inner
 
 
 @pytest.mark.at("AT-005-02")
