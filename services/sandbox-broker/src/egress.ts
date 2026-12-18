@@ -184,6 +184,8 @@ export function buildEgressPlan(
   };
 }
 
+export const PLATFORM_AGENT_EXEMPTION = 'meta skuid 0 oifname "eth0" counter accept';
+
 export function renderNftablesRuleset(
   plan: EgressPlan,
   resolvedAllowed: Record<string, string[]>,
@@ -193,19 +195,32 @@ export function renderNftablesRuleset(
     .flat()
     .filter((ip) => isIP(ip) === 4 && !isBlockedIpv4OrMetadata(ip));
   const blockedIps = resolvedBlocked.filter((ip) => isIP(ip) === 4);
+  const metadataV4 = [
+    "169.254.169.254/32",
+    "169.254.170.2/32",
+    "100.100.100.200/32",
+    "168.63.129.16/32",
+    "169.254.0.0/16",
+    "100.64.0.0/10",
+  ];
+  const privateV4 = plan.blockedCidrsV4.filter((cidr) => !metadataV4.includes(cidr));
   const lines = [
     "table inet qaas_egress {",
-    "  set blocked_v4 { type ipv4_addr; flags interval; auto-merge;",
-    `    elements = { ${[...plan.blockedCidrsV4, ...blockedIps].join(", ")} }; }`,
+    "  set metadata_v4 { type ipv4_addr; flags interval; auto-merge;",
+    `    elements = { ${metadataV4.join(", ")} }; }`,
+    "  set private_v4 { type ipv4_addr; flags interval; auto-merge;",
+    `    elements = { ${[...privateV4, ...blockedIps].join(", ")} }; }`,
     "  set blocked_v6 { type ipv6_addr; flags interval; auto-merge;",
     `    elements = { ${plan.blockedCidrsV6.join(", ")} }; }`,
     "  chain output {",
     "    type filter hook output priority 0; policy drop;",
-    '    oifname "lo" counter accept',
-    "    ct state established,related counter accept",
     "    ct state invalid counter drop",
-    "    ip daddr @blocked_v4 counter drop",
+    "    ip daddr @metadata_v4 counter drop",
+    "    ip6 daddr fd00:ec2::254 counter drop",
+    `    ${PLATFORM_AGENT_EXEMPTION}`,
+    "    ip daddr @private_v4 counter drop",
     "    ip6 daddr @blocked_v6 counter drop",
+    '    oifname "lo" counter accept',
     `    ip daddr ${plan.resolverIp} udp dport 53 counter accept`,
     `    ip daddr ${plan.resolverIp} tcp dport 53 counter accept`,
   ];
@@ -222,6 +237,7 @@ export function renderNftablesRuleset(
     }
   }
   lines.push(
+    "    ct state established,related counter accept",
     '    log prefix "QAAS_EGRESS_DENY: " limit rate 12/minute burst 24 packets',
     "    counter drop",
     "  }",

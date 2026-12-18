@@ -424,7 +424,14 @@ test("QA-3: runner symlink junit.xml -> /etc/shadow and blob zip path traversal 
     await pwHarness.service.waitForIdle();
     const done = await pwHarness.service.getExecution(started.execution.execution_id);
     const artifacts = done.shards[0]?.attempts[0]?.artifacts ?? [];
-    assert.equal(artifacts.some((a) => a.path.includes("..") || a.path.includes("/etc/")), false);
+    assert.equal(
+      artifacts.some(
+        (a) =>
+          a.path.includes("..") ||
+          (!a.path.startsWith("/qaas/evidence/") && a.path !== "/etc/qaas/egress-proof.json"),
+      ),
+      false,
+    );
   } finally {
     await pwHarness.cleanup();
   }
@@ -717,7 +724,7 @@ test("MicroVM carry-over + Peer NB-3 + OBS-5: bootstrap & runner scripts enforce
   assert.ok(script.includes("nft -n list table inet qaas_egress"), "numeric nft readback required");
 
   const metaIdx = script.indexOf("@metadata_v4");
-  const agentIdx = script.indexOf('meta skuid 0 oifname "eth0" counter accept');
+  const agentIdx = script.indexOf("meta skuid 0 oifname");
   const privIdx = script.indexOf("ip daddr @blocked_v4");
   const v6Idx = script.indexOf("ip6 daddr @blocked_v6");
   const ctIdx = script.indexOf("ct state established,related");

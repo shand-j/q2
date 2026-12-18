@@ -428,6 +428,18 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
       runSpec.environment.resource_size ?? profile.resources.resource_size ?? "small";
     const region = runSpec.environment.region ?? config.defaultRegion ?? null;
     const bootstrapScript = buildBootstrapScript({ plan: egressPlan });
+    const evidencePaths = [
+      ...(profile.required_evidence.includes("junit_xml")
+        ? [String(parameters["junit_path"] ?? "/qaas/out/junit.xml")]
+        : []),
+      ...(profile.required_evidence.includes("k6_summary")
+        ? [String(parameters["summary_path"] ?? "/qaas/out/k6-summary.json")]
+        : []),
+      ...(profile.required_evidence.includes("playwright_json") || profile.workload === "playwright"
+        ? ["/qaas/out/playwright-results.json"]
+        : []),
+      "/qaas/out/egress-denials.json",
+    ];
     const runnerCommand = buildRunnerExecCommand({
       argv,
       cwd,
@@ -441,6 +453,8 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
         QAAS_RUN_ID: runSpec.run_id,
       },
       maxReplayBytes: profile.max_output_bytes,
+      maxArtifactBytes: ctx.config.artifactMaxBytes,
+      evidencePaths,
       sessionName,
     });
     return {

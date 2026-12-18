@@ -30,10 +30,10 @@ RUN npm ci --workspace services/sandbox-broker --include-workspace-root --omit=d
  && npm cache clean --force
 COPY --from=build /app/services/sandbox-broker/dist/src services/sandbox-broker/dist/src
 COPY services/sandbox-broker/profiles/runners/v1 services/sandbox-broker/profiles/runners/v1
-COPY contracts/v1 contracts/v1
-COPY contracts/adapter-spi/v1 contracts/adapter-spi/v1
-RUN if find /app \( -iname '*synthetic*' -o -iname '*test-only*' \) -print | grep -q .; then \
-      echo "Forbidden synthetic key or profile material in runtime image" >&2; exit 1; \
+COPY contracts/v1/*.json contracts/v1/
+COPY contracts/adapter-spi/v1/*.json contracts/adapter-spi/v1/
+RUN if find /app \( -iname '*synthetic*' -o -iname '*test-only*' -o -iname '*test-vectors*' -o -iname '*vector*' \) -print | grep -q .; then \
+      echo "Forbidden synthetic key or profile material in runtime image (including vectors)" >&2; exit 1; \
     fi
 USER node
 EXPOSE 8080

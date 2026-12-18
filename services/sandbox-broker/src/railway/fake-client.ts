@@ -445,6 +445,20 @@ export class FakeRailwayClient implements SandboxClient {
     });
   }
 
+  _stageEvidence(record: FakeSandboxRecord): void {
+    for (const [filePath, file] of [...record.files.entries()]) {
+      if (!filePath.startsWith("/qaas/out/")) continue;
+      const rel = filePath.slice("/qaas/out/".length);
+      if (!rel || rel.split("/").includes("..")) continue;
+      if ((file.mode & 0o170000) === 0o120000) continue;
+      record.files.set(`/qaas/evidence/${rel}`, {
+        data: file.data,
+        mode: 0o100600,
+        modTime: file.modTime,
+      });
+    }
+  }
+
   async _runScenario(
     record: FakeSandboxRecord,
     session: FakeSession,
@@ -485,10 +499,17 @@ export class FakeRailwayClient implements SandboxClient {
           mode: 0o644,
           modTime: new Date().toISOString(),
         });
-        if (scenario.kind !== "missing_shard_result") {
+        const reporterMatch = /--reporter=([A-Za-z0-9_,-]+)/.exec(session.command);
+        const reporters = reporterMatch?.[1]?.split(",") ?? [];
+        const jsonOutput = /PLAYWRIGHT_JSON_OUTPUT_NAME='([^']+)'/.exec(session.command)?.[1];
+        if (
+          scenario.kind !== "missing_shard_result" &&
+          reporters.includes("json") &&
+          jsonOutput?.startsWith("/qaas/out/")
+        ) {
           this._writeFile(
             record,
-            "/qaas/out/playwright-results.json",
+            jsonOutput,
             JSON.stringify({
               shard_index: Number(shardIndex),
               shard_total: Number(shardTotal),
@@ -532,6 +553,9 @@ export class FakeRailwayClient implements SandboxClient {
             ended_at: new Date().toISOString(),
           }),
         );
+      }
+      if (writeResult && uid === 10001 && gid === 10001) {
+        this._stageEvidence(record);
       }
     };
 
@@ -1009,13 +1033,27 @@ export class FakeSandboxHandle implements SandboxHandleLike {
 
   statFile(path: string): Promise<SandboxFileEntry> {
     const file = this.#record.files.get(path);
-    if (!file) return Promise.reject(new Error(`File not found: ${path}`));
-    return Promise.resolve({
-      name: path.split("/").pop() ?? path,
-      size: file.data.byteLength,
-      mode: file.mode,
-      isDir: false,
-      modTime: file.modTime,
-    });
+    if (file) {
+      return Promise.resolve({
+        name: path.split("/").pop() ?? path,
+        size: file.data.byteLength,
+        mode: file.mode,
+        isDir: false,
+        modTime: file.modTime,
+      });
+    }
+    const prefix = path.endsWith("/") ? path : `${path}/`;
+    for (const [filePath, entry] of this.#record.files) {
+      if (filePath.startsWith(prefix)) {
+        return Promise.resolve({
+          name: path.split("/").pop() ?? path,
+          size: 0,
+          mode: 0o40700,
+          isDir: true,
+          modTime: entry.modTime,
+        });
+      }
+    }
+    return Promise.reject(new Error(`File not found: ${path}`));
   }
 }

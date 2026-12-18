@@ -1,5 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { buildEgressDenialProbeCommand, RUNNER_GID, RUNNER_UID } from "./bootstrap.js";
+import {
+  buildEgressDenialProbeCommand,
+  EVIDENCE_DIR,
+  OUT_DIR,
+  RUNNER_GID,
+  RUNNER_UID,
+  validateEvidenceRelativePath,
+} from "./bootstrap.js";
 import { canonicalSha256 } from "./canonical.js";
 import { CapacityController, type WorkloadDemand } from "./capacity.js";
 import { effectiveConcurrencyLimit, type BrokerConfig } from "./config.js";
@@ -34,6 +41,7 @@ import {
   SandboxNotFoundError,
   type ExecResult,
   type SandboxClient,
+  type SandboxFileEntry,
   type SandboxHandleLike,
   type SandboxInfo,
 } from "./railway/types.js";
@@ -42,6 +50,7 @@ import {
   mergeK6Summaries,
   mergePlaywrightReports,
   normalizePlaywrightReport,
+  parsePlaywrightBlobZip,
   type MergedK6Report,
   type MergedPlaywrightReport,
 } from "./reports.js";
@@ -64,6 +73,9 @@ const ACTIVE_STATES = new Set<ShardAttemptRecord["state"]>([
   "reconciling",
 ]);
 const CLOCK_SKEW_MS = 10_000;
+const MAX_SMALL_JSON_BYTES = 64 * 1024;
+const MAX_REPORT_JSON_BYTES = 256 * 1024;
+const MAX_REPORT_XML_BYTES = 64 * 1024;
 
 export class CancelledError extends Error {
   constructor(reason: string) {
@@ -584,7 +596,13 @@ export class BrokerService {
     }
     const reported = record.shards.filter((shard) => {
       const data = latestAttempt(shard)?.report_data?.["junit_xml"];
-      return typeof data === "string" && data.length > 0;
+      if (typeof data === "string") return data.length > 0;
+      return Boolean(
+        data &&
+          typeof data === "object" &&
+          !Array.isArray(data) &&
+          (data as Record<string, unknown>)["present"] === true,
+      );
     }).length;
     return { workload: record.workload, shards_reported: reported, shards_total: total };
   }
@@ -1444,7 +1462,10 @@ export class BrokerService {
   ): Promise<void> {
     let proof: Record<string, unknown>;
     try {
-      proof = JSON.parse(await sandbox.readFileText("/etc/qaas/egress-proof.json")) as Record<string, unknown>;
+      this.#assertRegularEvidence(await sandbox.statFile("/etc/qaas/egress-proof.json"));
+      proof = JSON.parse(
+        await sandbox.readFileText("/etc/qaas/egress-proof.json", { length: MAX_SMALL_JSON_BYTES }),
+      ) as Record<string, unknown>;
     } catch (error) {
       throw new BrokerError("POLICY_REJECTED", "Sandbox egress proof is missing or unreadable", { cause: error });
     }
@@ -1631,13 +1652,56 @@ export class BrokerService {
     }
   }
 
+  #assertRegularEvidence(stat: SandboxFileEntry): void {
+    const typeBits = stat.mode & 0o170000;
+    if (
+      stat.isDir ||
+      typeBits === 0o120000 ||
+      (typeBits !== 0 && typeBits !== 0o100000)
+    ) {
+      throw new BrokerError("POLICY_REJECTED", "Evidence entry must be a regular non-symlink file");
+    }
+  }
+
+  async #resolveEvidencePath(sandbox: SandboxHandleLike, relativePath: string): Promise<string> {
+    const rel = validateEvidenceRelativePath(relativePath);
+    try {
+      const staged = await sandbox.statFile(`${EVIDENCE_DIR}/${rel}`);
+      this.#assertRegularEvidence(staged);
+      return `${EVIDENCE_DIR}/${rel}`;
+    } catch (error) {
+      if (error instanceof BrokerError) throw error;
+    }
+    const fallback = `${OUT_DIR}/${rel}`;
+    this.#assertRegularEvidence(await sandbox.statFile(fallback));
+    return fallback;
+  }
+
   async #evidenceExists(sandbox: SandboxHandleLike, relativePath: string): Promise<boolean> {
-    return this.#fileExists(sandbox, `/qaas/out/${relativePath}`);
+    try {
+      await this.#resolveEvidencePath(sandbox, relativePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #readEvidenceText(
+    sandbox: SandboxHandleLike,
+    relativePath: string,
+    maxBytes: number,
+  ): Promise<string> {
+    const resolved = await this.#resolveEvidencePath(sandbox, relativePath);
+    const raw = await sandbox.readFileText(resolved, { length: maxBytes + 1 });
+    if (Buffer.byteLength(raw, "utf8") > maxBytes) {
+      throw new BrokerError("POLICY_REJECTED", `Evidence ${relativePath} exceeds ${maxBytes} bytes`);
+    }
+    return raw;
   }
 
   async #readEgressDenials(sandbox: SandboxHandleLike): Promise<number> {
     try {
-      const raw = await sandbox.readFileText("/qaas/out/egress-denials.json");
+      const raw = await this.#readEvidenceText(sandbox, "egress-denials.json", MAX_SMALL_JSON_BYTES);
       const parsed = JSON.parse(raw) as { count?: unknown };
       if (typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count >= 0) {
         return parsed.count;
@@ -1681,7 +1745,7 @@ export class BrokerService {
     let resultJson: { exit_code?: unknown; uid?: unknown; gid?: unknown } | null = null;
 
     try {
-      const rawResult = await sandbox.readFileText("/qaas/out/result.json");
+      const rawResult = await this.#readEvidenceText(sandbox, "result.json", MAX_SMALL_JSON_BYTES);
       const parsed = JSON.parse(rawResult) as Record<string, unknown>;
       if (
         Number.isInteger(parsed["exit_code"]) &&
@@ -1703,24 +1767,77 @@ export class BrokerService {
     }
     const egressDenials = await this.#readEgressDenials(sandbox);
     await this.#collectArtifacts(sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
-    for (const [kind, filePath] of [
-      ["playwright_json", "/qaas/out/playwright-results.json"],
-      ["k6_summary", String(shard.parameters["summary_path"] ?? "/qaas/out/k6-summary.json")],
-      ["junit_xml", String(shard.parameters["junit_path"] ?? "/qaas/out/junit.xml")],
+    for (const [kind, relPath] of [
+      ["playwright_json", "playwright-results.json"],
+      ["k6_summary", toEvidenceRel(String(shard.parameters["summary_path"] ?? "/qaas/out/k6-summary.json"))],
+      ["junit_xml", toEvidenceRel(String(shard.parameters["junit_path"] ?? "/qaas/out/junit.xml"))],
     ] as const) {
       if (artifacts.some((a) => a.evidence_kind === kind && !a.truncated)) {
         try {
-          const raw = await sandbox.readFileText(filePath);
-          reportData[kind] = kind === "junit_xml" ? raw.slice(0, 65536) : (JSON.parse(raw) as unknown);
+          if (kind === "junit_xml") {
+            const raw = await this.#readEvidenceText(sandbox, relPath, MAX_REPORT_XML_BYTES);
+            reportData[kind] = {
+              present: true,
+              size_bytes: Buffer.byteLength(raw, "utf8"),
+              sha256: `sha256:${createHash("sha256").update(raw, "utf8").digest("hex")}`,
+            };
+          } else {
+            const raw = await this.#readEvidenceText(sandbox, relPath, MAX_REPORT_JSON_BYTES);
+            const parsed = JSON.parse(raw) as unknown;
+            if (
+              parsed &&
+              typeof parsed === "object" &&
+              !Array.isArray(parsed) &&
+              Buffer.byteLength(JSON.stringify(parsed)) <= MAX_REPORT_JSON_BYTES
+            ) {
+              reportData[kind] = parsed;
+            }
+          }
         } catch {
-          // artifact digest was already captured; unparseable report is flagged by merge validation
+          // artifact digest was already captured; oversized or unparseable report is omitted from state
         }
       }
     }
-    if (Object.keys(reportData).length > 0) {
+    let extractedFromBlob = false;
+    if (!reportData["playwright_json"]) {
+      const blobArtifact = artifacts.find((a) => a.evidence_kind === "playwright_blob" && !a.truncated);
+      if (blobArtifact) {
+        try {
+          const rel = toEvidenceRel(blobArtifact.path);
+          const resolved = await this.#resolveEvidencePath(sandbox, rel);
+          const bytes = await this.#readBoundedBytes(sandbox, resolved, this.config.artifactMaxBytes);
+          const parsedBlob = parsePlaywrightBlobZip(bytes);
+          const serialized = JSON.stringify(parsedBlob);
+          if (Buffer.byteLength(serialized) <= MAX_REPORT_JSON_BYTES) {
+            reportData["playwright_json"] = parsedBlob;
+            const missingIdx = missingEvidence.indexOf("playwright_json");
+            if (missingIdx !== -1) missingEvidence.splice(missingIdx, 1);
+            if (!artifacts.some((a) => a.evidence_kind === "playwright_json")) {
+              artifacts.push({
+                name: "playwright-results.json",
+                evidence_kind: "playwright_json",
+                path: `${EVIDENCE_DIR}/playwright-results.json`,
+                media_type: "application/json",
+                size_bytes: Buffer.byteLength(serialized),
+                sha256: `sha256:${createHash("sha256").update(serialized).digest("hex")}`,
+                truncated: false,
+              });
+            }
+            extractedFromBlob = true;
+          }
+        } catch {
+          // malformed blob remains missing evidence
+        }
+      }
+    }
+    if (Object.keys(reportData).length > 0 || extractedFromBlob) {
       await this.store.updateExecution(executionId, (draft) => {
         const a = draft.shards.find((s) => s.shard_key === shardKey)?.attempts.find((x) => x.attempt === attemptNumber);
-        if (a) a.report_data = structuredClone(reportData);
+        if (!a) return;
+        if (Object.keys(reportData).length > 0) a.report_data = structuredClone(reportData);
+        if (extractedFromBlob && a.provenance && !a.provenance.variations.includes("playwright_json extracted from playwright_blob")) {
+          a.provenance.variations.push("playwright_json extracted from playwright_blob");
+        }
       });
     }
 
@@ -1819,6 +1936,41 @@ export class BrokerService {
     });
   }
 
+  async #readBoundedBytes(
+    sandbox: SandboxHandleLike,
+    resolvedPath: string,
+    maxBytes: number,
+  ): Promise<Uint8Array> {
+    const stream = await sandbox.readFileStream(resolvedPath, { maxBytes });
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (size + value.byteLength > maxBytes) {
+          const remaining = maxBytes - size;
+          if (remaining > 0) chunks.push(value.subarray(0, remaining));
+          await reader.cancel();
+          throw new BrokerError("POLICY_REJECTED", `Evidence ${resolvedPath} exceeds ${maxBytes} bytes`);
+        }
+        chunks.push(value);
+        size += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  }
+
   async #collectArtifacts(
     sandbox: SandboxHandleLike,
     parameters: Record<string, string | number | boolean>,
@@ -1827,21 +1979,31 @@ export class BrokerService {
     missing: string[],
   ): Promise<void> {
     const evidencePaths: Record<string, string> = {
-      result_json: "/qaas/out/result.json",
-      junit_xml: String(parameters["junit_path"] ?? "/qaas/out/junit.xml"),
-      k6_summary: String(parameters["summary_path"] ?? "/qaas/out/k6-summary.json"),
-      stdout_log: "/qaas/out/stdout.log",
-      stderr_log: "/qaas/out/stderr.log",
+      result_json: "result.json",
+      junit_xml: toEvidenceRel(String(parameters["junit_path"] ?? "/qaas/out/junit.xml")),
+      k6_summary: toEvidenceRel(String(parameters["summary_path"] ?? "/qaas/out/k6-summary.json")),
+      stdout_log: "stdout.log",
+      stderr_log: "stderr.log",
       environment_provenance: "/etc/qaas/egress-proof.json",
-      playwright_json: "/qaas/out/playwright-results.json",
+      playwright_json: "playwright-results.json",
     };
     const seen = new Set<string>();
-    const recordFile = async (kind: string, filePath: string): Promise<boolean> => {
-      if (seen.has(`${kind}:${filePath}`)) return true;
-      seen.add(`${kind}:${filePath}`);
+    const recordFile = async (kind: string, relOrAbs: string): Promise<boolean> => {
+      if (seen.has(`${kind}:${relOrAbs}`)) return true;
+      seen.add(`${kind}:${relOrAbs}`);
       try {
-        const stat = await sandbox.statFile(filePath);
-        const stream = await sandbox.readFileStream(filePath);
+        let resolved: string;
+        let stat: SandboxFileEntry;
+        if (relOrAbs === "/etc/qaas/egress-proof.json") {
+          resolved = relOrAbs;
+          stat = await sandbox.statFile(resolved);
+          this.#assertRegularEvidence(stat);
+        } else {
+          const rel = validateEvidenceRelativePath(toEvidenceRel(relOrAbs));
+          resolved = await this.#resolveEvidencePath(sandbox, rel);
+          stat = await sandbox.statFile(resolved);
+        }
+        const stream = await sandbox.readFileStream(resolved, { maxBytes: this.config.artifactMaxBytes });
         const reader = stream.getReader();
         const hash = createHash("sha256");
         let size = 0;
@@ -1868,10 +2030,10 @@ export class BrokerService {
           reader.releaseLock();
         }
         artifacts.push({
-          name: filePath.split("/").pop() ?? filePath,
+          name: resolved.split("/").pop() ?? resolved,
           evidence_kind: kind,
-          path: filePath,
-          media_type: mediaTypeFor(filePath),
+          path: resolved,
+          media_type: mediaTypeFor(resolved),
           size_bytes: truncated ? stat.size : size,
           sha256: `sha256:${hash.digest("hex")}`,
           truncated,
@@ -1885,14 +2047,21 @@ export class BrokerService {
     for (const kind of requiredEvidence) {
       if (kind === "playwright_blob") {
         try {
-          const entries = await sandbox.listFiles("/qaas/out/blob-report");
-          const zips = entries.filter((e) => !e.isDir && e.name.endsWith(".zip"));
+          let entries: SandboxFileEntry[] = [];
+          try {
+            entries = await sandbox.listFiles(`${EVIDENCE_DIR}/blob-report`);
+          } catch {
+            entries = await sandbox.listFiles(`${OUT_DIR}/blob-report`);
+          }
+          const zips = entries.filter(
+            (e) => !e.isDir && /^[A-Za-z0-9][A-Za-z0-9_.-]*\.zip$/.test(e.name),
+          );
           if (zips.length === 0) {
             missing.push("playwright_blob");
             continue;
           }
           for (const zip of zips) {
-            if (!(await recordFile(kind, `/qaas/out/blob-report/${zip.name}`))) {
+            if (!(await recordFile(kind, `blob-report/${zip.name}`))) {
               missing.push(`playwright_blob:${zip.name}`);
             }
           }
@@ -1901,17 +2070,17 @@ export class BrokerService {
         }
         continue;
       }
-      const filePath = evidencePaths[kind];
-      if (!filePath) {
+      const relPath = evidencePaths[kind];
+      if (!relPath) {
         missing.push(kind);
         continue;
       }
-      if (!(await recordFile(kind, filePath))) {
+      if (!(await recordFile(kind, relPath))) {
         missing.push(kind);
       }
     }
-    await recordFile("stderr_log", "/qaas/out/stderr.log");
-    await recordFile("playwright_json", "/qaas/out/playwright-results.json");
+    await recordFile("stderr_log", "stderr.log");
+    await recordFile("playwright_json", "playwright-results.json");
   }
 
   toOperationResult(record: ExecutionRecord): OperationResult {
@@ -2029,6 +2198,12 @@ export function aggregateOutcomes(
   }
   if (outcomes.includes("failed")) return "failed";
   return "passed";
+}
+
+function toEvidenceRel(filePath: string): string {
+  if (filePath.startsWith(`${EVIDENCE_DIR}/`)) return filePath.slice(EVIDENCE_DIR.length + 1);
+  if (filePath.startsWith(`${OUT_DIR}/`)) return filePath.slice(OUT_DIR.length + 1);
+  return filePath;
 }
 
 function mediaTypeFor(filePath: string): string {

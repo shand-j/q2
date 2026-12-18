@@ -16,11 +16,13 @@
         "${suite_path}",
         "--shard=${shard_index}/${shard_total}",
         "--workers=${workers}",
-        "--reporter=blob,line"
+        "--reporter=blob,line,json"
       ],
       "env": {
         "PYTHONHASHSEED": "${seed}",
         "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+        "PLAYWRIGHT_BLOB_OUTPUT_DIR": "/qaas/out/blob-report",
+        "PLAYWRIGHT_JSON_OUTPUT_NAME": "/qaas/out/playwright-results.json",
         "CI": "1",
         "TZ": "UTC",
         "LANG": "C.UTF-8"
@@ -127,7 +129,7 @@
   "signature": {
     "algorithm": "HMAC-SHA256",
     "key_id": "qaas-synthetic-hmac-v1",
-    "digest": "sha256:ef96b713cf1ac9ad2e706b36b0451e54e44c3237900cc3bd78a14bf5a8fd9a2c",
-    "value": "c39bbbb982e43abf118cc9ce6079cd6ebb437da7d5a6dda25409e8412e823372"
+    "digest": "sha256:3e8c9d36392f38e7c646685bbebc97bbe8f773f17461a995970e0494875203ad",
+    "value": "fc8fd282b5077f11f27f83a4e232924b7e981a8c54759fad60552e55c280b3af"
   }
 }
