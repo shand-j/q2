@@ -5,6 +5,7 @@ import { countCpusetCpus, evaluateCpuCeiling, expectedGuestVcpus, isValidIdleTim
 import { COGLABS, FORBIDDEN_ENV_PATTERNS, PINNED_IMAGES } from "../constants.js";
 import { parseHostPort } from "../egress.js";
 import type { DestinationPort } from "../egress.js";
+import { validateRunSpecPolicy } from "../policy.js";
 import { createHardenedSandbox, defaultEgressPolicy, destroyTracked, execHardened, sdkAuth } from "../sandbox-helpers.js";
 import type { CheckDefinition, CheckResult, ProbeContext } from "../types.js";
 
@@ -112,14 +113,23 @@ export async function runSpike03(ctx: ProbeContext): Promise<CheckResult> {
     measurements.isolation = probe.isolation;
     measurements.runner = probe.result;
 
+    const zeroPolicy = validateRunSpecPolicy(
+      { image: PINNED_IMAGES.unitDebian.image, command: ["pytest", "-q"], idleTimeoutMinutes: 0 },
+      { allowedEgressDestinations: [] },
+    );
     try {
       sbIdleZero = await Sandbox.create({ ...sdkAuth(ctx), image: PINNED_IMAGES.unitDebian.image, idleTimeoutMinutes: 0 });
       ctx.createdSandboxIds.add(sbIdleZero.id);
-      measurements.idleTimeoutZero = { allowedByPlan: true, sandboxId: sbIdleZero.id };
-      assertions.push({ name: "idleTimeoutMinutes: 0 requires explicit plan check", ok: false, expected: "rejected or explicitly approved", actual: "allowed by plan; destroyed immediately" });
+      measurements.idleTimeoutZero = { allowedByPlan: true, sandboxId: sbIdleZero.id, rejectedByPolicy: !zeroPolicy.ok, policyViolations: zeroPolicy.violations };
+      assertions.push({
+        name: "idleTimeoutMinutes: 0 rejected by q2 policy gate even when plan permits platform-level 0 (probe VM destroyed immediately)",
+        ok: !zeroPolicy.ok && !isValidIdleTimeoutBackstop(0) && isValidIdleTimeoutBackstop(sbA.idleTimeoutMinutes),
+        expected: "q2 policy rejects 0; hardened sandbox keeps positive integer backstop",
+        actual: { platformAllowed: true, rejectedByPolicy: !zeroPolicy.ok, hardenedBackstop: sbA.idleTimeoutMinutes },
+      });
     } catch (error) {
-      measurements.idleTimeoutZero = { allowedByPlan: false, error: error instanceof Error ? error.message : String(error) };
-      assertions.push({ name: "idleTimeoutMinutes: 0 rejected or surfaced with plan range", ok: true, expected: "plan constraint recorded", actual: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      measurements.idleTimeoutZero = { allowedByPlan: false, rejectedByPolicy: !zeroPolicy.ok, error: error instanceof Error ? error.message : String(error) };
+      assertions.push({ name: "idleTimeoutMinutes: 0 rejected by platform plan and q2 policy gate", ok: !zeroPolicy.ok, expected: "plan constraint + q2 policy rejection recorded", actual: error instanceof Error ? error.message.slice(0, 200) : String(error) });
     }
   } catch (error) {
     assertions.push({ name: "probe executed without SDK error", ok: false, expected: "success", actual: error instanceof Error ? error.message : String(error) });
@@ -223,11 +233,12 @@ export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
     ], { timeoutSec: 30, killAfterSec: 2 });
     const oomEvents = await sb.exec("sh -c 'cat /sys/fs/cgroup/memory.events 2>/dev/null || true'");
     measurements.oomProbe = { exitCode: oom.exitCode, timedOut: oom.timedOut, memoryEvents: oomEvents.stdout.trim() };
+    const oomKillCount = Number(/(?:^|\n)oom_kill\s+(\d+)/.exec(oomEvents.stdout)?.[1] ?? 0);
     assertions.push({
-      name: "memory allocation beyond ceiling killed/throttled by cgroup (not unbounded)",
-      ok: oom.exitCode !== 0 && !oom.timedOut,
-      expected: "non-zero OOM kill before timeout",
-      actual: { exitCode: oom.exitCode, timedOut: oom.timedOut, memoryEvents: oomEvents.stdout.trim() },
+      name: "memory allocation beyond ceiling OOM-killed by cgroup before timeout",
+      ok: oom.exitCode !== 0 && !oom.timedOut && oomKillCount >= 1,
+      expected: "non-zero exit, timedOut=false, memory.events oom_kill >= 1",
+      actual: { exitCode: oom.exitCode, timedOut: oom.timedOut, oomKillCount, memoryEvents: oomEvents.stdout.trim() },
     });
 
     const cpuBurn = await execHardened(sb, [
@@ -290,7 +301,7 @@ export async function runSpike05(ctx: ProbeContext): Promise<CheckResult> {
     const created = await createHardenedSandbox(ctx, "SPIKE-05", {
       image: PINNED_IMAGES.unitPython.image,
       resources: { cpu: 0.5, memoryGB: 1 },
-      env: { SPIKE_NONSECRET_MARKER: "synthetic-validation-only" },
+      env: { SPIKE_SYNTHETIC_MARKER: "synthetic-validation-only" },
     });
     sb = created.sandbox;
 
@@ -309,12 +320,44 @@ export async function runSpike05(ctx: ProbeContext): Promise<CheckResult> {
       ].join("; "),
     ], { env: taskScopedEnv });
 
-    const envNames = dump.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-    const leakedNames = envNames.filter((name) => FORBIDDEN_ENV_PATTERNS.some((re) => re.test(name)) && !name.startsWith("QAAS_TASK_UPLOAD_"));
+    const section = (startMarker: string, endMarker: string): string => {
+      const start = dump.stdout.indexOf(startMarker);
+      if (start < 0) return "";
+      const from = start + startMarker.length;
+      const end = dump.stdout.indexOf(endMarker, from);
+      return dump.stdout.slice(from, end < 0 ? undefined : end);
+    };
+    const runnerEnvBlock = section("--- runner env names ---", "--- pid1 env names ---");
+    const pid1EnvBlock = section("--- pid1 env names ---", "--- credential paths ---");
+    const credentialPathsBlock = section("--- credential paths ---", "\u0000");
+    const envNames = runnerEnvBlock.split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(l));
+    const pid1EnvNames = pid1EnvBlock.split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(l));
+    const nonSecretRailwayMetadata = new Set([
+      "RAILWAY_DURABLE_SESSION_NAME",
+      "RAILWAY_ENVIRONMENT_ID",
+      "RAILWAY_FACTORY_VM_ID",
+      "RAILWAY_FACTORY_VM_INCARNATION",
+      "RAILWAY_PROJECT_ID",
+      "RAILWAY_SANDBOX_ID",
+    ]);
+    const isCredentialName = (name: string): boolean =>
+      FORBIDDEN_ENV_PATTERNS.some((re) => re.test(name)) &&
+      !nonSecretRailwayMetadata.has(name) &&
+      !name.startsWith("QAAS_TASK_UPLOAD_");
+    const leakedNames = [...new Set([...envNames, ...pid1EnvNames].filter(isCredentialName))];
+    const hostSecretValues = [...new Set([
+      ctx.client.token,
+      ...hostSecretKeys.map((k) => process.env[k] ?? ""),
+    ].filter((v) => v.length >= 8))];
+    const leakedValues = hostSecretValues.filter((secret) => dump.stdout.includes(secret) || dump.stderr.includes(secret) || dump.raw.stdout.includes(secret) || dump.raw.stderr.includes(secret));
+    measurements.observedRunnerEnvNames = envNames;
+    measurements.platformMetadataNames = envNames.filter((n) => nonSecretRailwayMetadata.has(n));
+    measurements.hostSecretValuesChecked = hostSecretValues.length;
     assertions.push(
       { name: "host has credential env vars to test exclusion against", ok: hostSecretKeys.length > 0 || ctx.client.token.length > 0, expected: ">= 1 host credential", actual: hostSecretKeys.length },
-      { name: "no platform/cloud/SSH/token env vars inside runner", ok: leakedNames.length === 0, expected: [], actual: leakedNames },
-      { name: "no SSH keys, cloud credential files, or service-account mounts", ok: !/id_rsa|id_ed25519|credentials|token\b/.test(dump.stdout.split("--- credential paths ---")[1] ?? ""), expected: "no credential files", actual: (dump.stdout.split("--- credential paths ---")[1] ?? "").slice(0, 300) },
+      { name: "no platform/cloud/SSH/token credential env vars inside runner or PID 1", ok: leakedNames.length === 0, expected: [], actual: leakedNames },
+      { name: "no host credential values (including Railway token) appear anywhere in sandbox output", ok: leakedValues.length === 0, expected: "0 leaked secret values", actual: leakedValues.length },
+      { name: "no SSH keys, cloud credential files, or service-account mounts", ok: !/id_rsa|id_ed25519|credentials|token\b/.test(credentialPathsBlock), expected: "no credential files", actual: credentialPathsBlock.slice(0, 300) },
     );
 
     if (scopedUploadUrl) {

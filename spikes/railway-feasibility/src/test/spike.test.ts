@@ -427,6 +427,10 @@ test("run-bounded.sh bounds output without SIGPIPE, preserves exit codes, and es
     assert.equal(exit42.exitCode, 42);
     assert.equal(exit42.timedOut, false);
 
+    const externalSigkill = await run(["sh", "-c", "kill -KILL $$"], { QAAS_TIMEOUT_SEC: "10", QAAS_KILL_AFTER_SEC: "2", QAAS_MAX_OUTPUT_BYTES: "1024" });
+    assert.equal(externalSigkill.exitCode, 137);
+    assert.equal(externalSigkill.timedOut, false);
+
     const t0 = Date.now();
     const killed = await run(["sh", "-c", "trap '' TERM; while true; do sleep 1; done"], {
       QAAS_TIMEOUT_SEC: "1",

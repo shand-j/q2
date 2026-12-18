@@ -52,6 +52,9 @@ CHILD_PID=""
 READER_OUT_PID=""
 READER_ERR_PID=""
 ESCALATOR_PID=""
+WATCHDOG_PID=""
+TIMEOUT_FLAG="$SCRATCH_DIR/.deadline-expired"
+rm -f "$TIMEOUT_FLAG" 2>/dev/null || true
 RESULT_WRITTEN=0
 CANCELLED=0
 CANCEL_RC=0
@@ -80,7 +83,7 @@ add_descendants() {
 
 build_excluded_pids() {
   get_self_pid
-  excluded=" 1 $GOT_SELF_PID $SELF_PID $PPID $BASELINE_PIDS $READER_OUT_PID $READER_ERR_PID $ESCALATOR_PID "
+  excluded=" 1 $GOT_SELF_PID $SELF_PID $PPID $BASELINE_PIDS $READER_OUT_PID $READER_ERR_PID $ESCALATOR_PID $WATCHDOG_PID "
   be_p="$SELF_PID"
   while [ -n "$be_p" ] && [ "$be_p" -gt 1 ] 2>/dev/null; do
     case "$excluded" in *" $be_p "*) ;; *) excluded="$excluded $be_p " ;; esac
@@ -91,7 +94,7 @@ build_excluded_pids() {
       case "$excluded" in *" $be_c "*) ;; *) excluded="$excluded $be_c " ;; esac
     fi
   done
-  add_descendants "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"
+  add_descendants "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID" "$WATCHDOG_PID"
 }
 
 list_runner_pids() {
@@ -161,7 +164,7 @@ signal_runner_processes() {
 
 kill_tree() {
   signal_runner_processes KILL
-  for kt_pid in "$CHILD_PID" "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"; do
+  for kt_pid in "$CHILD_PID" "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID" "$WATCHDOG_PID"; do
     [ -n "$kt_pid" ] || continue
     for kt_child in $(cat "/proc/$kt_pid/task/$kt_pid/children" 2>/dev/null || true); do
       kill -KILL -- "-$kt_child" 2>/dev/null || kill -KILL "$kt_child" 2>/dev/null || true
@@ -218,7 +221,7 @@ write_result() {
   : "${STDOUT_CAPTURED_BYTES:=0}" "${STDERR_CAPTURED_BYTES:=0}" "${STDOUT_FULL_BYTES:=0}" "${STDERR_FULL_BYTES:=0}"
 
   TIMED_OUT=0
-  if [ "$CANCELLED" -eq 0 ] && { [ "$CHILD_RC" -eq 124 ] || [ "$CHILD_RC" -eq 137 ]; }; then
+  if [ "$CANCELLED" -eq 0 ] && [ -f "$TIMEOUT_FLAG" ]; then
     TIMED_OUT=1
   fi
 
@@ -236,7 +239,7 @@ write_result() {
   CAP_BND=$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null || echo unknown)
   UID_NOW=$(id -u)
 
-  rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" 2>/dev/null || true
+  rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" "$TIMEOUT_FLAG" 2>/dev/null || true
 
   cat > "$RESULT_PATH" 2>/dev/null <<EOF
 {"exitCode":$CHILD_RC,"timedOut":$([ "$TIMED_OUT" -eq 1 ] && echo true || echo false),"cancelled":$([ "$CANCELLED" -eq 1 ] && echo true || echo false),"truncated":$([ "$TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutTruncated":$([ "$TRUNCATED_OUT" -eq 1 ] && echo true || echo false),"stderrTruncated":$([ "$TRUNCATED_ERR" -eq 1 ] && echo true || echo false),"artifactTruncated":$([ "$ARTIFACT_TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutCapturedBytes":$STDOUT_CAPTURED_BYTES,"stderrCapturedBytes":$STDERR_CAPTURED_BYTES,"stdoutHeadBytes":$STDOUT_HEAD_BYTES,"stderrHeadBytes":$STDERR_HEAD_BYTES,"stdoutFullBytes":$STDOUT_FULL_BYTES,"stderrFullBytes":$STDERR_FULL_BYTES,"durationMs":$DURATION_MS,"uid":$UID_NOW,"noNewPrivs":"$NO_NEW_PRIVS","capEff":"$CAP_EFF","capBnd":"$CAP_BND"}
@@ -323,6 +326,11 @@ fi
 
 CHILD_RC=0
 if [ "$TIMEOUT_SEC" -gt 0 ] 2>/dev/null; then
+  (
+    sleep "$TIMEOUT_SEC" 2>/dev/null || sleep 1
+    : > "$TIMEOUT_FLAG" 2>/dev/null || true
+  ) &
+  WATCHDOG_PID=$!
   timeout --signal=TERM --kill-after="${KILL_AFTER_SEC}s" "${TIMEOUT_SEC}s" "$@" > "$FIFO_OUT" 2> "$FIFO_ERR" &
   CHILD_PID=$!
 else
@@ -335,6 +343,11 @@ if [ -n "${QAAS_READY_FILE:-}" ]; then
 fi
 
 wait "$CHILD_PID" 2>/dev/null || CHILD_RC=$?
+if [ -n "$WATCHDOG_PID" ]; then
+  kill -KILL "$WATCHDOG_PID" 2>/dev/null || true
+  wait "$WATCHDOG_PID" 2>/dev/null || true
+  WATCHDOG_PID=""
+fi
 if [ "$CANCELLED" -eq 1 ]; then
   CHILD_RC="$CANCEL_RC"
   signal_runner_processes TERM
