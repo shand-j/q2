@@ -150,6 +150,24 @@ export async function runSpike03(ctx: ProbeContext): Promise<CheckResult> {
   };
 }
 
+export const OOM_PROBE_PYTHON = [
+  "import ctypes",
+  "libc = ctypes.CDLL(None, use_errno=True)",
+  "libc.mlockall.argtypes = [ctypes.c_int]",
+  "libc.mlockall.restype = ctypes.c_int",
+  "if libc.mlockall(1 | 2) != 0:",
+  "    raise OSError(ctypes.get_errno(), 'mlockall(MCL_CURRENT|MCL_FUTURE) failed')",
+  "chunks = []",
+  "while True:",
+  "    c = bytearray(64 * 1024 * 1024)",
+  "    c[::4096] = b'\\x01' * (64 * 1024 * 1024 // 4096)",
+  "    chunks.append(c)",
+].join("\n");
+
+export function isExpectedCgroupOomKill(exitCode: number | null, timedOut: boolean, oomKillCount: number): boolean {
+  return exitCode !== null && exitCode !== 0 && !timedOut && oomKillCount >= 1;
+}
+
 export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
   const start = performance.now();
   const def = ISOLATION_AND_EGRESS_DEFS[1]!;
@@ -226,23 +244,25 @@ export async function runSpike04(ctx: ProbeContext): Promise<CheckResult> {
       actual: memMaxBytes,
     });
 
-    const oom = await execHardened(sb, [
-      "python3",
-      "-c",
-      [
-        "chunks=[]",
-        "while True:",
-        "    c = bytearray(64*1024*1024)",
-        "    c[::4096] = b'\\x01' * (64*1024*1024 // 4096)",
-        "    chunks.append(c)",
-      ].join("\n"),
-    ], { timeoutSec: 60, killAfterSec: 2 });
+    // Pin payload pages with mlockall (RLIMIT_MEMLOCK raised by root bootstrap, still hard-capped by
+    // cgroup memory.max) so demand-driven virtio_mem hotplug + memory.high + zram swap cannot trap
+    // the allocator in a >30s reclaim stall before the OOM killer fires.
+    const oom = await execHardened(sb, ["python3", "-c", OOM_PROBE_PYTHON], {
+      timeoutSec: 30,
+      killAfterSec: 2,
+      env: { QAAS_RUNNER_MEMLOCK_BYTES: "1073741824" },
+    });
     const oomEvents = await sb.exec("sh -c 'cat /sys/fs/cgroup/memory.events 2>/dev/null || true'");
-    measurements.oomProbe = { exitCode: oom.exitCode, timedOut: oom.timedOut, memoryEvents: oomEvents.stdout.trim() };
+    measurements.oomProbe = {
+      exitCode: oom.exitCode,
+      timedOut: oom.timedOut,
+      runnerMemlockBytes: oom.isolation.runnerMemlockBytes ?? null,
+      memoryEvents: oomEvents.stdout.trim(),
+    };
     const oomKillCount = Number(/(?:^|\n)oom_kill\s+(\d+)/.exec(oomEvents.stdout)?.[1] ?? 0);
     assertions.push({
       name: "memory allocation beyond ceiling OOM-killed by cgroup before timeout",
-      ok: oom.exitCode !== 0 && !oom.timedOut && oomKillCount >= 1,
+      ok: isExpectedCgroupOomKill(oom.exitCode, oom.timedOut, oomKillCount),
       expected: "non-zero exit, timedOut=false, memory.events oom_kill >= 1",
       actual: { exitCode: oom.exitCode, timedOut: oom.timedOut, oomKillCount, memoryEvents: oomEvents.stdout.trim() },
     });

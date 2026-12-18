@@ -205,8 +205,19 @@ export async function execHardened(
     const context = `(raw.exitCode=${raw.exitCode}, raw.timedOut=${raw.timedOut})${stderrTail ? `: ${stderrTail}` : ""}`;
 
     if (resultText === null) {
+      let bootstrapCompleted = false;
+      if (isolationText !== null) {
+        try {
+          bootstrapCompleted = (JSON.parse(isolationText) as Record<string, unknown>).execId === execId;
+        } catch {
+          bootstrapCompleted = false;
+        }
+      }
+      const stage = bootstrapCompleted
+        ? "bootstrap completed and dropped privileges, but the session ended before run-bounded.sh finalized result.json (payload/session loss, external SIGKILL, or OOM/session-agent termination)"
+        : "bootstrap or pre-run-bounded.sh stage failed before privilege drop/payload completion";
       throw new Error(
-        `Hardened exec failed to produce fresh result.json for execId=${execId} at ${resultPath}; bootstrap or pre-run-bounded.sh stage failed before payload completion${context}`,
+        `Hardened exec failed to produce fresh result.json for execId=${execId} at ${resultPath}; ${stage}${context}`,
       );
     }
     if (isolationText === null) {

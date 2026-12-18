@@ -244,9 +244,16 @@ write_result() {
 
   rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" "$TIMEOUT_FLAG" 2>/dev/null || true
 
-  cat > "$RESULT_PATH" 2>/dev/null <<EOF
+  RESULT_TMP="${RESULT_PATH}.tmp.$$"
+  rm -f "$RESULT_TMP" 2>/dev/null || true
+  if cat > "$RESULT_TMP" 2>/dev/null <<EOF
 {"execId":"${QAAS_EXEC_ID:-}","exitCode":$CHILD_RC,"timedOut":$([ "$TIMED_OUT" -eq 1 ] && echo true || echo false),"cancelled":$([ "$CANCELLED" -eq 1 ] && echo true || echo false),"truncated":$([ "$TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutTruncated":$([ "$TRUNCATED_OUT" -eq 1 ] && echo true || echo false),"stderrTruncated":$([ "$TRUNCATED_ERR" -eq 1 ] && echo true || echo false),"artifactTruncated":$([ "$ARTIFACT_TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutCapturedBytes":$STDOUT_CAPTURED_BYTES,"stderrCapturedBytes":$STDERR_CAPTURED_BYTES,"stdoutHeadBytes":$STDOUT_HEAD_BYTES,"stderrHeadBytes":$STDERR_HEAD_BYTES,"stdoutFullBytes":$STDOUT_FULL_BYTES,"stderrFullBytes":$STDERR_FULL_BYTES,"durationMs":$DURATION_MS,"uid":$UID_NOW,"noNewPrivs":"$NO_NEW_PRIVS","capEff":"$CAP_EFF","capBnd":"$CAP_BND"}
 EOF
+  then
+    mv -f "$RESULT_TMP" "$RESULT_PATH" 2>/dev/null || rm -f "$RESULT_TMP" 2>/dev/null || true
+  else
+    rm -f "$RESULT_TMP" 2>/dev/null || true
+  fi
 }
 
 on_signal() {

@@ -17,6 +17,7 @@ ETC_DIR=$(dirname "$ETC_HOSTS")
 STAGED_HOSTS="${QAAS_STAGED_HOSTS_PATH:-$RUN_DIR/hosts.staged}"
 SECCOMP_EXEC="${QAAS_SECCOMP_EXEC:-}"
 SECCOMP_ALLOW_USERNS="${QAAS_SECCOMP_ALLOW_USERNS:-0}"
+RUNNER_MEMLOCK_BYTES="${QAAS_RUNNER_MEMLOCK_BYTES:-}"
 
 TMP_RULESET=""
 ALLOW_FILE=""
@@ -40,6 +41,12 @@ fail_closed() {
   echo "bootstrap-runner: FAIL_CLOSED: $*" >&2
   exit 78
 }
+
+if [ -n "$RUNNER_MEMLOCK_BYTES" ]; then
+  case "$RUNNER_MEMLOCK_BYTES" in (*[!0-9]*) fail_closed "invalid QAAS_RUNNER_MEMLOCK_BYTES: $RUNNER_MEMLOCK_BYTES";; esac
+  [ "$RUNNER_MEMLOCK_BYTES" -gt 0 ] && [ "$RUNNER_MEMLOCK_BYTES" -le 1073741824 ] || fail_closed "out-of-range QAAS_RUNNER_MEMLOCK_BYTES: $RUNNER_MEMLOCK_BYTES"
+  command -v prlimit >/dev/null 2>&1 || fail_closed "prlimit binary missing (required for QAAS_RUNNER_MEMLOCK_BYTES)"
+fi
 
 # stage_hosts_pins <target_hosts> <staged_hosts> <pin_file> [extra_pin_file]
 # Merges missing exact pin lines (deduplicated) into a root-owned 0644 staged file
@@ -281,7 +288,7 @@ fi
 [ "$#" -ge 1 ] || fail_closed "no runner command supplied"
 
 cat > "$RUN_DIR/isolation.json" <<EOF
-{"bootstrapUid":$CURRENT_UID,"execId":"${QAAS_EXEC_ID:-}","runnerUid":$RUNNER_UID,"runnerGid":$RUNNER_GID,"nftLogSupported":$NFT_LOG_SUPPORTED,"maxUserNamespaces":$MAX_USER_NS,"usernsEnforcement":"$USERNS_ENFORCEMENT","procSysLocked":$PROC_SYS_LOCKED,"seccompEnabled":$SECCOMP_ENABLED,"readonlyVerified":"$(echo "$RO_VERIFIED" | sed 's/^ *//')","readonlySkipped":"$(echo "$RO_SKIPPED" | sed 's/^ *//')","rulesetPath":"$RULESET_PATH","networkMode":"${QAAS_NETWORK_MODE:-unknown}"}
+{"bootstrapUid":$CURRENT_UID,"execId":"${QAAS_EXEC_ID:-}","runnerUid":$RUNNER_UID,"runnerGid":$RUNNER_GID,"runnerMemlockBytes":${RUNNER_MEMLOCK_BYTES:-0},"nftLogSupported":$NFT_LOG_SUPPORTED,"maxUserNamespaces":$MAX_USER_NS,"usernsEnforcement":"$USERNS_ENFORCEMENT","procSysLocked":$PROC_SYS_LOCKED,"seccompEnabled":$SECCOMP_ENABLED,"readonlyVerified":"$(echo "$RO_VERIFIED" | sed 's/^ *//')","readonlySkipped":"$(echo "$RO_SKIPPED" | sed 's/^ *//')","rulesetPath":"$RULESET_PATH","networkMode":"${QAAS_NETWORK_MODE:-unknown}"}
 EOF
 
 if [ "$CURRENT_UID" -eq 0 ]; then
@@ -291,18 +298,7 @@ if [ "$CURRENT_UID" -eq 0 ]; then
   QAAS_RUNNER_UID="$RUNNER_UID"
   export HOME USER LOGNAME QAAS_RUNNER_UID
 
-  if [ "$SECCOMP_ENABLED" -eq 1 ]; then
-    if [ "$SECCOMP_ALLOW_USERNS" = "1" ]; then
-      exec "$SECCOMP_EXEC" --allow-userns setpriv \
-        --reuid="$RUNNER_UID" --regid="$RUNNER_GID" --clear-groups --no-new-privs \
-        --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"
-    fi
-    exec "$SECCOMP_EXEC" setpriv \
-      --reuid="$RUNNER_UID" --regid="$RUNNER_GID" --clear-groups --no-new-privs \
-      --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"
-  fi
-
-  exec setpriv \
+  set -- setpriv \
     --reuid="$RUNNER_UID" \
     --regid="$RUNNER_GID" \
     --clear-groups \
@@ -311,6 +307,21 @@ if [ "$CURRENT_UID" -eq 0 ]; then
     --ambient-caps=-all \
     --bounding-set=-all \
     "$@"
+
+  if [ "$SECCOMP_ENABLED" -eq 1 ]; then
+    if [ "$SECCOMP_ALLOW_USERNS" = "1" ]; then
+      set -- "$SECCOMP_EXEC" --allow-userns "$@"
+    else
+      set -- "$SECCOMP_EXEC" "$@"
+    fi
+  fi
+
+  # Opt-in RLIMIT_MEMLOCK raise (still hard-capped by cgroup memory.max) so memory-ceiling
+  # probes can pin pages with mlockall() and hit deterministic OOM instead of zram reclaim stalls.
+  if [ -n "$RUNNER_MEMLOCK_BYTES" ]; then
+    exec prlimit --memlock="$RUNNER_MEMLOCK_BYTES" -- "$@"
+  fi
+  exec "$@"
 fi
 
 exec "$@"

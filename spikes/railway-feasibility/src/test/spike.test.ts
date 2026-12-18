@@ -10,7 +10,7 @@ import { PINNED_IMAGES } from "../constants.js";
 import { parseHostPort, renderCountersOnlyRuleset, renderEgressRuleset, runnerAssetPaths } from "../egress.js";
 import { classifyShardOutcome, validateRunSpecPolicy } from "../policy.js";
 import { runPreflight } from "../preflight.js";
-import { buildEgressAdversarialScript } from "../probes/isolation-and-egress.js";
+import { OOM_PROBE_PYTHON, buildEgressAdversarialScript, isExpectedCgroupOomKill } from "../probes/isolation-and-egress.js";
 import { listAllSandboxesPaginated } from "../railway-api.js";
 import { execHardened, waitForSandboxDestroyed } from "../sandbox-helpers.js";
 import type { Sandbox } from "railway";
@@ -782,6 +782,12 @@ test("bootstrap-runner.sh repeat bootstrap stages hosts pins read-only, resolves
       "done",
       'exec "$@"',
     ].join("\n"));
+    writeStub("prlimit", [
+      'echo "PRLIMIT $*" >> "$STATE_DIR/events.log"',
+      'case "${1:-}" in --memlock=*) shift ;; esac',
+      '[ "${1:-}" = "--" ] && shift',
+      'exec "$@"',
+    ].join("\n"));
 
     const baseEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -890,6 +896,27 @@ test("bootstrap-runner.sh repeat bootstrap stages hosts pins read-only, resolves
     assert.equal(r6.status, 0, `run6 (counters-only fallback) stderr: ${r6.stderr}`);
     assert.equal(JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")).execId, "exec-6");
     assert.equal(countOccurrences(hostsLines(), "10.10.0.22 svc-two.internal"), 1);
+
+    // Opt-in RLIMIT_MEMLOCK raise wraps seccomp/setpriv chain before payload and is recorded in isolation.json.
+    const evBefore7 = events().length;
+    const r7 = runBootstrap({ QAAS_RUNNER_MEMLOCK_BYTES: "1073741824" }, "exec-7");
+    assert.equal(r7.status, 0, `run7 (memlock rlimit) stderr: ${r7.stderr}`);
+    const iso7 = JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(iso7.execId, "exec-7");
+    assert.equal(iso7.runnerMemlockBytes, 1073741824);
+    const ev7 = events().slice(evBefore7);
+    const prlimitIdx = ev7.findIndex((l) => l.startsWith("PRLIMIT --memlock=1073741824 -- setpriv "));
+    const setprivIdx = ev7.findIndex((l) => l.startsWith("SETPRIV "));
+    assert.ok(prlimitIdx >= 0 && setprivIdx > prlimitIdx, `prlimit must wrap setpriv (ev7=${ev7.join(" | ")})`);
+
+    // Invalid or excessive memlock rlimit fails closed with 78 before payload or isolation.json write.
+    for (const [badVal, id] of [["not-a-number", "exec-8a"], ["2147483648", "exec-8b"]] as const) {
+      const rBad = runBootstrap({ QAAS_RUNNER_MEMLOCK_BYTES: badVal }, id);
+      assert.equal(rBad.status, 78, `expected exit 78 for QAAS_RUNNER_MEMLOCK_BYTES=${badVal}, got ${rBad.status}`);
+      assert.match(rBad.stderr, /FAIL_CLOSED.*QAAS_RUNNER_MEMLOCK_BYTES/);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")).execId, "exec-7");
+    assert.equal(fs.readFileSync(payloadLog, "utf8").trim().split("\n").length, 5, "payload ran exactly 5 times across r1/r2/r3/r6/r7 and never on failed runs");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1026,7 +1053,66 @@ test("execHardened never returns stale result.json on bootstrap failure and veri
   };
   await assert.rejects(execHardened(mockSandbox, ["true"]), /isolation|execId/i);
 
+  // 9. Reproduce R5 SPIKE-04 soak failure: bootstrap completed (matching isolation.execId), then tcp-proxy
+  // returned raw exit -1 during global-OOM / memory.high reclaim stall with NO fresh result.json while a
+  // stale legacy result.json (exitCode: 0) from exec 1 is still on disk. Must throw session-loss stage error.
+  handler = (env) => {
+    writeFresh(env, 0, "", { omitResult: true });
+    return { exitCode: -1, timedOut: false, stdout: "", stderr: "" };
+  };
+  await assert.rejects(
+    execHardened(mockSandbox, ["python3", "-c", OOM_PROBE_PYTHON]),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /session ended before run-bounded\.sh finalized result\.json/);
+      assert.match(err.message, /raw\.exitCode=-1, raw\.timedOut=false/);
+      assert.doesNotMatch(err.message, /before privilege drop/);
+      return true;
+    },
+  );
+
+  // 10. Raw exit -1 with stale isolation execId means bootstrap never completed for this exec.
+  handler = (env) => {
+    writeFresh(env, 0, "", { omitResult: true, isolationExecId: "prior-bootstrap-id" });
+    return { exitCode: -1, timedOut: false };
+  };
+  await assert.rejects(
+    execHardened(mockSandbox, ["python3", "-c", OOM_PROBE_PYTHON]),
+    /before privilege drop\/payload completion.*raw\.exitCode=-1/,
+  );
+
   assert.ok(removed.some((p) => p.includes("result-")), "per-exec result file cleaned up after read");
+});
+
+test("SPIKE-04 OOM probe uses fail-closed mlockall and preserves strict OOM-kill predicate", () => {
+  assert.match(OOM_PROBE_PYTHON, /mlockall\(1 \| 2\)/);
+  assert.match(OOM_PROBE_PYTHON, /raise OSError\(ctypes\.get_errno\(\), 'mlockall\(MCL_CURRENT\|MCL_FUTURE\) failed'\)/);
+  assert.equal(isExpectedCgroupOomKill(137, false, 1), true);
+  assert.equal(isExpectedCgroupOomKill(137, true, 1), false);
+  assert.equal(isExpectedCgroupOomKill(0, false, 1), false);
+  assert.equal(isExpectedCgroupOomKill(137, false, 0), false);
+});
+
+test("run-bounded.sh publishes per-exec result.json atomically with no leftover temp files", () => {
+  const { bounded } = runnerAssetPaths();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-atomic-result-"));
+  try {
+    const resultPath = path.join(tmp, "result-atom-1.json");
+    const r = spawnSync("sh", [bounded, "sh", "-c", "echo hello; exit 137"], {
+      env: boundedChildEnv(tmp, { QAAS_TIMEOUT_SEC: "5", QAAS_EXEC_ID: "atom-1", QAAS_RESULT_PATH: resultPath }),
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(r.error, undefined);
+    assert.equal(r.status, 137);
+    const parsed = JSON.parse(fs.readFileSync(resultPath, "utf8")) as { execId: string; exitCode: number; timedOut: boolean };
+    assert.equal(parsed.execId, "atom-1");
+    assert.equal(parsed.exitCode, 137);
+    assert.equal(parsed.timedOut, false);
+    assert.deepEqual(fs.readdirSync(tmp).filter((f) => f.includes(".tmp.")), []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 
