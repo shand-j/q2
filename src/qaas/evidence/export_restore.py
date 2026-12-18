@@ -20,7 +20,7 @@ import json
 import os
 import tarfile
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -33,7 +33,9 @@ from qaas.contracts.validation import validate_contract
 from qaas.evidence.errors import (
     CrossInstanceAccessError,
     DigestMismatchError,
+    EvidenceNotFoundError,
     ExportIntegrityError,
+    ExportRootNotConfiguredError,
 )
 from qaas.evidence.models import ArtifactStatus
 from qaas.evidence.registry import EvidenceRegistry, compute_bundle_sha256
@@ -55,8 +57,98 @@ from qaas.evidence.store import EvidenceStore
 from qaas.evidence.telemetry import DEFAULT_METRICS, EvidenceMetrics, trace_operation
 
 EXPORT_FORMAT = "q2-evidence-export/1"
+EXPORT_ROOT_ENV = "QAAS_EXPORT_ROOT"
 MAX_METADATA_BYTES = 16 * 1024 * 1024
 _CHUNK = 64 * 1024
+
+
+def resolve_export_root(
+    export_root: Path | str | None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Path | None:
+    """Return an explicit export root or fall back to ``QAAS_EXPORT_ROOT``."""
+    if export_root is not None and str(export_root).strip():
+        return Path(export_root)
+    source = os.environ if env is None else env
+    raw = source.get(EXPORT_ROOT_ENV, "").strip()
+    return Path(raw) if raw else None
+
+
+def resolve_confined_export_path(
+    path: Path | str,
+    *,
+    export_root: Path | str | None,
+    must_exist: bool = False,
+) -> Path:
+    """Resolve ``path`` inside ``export_root``, rejecting escapes and symlinks.
+
+    Relative paths are anchored at the resolved ``export_root``. Absolute paths,
+    ``..`` segments, symlinks (including dangling links and loops), and missing
+    restore sources fail closed without leaking server filesystem paths.
+    """
+    if export_root is None or not str(export_root).strip():
+        msg = f"{EXPORT_ROOT_ENV} (export_root) is not configured"
+        raise ExportRootNotConfiguredError(msg)
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw or "\\" in raw:
+        msg = "export path must be a non-empty POSIX path without NUL or backslashes"
+        raise ExportIntegrityError(msg)
+
+    configured_root = Path(export_root)
+    try:
+        root = configured_root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        msg = (
+            f"configured {EXPORT_ROOT_ENV} directory does not exist or is inaccessible"
+        )
+        raise ExportRootNotConfiguredError(msg) from exc
+    if not root.is_dir():
+        msg = f"configured {EXPORT_ROOT_ENV} path is not a directory"
+        raise ExportRootNotConfiguredError(msg)
+
+    requested = Path(raw)
+    if any(part == ".." for part in requested.parts):
+        msg = "export path must not contain '..' traversal segments"
+        raise ExportIntegrityError(msg)
+
+    candidate = requested if requested.is_absolute() else root / requested
+    relative: Path | None = None
+    for base in (root, configured_root):
+        try:
+            relative = candidate.relative_to(base)
+            break
+        except ValueError:
+            continue
+    if requested.is_absolute() and relative is None:
+        msg = "absolute export path is outside the configured export root"
+        raise ExportIntegrityError(msg)
+    if relative is not None:
+        current = root
+        for part in relative.parts:
+            if part in ("", "."):
+                continue
+            current = current / part
+            if current.is_symlink():
+                msg = "symlinks are not permitted in export or restore paths"
+                raise ExportIntegrityError(msg)
+
+    try:
+        resolved = candidate.resolve(strict=must_exist)
+    except FileNotFoundError as exc:
+        if must_exist:
+            msg = "export source does not exist"
+            raise EvidenceNotFoundError(msg) from exc
+        msg = "export destination could not be resolved"
+        raise ExportIntegrityError(msg) from exc
+    except (OSError, RuntimeError) as exc:
+        msg = "export path could not be resolved safely"
+        raise ExportIntegrityError(msg) from exc
+
+    if not resolved.is_relative_to(root):
+        msg = "export path escapes the configured export root"
+        raise ExportIntegrityError(msg)
+    return resolved
 
 
 class ExportArtifactEntry(BaseModel):
@@ -168,12 +260,14 @@ class EvidenceExporter:
         blobs: ArtifactBlobStore,
         *,
         registry: EvidenceRegistry | None = None,
+        export_root: Path | str | None = None,
         metrics: EvidenceMetrics = DEFAULT_METRICS,
     ) -> None:
         """Initialize the exporter."""
         self.store = store
         self.blobs = blobs
         self.registry = registry or EvidenceRegistry(store, blobs)
+        self.export_root = export_root
         self.metrics = metrics
 
     async def build_payload(
@@ -348,14 +442,16 @@ class EvidenceExporter:
         evidence_ids: Sequence[str],
         destination: Path,
         include_quarantined: bool = False,
+        export_root: Path | str | None = None,
     ) -> ExportManifest:
         """Write an export directory tree to ``destination``."""
+        confined = self._confine_destination(destination, export_root)
         payload = await self.build_payload(
             instance_id=instance_id,
             evidence_ids=evidence_ids,
             include_quarantined=include_quarantined,
         )
-        await self._write_directory(payload, destination)
+        await self._write_directory(payload, confined)
         return payload.manifest
 
     async def export_tar(
@@ -365,14 +461,17 @@ class EvidenceExporter:
         evidence_ids: Sequence[str],
         destination: Path,
         include_quarantined: bool = False,
+        export_root: Path | str | None = None,
     ) -> ExportManifest:
         """Write a deterministic uncompressed ``.tar`` archive to ``destination``."""
+        confined = self._confine_destination(destination, export_root)
         payload = await self.build_payload(
             instance_id=instance_id,
             evidence_ids=evidence_ids,
             include_quarantined=include_quarantined,
         )
-        with tarfile.open(destination, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        confined.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tarfile.open(confined, mode="w", format=tarfile.PAX_FORMAT) as archive:
             for name, data in _all_files(payload):
                 info = tarfile.TarInfo(name=name)
                 info.size = len(data)
@@ -383,7 +482,18 @@ class EvidenceExporter:
                 info.gname = ""
                 info.mode = 0o600
                 archive.addfile(info, io.BytesIO(data))
+        confined.chmod(0o600)
         return payload.manifest
+
+    def _confine_destination(
+        self, destination: Path, export_root: Path | str | None
+    ) -> Path:
+        effective_root = export_root if export_root is not None else self.export_root
+        if effective_root is None:
+            return destination
+        return resolve_confined_export_path(
+            destination, export_root=effective_root, must_exist=False
+        )
 
     @staticmethod
     async def _write_directory(payload: _ExportPayload, destination: Path) -> None:
@@ -415,21 +525,32 @@ class EvidenceRestorer:
         store: EvidenceStore,
         blobs: ArtifactBlobStore,
         *,
+        export_root: Path | str | None = None,
         metrics: EvidenceMetrics = DEFAULT_METRICS,
     ) -> None:
         """Initialize the restorer."""
         self.store = store
         self.blobs = blobs
+        self.export_root = export_root
         self.metrics = metrics
+
+    def _confine_source(self, source: Path, export_root: Path | str | None) -> Path:
+        effective_root = export_root if export_root is not None else self.export_root
+        if effective_root is None:
+            return source
+        return resolve_confined_export_path(
+            source, export_root=effective_root, must_exist=True
+        )
 
     async def restore_directory(
         self,
         source: Path,
         *,
         target_instance_id: str | None = None,
+        export_root: Path | str | None = None,
     ) -> RestoreReport:
         """Restore from an exported directory and verify digest parity."""
-        root = source.resolve()
+        root = self._confine_source(source, export_root).resolve()
         manifest_bytes = _read_bounded(root / "manifest.json", MAX_METADATA_BYTES)
         files: dict[str, bytes] = {}
         manifest = _parse_manifest(manifest_bytes)
@@ -452,11 +573,13 @@ class EvidenceRestorer:
         source: Path,
         *,
         target_instance_id: str | None = None,
+        export_root: Path | str | None = None,
     ) -> RestoreReport:
         """Restore from a ``.tar`` export, rejecting traversal links and tampering."""
+        confined = self._confine_source(source, export_root)
         files: dict[str, bytes] = {}
         try:
-            with tarfile.open(source, mode="r:") as archive:
+            with tarfile.open(confined, mode="r:") as archive:
                 for member in archive:
                     _safe_relative_path(member.name)
                     if member.issym() or member.islnk() or member.isdev():
@@ -823,10 +946,13 @@ async def _bytes_iter(data: bytes) -> Any:
 
 __all__ = [
     "EXPORT_FORMAT",
+    "EXPORT_ROOT_ENV",
     "EvidenceExporter",
     "EvidenceRestorer",
     "ExportArtifactEntry",
     "ExportBundleEntry",
     "ExportManifest",
     "RestoreReport",
+    "resolve_confined_export_path",
+    "resolve_export_root",
 ]

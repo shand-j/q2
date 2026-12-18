@@ -163,3 +163,14 @@ class ExportIntegrityError(EvidenceError):
             code="export_integrity_failure",
             error_class=ErrorClass.SECURITY_SIGNAL,
         )
+
+
+class ExportRootNotConfiguredError(EvidenceError):
+    """Raised when export/restore is attempted without a configured export root."""
+
+    def __init__(self, message: str = "export root is not configured") -> None:
+        super().__init__(
+            message,
+            code="export_root_not_configured",
+            error_class=ErrorClass.SECURITY_SIGNAL,
+        )

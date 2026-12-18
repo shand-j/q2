@@ -52,7 +52,7 @@ def client(service: EvidenceService) -> TestClient:
 def test_router_end_to_end_upload_finalize_read_export_and_permissions(
     client: TestClient,
     sample_plan: RunEvidencePlan,
-    tmp_path: Path,
+    export_root: Path,
 ) -> None:
     plan_payload = sample_plan.model_dump(mode="json")
     forbidden = client.post(
@@ -167,17 +167,18 @@ def test_router_end_to_end_upload_finalize_read_export_and_permissions(
     assert allure.status_code == 200
     assert allure.json()["state"] == "succeeded"
 
-    export_dir = tmp_path / "router-export"
+    export_dir = export_root / "router-export"
     exported = client.post(
         "/v1/evidence/exports",
-        json={"evidence_ids": [bundle["evidence_id"]], "destination": str(export_dir)},
+        json={"evidence_ids": [bundle["evidence_id"]], "destination": "router-export"},
     )
     assert exported.status_code == 201, exported.text
     assert exported.json()["counts"]["bundles"] == 1
+    assert (export_dir / "manifest.json").is_file()
 
     restored = client.post(
         "/v1/evidence/restores",
-        json={"source": str(export_dir)},
+        json={"source": "router-export"},
     )
     assert restored.status_code == 200, restored.text
     assert restored.json()["status"] == "verified"

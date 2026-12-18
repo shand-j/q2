@@ -25,6 +25,8 @@ from qaas.evidence.errors import (
     EvidenceError,
     EvidenceImmutableError,
     EvidenceNotFoundError,
+    ExportIntegrityError,
+    ExportRootNotConfiguredError,
     HostileArtifactError,
     QuarantinedArtifactError,
     RetentionProtectedError,
@@ -164,6 +166,8 @@ def _error_response(exc: EvidenceError) -> JSONResponse:
             RetentionProtectedError,
             HostileArtifactError,
             DigestMismatchError,
+            ExportIntegrityError,
+            ExportRootNotConfiguredError,
         ),
     ):
         code = status.HTTP_403_FORBIDDEN
@@ -185,9 +189,16 @@ def _error_response(exc: EvidenceError) -> JSONResponse:
 
 
 def build_evidence_router(
-    service: EvidenceService, *, authenticate: AuthenticateDep
+    service: EvidenceService,
+    *,
+    authenticate: AuthenticateDep,
+    export_root: Path | str | None = None,
 ) -> APIRouter:
-    """Build the evidence API router with injected authentication and authorization."""
+    """Build the evidence API router with injected authentication and authorization.
+
+    Export and restore endpoints fail closed unless ``export_root`` (here or on
+    ``service``) or ``QAAS_EXPORT_ROOT`` is configured.
+    """
 
     class _BoundEvidenceRoute(EvidenceRoute):
         def __init__(
@@ -373,6 +384,7 @@ def build_evidence_router(
             destination=Path(body.destination),
             permissions=actor.permissions,
             include_quarantined=body.include_quarantined,
+            export_root=export_root,
         )
 
     @router.post("/restores")
@@ -385,6 +397,7 @@ def build_evidence_router(
             source=Path(body.source),
             permissions=actor.permissions,
             target_instance_id=body.target_instance_id,
+            export_root=export_root,
         )
 
     return router

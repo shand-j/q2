@@ -122,9 +122,16 @@ audit/proposals.json          # proposal-to-bundle references and statuses
 audit/retention.json          # retention decision history
 ```
 
-- **Export:** Verifies every bundle's `bundle_sha256` and streams every artifact while re-checking SHA-256 and size before writing. Quarantined artifacts are excluded unless `include_quarantined=True`.
+- **Export:** Verifies every bundle's `bundle_sha256` and streams every artifact while re-checking SHA-256 and size before writing. Quarantined artifacts are excluded unless `include_quarantined=True`. Parent directories are created with mode `0o700` and files/archives with `0o600`.
 - **Restore:** Validates `manifest_sha256`, rejects absolute paths, `..`, backslashes, duplicate members, symlinks/hardlinks/devices, and oversized entries; validates every bundle against the v1 JSON Schema + Pydantic and re-checks `bundle_sha256`; verifies every content-addressed object's SHA-256 before and after writing to the target `ArtifactBlobStore`; recreates plans, bundles, artifact bindings, defects, holds, proposal references, and retention history; and finally re-reads every restored bundle through `EvidenceRegistry.get_bundle` to confirm parity.
 - **Instance remapping:** Exact restores (`target_instance_id=None`) preserve all identifiers and digests byte-for-byte. Optional handover to a new instance (`target_instance_id=...`) remaps instance IDs in plans, RunSpecs, bundles, and records and recomputes `run_spec_sha256` and `bundle_sha256` consistently (requiring a fresh target store so primary keys do not collide).
+- **Export-root confinement (`QAAS_EXPORT_ROOT`, security finding F4 / #37):** Request-supplied `destination` (`POST /v1/evidence/exports`) and `source` (`POST /v1/evidence/restores`) paths are never used as unrestricted filesystem paths:
+  - **Configuration:** `EvidenceService(..., export_root=...)` and `build_evidence_router(..., export_root=...)` accept an explicit root; when unset, `EvidenceService` falls back to the `QAAS_EXPORT_ROOT` environment variable (`EXPORT_ROOT_ENV`). An explicit `export_root` passed to `build_evidence_router` overrides the service default for HTTP requests.
+  - **Fail closed when unconfigured:** If neither an explicit root nor `QAAS_EXPORT_ROOT` is set — or the configured root does not exist, is inaccessible, or is not a directory — `EvidenceService.export_bundles`, `EvidenceService.restore_export`, and the router endpoints fail closed with `ExportRootNotConfiguredError` (`export_root_not_configured`, `security_signal`, HTTP `403`).
+  - **Strict path resolution (`resolve_confined_export_path`):** The root is canonicalized with `Path.resolve(strict=True)`. Relative request paths are anchored beneath the resolved root. Requests are rejected with `ExportIntegrityError` (`export_integrity_failure`, HTTP `403`) if they are empty, contain NUL bytes, backslashes, or `..` traversal segments, name an absolute path lexically outside the root (even if a symlink outside points back inside), or traverse **any** symlink component below the root (including internal links, dangling links, and symlink loops). The final resolved path is re-checked with `is_relative_to(root)`.
+  - **Restore existence check:** Restore sources are resolved with `strict=True` inside the root before `is_dir()` / tar dispatch, so missing sources raise `EvidenceNotFoundError` (HTTP `404`) without probing paths outside the root.
+  - **Authorization first & path privacy:** `evidence:export` / `evidence:restore` permission checks run **before** root configuration or path validation, so unauthorized callers cannot probe server configuration or paths. Confinement error messages never include resolved server filesystem paths.
+  - **Programmatic callers:** Trusted internal callers (e.g. Temporal handover activities) may pass `export_root=` explicitly per call to `EvidenceService.export_bundles` / `restore_export` or to `EvidenceExporter` / `EvidenceRestorer`; the same strict confinement rules apply.
 
 ## 9. Replaceable Allure Per-Run Views (`FR-005-08`)
 
@@ -143,6 +150,7 @@ PRD-003 mounts the router without modifying `src/qaas/evidence/`:
 from qaas.evidence.router import Principal, build_evidence_router
 from qaas.evidence.service import EvidenceService
 
+evidence_service = EvidenceService(store, blobs, export_root="/var/lib/qaas/exports")
 app.include_router(
     build_evidence_router(evidence_service, authenticate=authenticate_request)
 )
@@ -160,8 +168,8 @@ app.include_router(
 | `artifact:read` | `GET /v1/evidence/artifacts/{id}` (always `attachment` on control plane) |
 | `artifact:quarantine_read` | Required in addition to `artifact:read` to read quarantined artifacts |
 | `artifact:retention` | `POST /v1/evidence/holds`, `POST /v1/evidence/retention/run`, explicit deletion |
-| `evidence:export` | `POST /v1/evidence/exports` |
-| `evidence:restore` | `POST /v1/evidence/restores` |
+| `evidence:export` | `POST /v1/evidence/exports` (confined to `QAAS_EXPORT_ROOT` / `export_root`; `403` if unconfigured or escaping) |
+| `evidence:restore` | `POST /v1/evidence/restores` (confined to `QAAS_EXPORT_ROOT` / `export_root`; `403` if unconfigured or escaping) |
 
 ## 11. Storage and Environment Configuration
 
@@ -174,6 +182,8 @@ app.include_router(
 - Addressing & prefix: `S3_PATH_STYLE` (default `true` for Railway S3-compatible buckets), `S3_PREFIX` (default `evidence`)
 - **S3 digest semantics:** `put_object` stores full-object SHA-256 in `Metadata.sha256`. `S3BlobStore.head()` reports `BlobInfo.digest` only from `Metadata.sha256` or a `ChecksumSHA256` explicitly marked `ChecksumType == "FULL_OBJECT"`; multipart composite `ChecksumSHA256` values are never misreported as the object SHA-256 (`digest=""` means unverified until streamed via `iter_bytes`, which `verify_artifact_digest`, `read_artifact`, and export always do).
 
+Filesystem export and restore (`EvidenceService` and `build_evidence_router`) are confined to `QAAS_EXPORT_ROOT` (or an explicit `export_root=` argument, which takes precedence). The directory must already exist and be a directory; leaving `QAAS_EXPORT_ROOT` unset disables `/v1/evidence/exports` and `/v1/evidence/restores` (HTTP `403`, `export_root_not_configured`). Operators should provision the root with mode `0o700` on an instance-local volume separate from blob storage.
+
 ## 12. OpenTelemetry Telemetry
 
 - **Spans:** `evidence.upload.start`, `evidence.upload.finalize`, `evidence.shard.record`, `evidence.bundle.finalize`, `evidence.retention.evaluate`, `evidence.export.restore`, `evidence.reporting.allure`, carrying `qaas.instance_id`, `qaas.run_id`, `qaas.attempt`, `qaas.shard_id`, `qaas.artifact_id`, `qaas.evidence_id`, and `qaas.digest` (never payload content or secrets).
@@ -185,11 +195,12 @@ app.include_router(
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
-uv run pytest --cov=qaas --cov-fail-under=80 --at-report=docs/release/at-005-report.json
+uv run pytest tests/unit/evidence --no-cov --at-report=docs/release/at-005-report.json
+uv run pytest --cov=qaas --cov-fail-under=80
 npm test
 uv run python scripts/contracts/validate_fixtures.py
 ```
 
-`tests/unit/evidence/` contains 49 tests covering `AT-005-01` through `AT-005-05` (multi-shard lineage and retry binding, interrupted/resumed uploads and double finalization, missing-shard/missing-screenshot/quarantined completeness gates, crafted HTML/archive bombs/disguised executables/secret redaction and quarantine, retention/hold/proposal protection, directory and tar export/restore into a fresh store with tamper rejection, Allure projections, S3 multipart/path-style via `botocore.stub.Stubber`, local FS confinement, SQLAlchemy DDL on PostgreSQL/SQLite dialects, SQL store CRUD, and the authenticated FastAPI router).
+`tests/unit/evidence/` contains 59 test functions (71 collected cases) covering `AT-005-01` through `AT-005-05` (multi-shard lineage and retry binding, interrupted/resumed uploads and double finalization, missing-shard/missing-screenshot/quarantined completeness gates, crafted HTML/archive bombs/disguised executables/secret redaction and quarantine, retention/hold/proposal protection, directory and tar export/restore into a fresh store with tamper rejection, `QAAS_EXPORT_ROOT` path/traversal/symlink confinement and fail-closed router behavior, Allure projections, S3 multipart/path-style via `botocore.stub.Stubber`, local FS confinement, SQLAlchemy DDL on PostgreSQL/SQLite dialects, SQL store CRUD, and the authenticated FastAPI router).
 
 **Remaining gate:** Live Railway bucket and PostgreSQL qualification (including Alembic migration generation by PRD-003, bucket provisioning by PRD-002, and sandbox-broker handoff by PRD-004) is pending those PRDs and independent QA/security review (`needs-independent-qa`).

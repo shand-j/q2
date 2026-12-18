@@ -12,12 +12,15 @@ from qaas.contracts.adapter_spi import (
 )
 from qaas.contracts.common import RunStatus
 from qaas.contracts.models import EvidenceBundle
-from qaas.evidence.errors import CrossInstanceAccessError
+from qaas.evidence.errors import CrossInstanceAccessError, ExportRootNotConfiguredError
 from qaas.evidence.export_restore import (
+    EXPORT_ROOT_ENV,
     EvidenceExporter,
     EvidenceRestorer,
     ExportManifest,
     RestoreReport,
+    resolve_confined_export_path,
+    resolve_export_root,
 )
 from qaas.evidence.registry import (
     FINALIZE_PERMISSION,
@@ -62,6 +65,7 @@ class EvidenceService:
         safety_policy: SafetyPolicy | None = None,
         upload_policy: UploadPolicy | None = None,
         retention_policy: RetentionPolicy | None = None,
+        export_root: Path | str | None = None,
         metrics: EvidenceMetrics = DEFAULT_METRICS,
     ) -> None:
         """Initialize all PRD-005 sub-services over shared persistence."""
@@ -87,10 +91,17 @@ class EvidenceService:
         self.retention = RetentionEngine(
             store, blobs, policy=retention_policy, metrics=metrics
         )
+        self.export_root = resolve_export_root(export_root)
         self.exporter = EvidenceExporter(
-            store, blobs, registry=self.registry, metrics=metrics
+            store,
+            blobs,
+            registry=self.registry,
+            export_root=self.export_root,
+            metrics=metrics,
         )
-        self.restorer = EvidenceRestorer(store, blobs, metrics=metrics)
+        self.restorer = EvidenceRestorer(
+            store, blobs, export_root=self.export_root, metrics=metrics
+        )
         self.reporting = ReportingAdapter(store, blobs, self.registry)
 
     async def create_plan(
@@ -225,6 +236,17 @@ class EvidenceService:
         _require(permissions, RETENTION_PERMISSION)
         return await self.retention.apply_retention(instance_id)
 
+    def _require_export_root(self, override: Path | str | None) -> Path:
+        root = (
+            override
+            if override is not None and str(override).strip()
+            else self.export_root
+        )
+        if root is None or not str(root).strip():
+            msg = f"{EXPORT_ROOT_ENV} (export_root) is not configured"
+            raise ExportRootNotConfiguredError(msg)
+        return Path(root)
+
     async def export_bundles(
         self,
         *,
@@ -233,21 +255,28 @@ class EvidenceService:
         destination: Path,
         permissions: frozenset[str],
         include_quarantined: bool = False,
+        export_root: Path | str | None = None,
     ) -> ExportManifest:
-        """Export canonical bundles and original objects to a directory or ``.tar``."""
+        """Export canonical bundles and objects inside the configured export root."""
         _require(permissions, EXPORT_PERMISSION)
-        if destination.suffix == ".tar":
+        root = self._require_export_root(export_root)
+        confined = resolve_confined_export_path(
+            destination, export_root=root, must_exist=False
+        )
+        if confined.suffix == ".tar":
             return await self.exporter.export_tar(
                 instance_id=instance_id,
                 evidence_ids=evidence_ids,
-                destination=destination,
+                destination=confined,
                 include_quarantined=include_quarantined,
+                export_root=root,
             )
         return await self.exporter.export_directory(
             instance_id=instance_id,
             evidence_ids=evidence_ids,
-            destination=destination,
+            destination=confined,
             include_quarantined=include_quarantined,
+            export_root=root,
         )
 
     async def restore_export(
@@ -256,15 +285,20 @@ class EvidenceService:
         source: Path,
         permissions: frozenset[str],
         target_instance_id: str | None = None,
+        export_root: Path | str | None = None,
     ) -> RestoreReport:
-        """Restore a portable export into this service's store and verify parity."""
+        """Restore a portable export from the configured root with parity checks."""
         _require(permissions, RESTORE_PERMISSION)
-        if source.is_dir():
+        root = self._require_export_root(export_root)
+        confined = resolve_confined_export_path(
+            source, export_root=root, must_exist=True
+        )
+        if confined.is_dir():
             return await self.restorer.restore_directory(
-                source, target_instance_id=target_instance_id
+                confined, target_instance_id=target_instance_id, export_root=root
             )
         return await self.restorer.restore_tar(
-            source, target_instance_id=target_instance_id
+            confined, target_instance_id=target_instance_id, export_root=root
         )
 
     async def project_allure(

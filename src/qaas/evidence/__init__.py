@@ -11,6 +11,8 @@ from qaas.evidence.errors import (
     EvidenceError,
     EvidenceImmutableError,
     EvidenceNotFoundError,
+    ExportIntegrityError,
+    ExportRootNotConfiguredError,
     HostileArtifactError,
     QuarantinedArtifactError,
     RetentionProtectedError,
@@ -18,10 +20,13 @@ from qaas.evidence.errors import (
 )
 from qaas.evidence.export_restore import (
     EXPORT_FORMAT,
+    EXPORT_ROOT_ENV,
     EvidenceExporter,
     EvidenceRestorer,
     ExportManifest,
     RestoreReport,
+    resolve_confined_export_path,
+    resolve_export_root,
 )
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
 from qaas.evidence.registry import (
@@ -57,6 +62,7 @@ from qaas.evidence.uploads import ArtifactStorageAdapter, ResumableUploadManager
 __all__ = [
     "EVIDENCE_SCHEMA",
     "EXPORT_FORMAT",
+    "EXPORT_ROOT_ENV",
     "AllureViewGenerator",
     "ArtifactBlobStore",
     "ArtifactRequirement",
@@ -76,7 +82,9 @@ __all__ = [
     "EvidenceRestorer",
     "EvidenceService",
     "EvidenceStore",
+    "ExportIntegrityError",
     "ExportManifest",
+    "ExportRootNotConfiguredError",
     "HostileArtifactError",
     "InMemoryEvidenceStore",
     "LocalFilesystemBlobStore",
@@ -99,4 +107,6 @@ __all__ = [
     "assert_passing_qualification",
     "bundle_to_wire",
     "compute_bundle_sha256",
+    "resolve_confined_export_path",
+    "resolve_export_root",
 ]

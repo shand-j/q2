@@ -225,6 +225,7 @@ async def test_export_and_restore_into_fresh_store_preserves_digests_without_rep
     store: InMemoryEvidenceStore,
     run_spec_dict: dict,
     evidence_fixtures: Path,
+    export_root: Path,
     tmp_path: Path,
 ) -> None:
     plan = build_plan(run_spec_dict, evidence_fixtures)
@@ -270,8 +271,8 @@ async def test_export_and_restore_into_fresh_store_preserves_digests_without_rep
         permissions=ALL_PERMISSIONS,
     )
 
-    export_dir = tmp_path / "export-dir"
-    export_tar = tmp_path / "export.tar"
+    export_dir = export_root / "export-dir"
+    export_tar = export_root / "export.tar"
     manifest = await service.export_bundles(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
@@ -336,10 +337,11 @@ async def test_tampered_or_traversing_export_is_rejected_on_restore(
     service: EvidenceService,
     sample_plan: RunEvidencePlan,
     evidence_fixtures: Path,
+    export_root: Path,
     tmp_path: Path,
 ) -> None:
     bundle = await register_complete_run(service, sample_plan, evidence_fixtures)
-    export_tar = tmp_path / "clean.tar"
+    export_tar = export_root / "clean.tar"
     await service.export_bundles(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
@@ -371,7 +373,7 @@ async def test_tampered_or_traversing_export_is_rejected_on_restore(
             InMemoryEvidenceStore(), LocalFilesystemBlobStore(tmp_path / "r2")
         ).restore_tar(evil_tar)
 
-    forged_dir = tmp_path / "forged"
+    forged_dir = export_root / "forged"
     await service.export_bundles(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],

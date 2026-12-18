@@ -41,10 +41,19 @@ def blob_store(tmp_path: Path) -> LocalFilesystemBlobStore:
 
 
 @pytest.fixture
+def export_root(tmp_path: Path) -> Path:
+    root = tmp_path / "exports"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
 def service(
-    store: InMemoryEvidenceStore, blob_store: LocalFilesystemBlobStore
+    store: InMemoryEvidenceStore,
+    blob_store: LocalFilesystemBlobStore,
+    export_root: Path,
 ) -> EvidenceService:
-    return EvidenceService(store, blob_store)
+    return EvidenceService(store, blob_store, export_root=export_root)
 
 
 @pytest.fixture

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from helpers import ALL_PERMISSIONS, INSTANCE_ID, register_complete_run
+from helpers import ALL_PERMISSIONS, INSTANCE_ID, RUN_ID, register_complete_run
 
 from qaas.evidence.errors import (
     CrossInstanceAccessError,
@@ -195,7 +195,7 @@ async def test_f4_dotdot_traversal_is_rejected(
     restored = fresh_client.post("/v1/evidence/restores", json={"source": escape})
     assert restored.status_code == 403, restored.text
     assert restored.json()["error"]["code"] == "export_integrity_failure"
-    assert await fresh_store.list_bundles(INSTANCE_ID) == []
+    assert await fresh_store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is None
 
 
 @pytest.mark.at("AT-005-05")
@@ -253,7 +253,7 @@ async def test_f4_absolute_paths_outside_export_root_are_rejected(
         )
         assert restored.status_code == 403, restored.text
         assert restored.json()["error"]["code"] == "export_integrity_failure"
-    assert await fresh_store.list_bundles(INSTANCE_ID) == []
+    assert await fresh_store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is None
 
 
 @pytest.mark.at("AT-005-05")
@@ -288,10 +288,14 @@ async def test_f4_symlink_and_dangling_link_escapes_are_rejected(
     )
     original_tar = outside_tar.read_bytes()
 
+    (export_root / "real-inside").mkdir()
     (export_root / "dir-link").symlink_to(outside, target_is_directory=True)
     (export_root / "tar-link").symlink_to(outside_tar)
     (export_root / "dangling").symlink_to(tmp_path / "missing-outside")
     (export_root / "loop").symlink_to(export_root / "loop")
+    (outside / "link-back").symlink_to(
+        export_root / "real-inside", target_is_directory=True
+    )
 
     for destination in (
         "dir-link/evil-dir",
@@ -299,6 +303,7 @@ async def test_f4_symlink_and_dangling_link_escapes_are_rejected(
         "tar-link",
         "dangling/evil",
         "loop/evil",
+        str(outside / "link-back"),
     ):
         exported = client.post(
             "/v1/evidence/exports",
@@ -323,11 +328,12 @@ async def test_f4_symlink_and_dangling_link_escapes_are_rejected(
         "tar-link",
         "dangling/evil",
         "loop",
+        str(outside / "link-back"),
     ):
         restored = fresh_client.post("/v1/evidence/restores", json={"source": source})
         assert restored.status_code == 403, restored.text
         assert restored.json()["error"]["code"] == "export_integrity_failure"
-    assert await fresh_store.list_bundles(INSTANCE_ID) == []
+    assert await fresh_store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is None
 
     with pytest.raises(ExportIntegrityError):
         await service.export_bundles(
@@ -402,6 +408,46 @@ async def test_f4_router_and_service_fail_closed_without_configured_root(
         )
         assert resp.status_code == 403, resp.text
         assert resp.json()["error"]["code"] == "export_root_not_configured"
+
+
+@pytest.mark.at("AT-005-05")
+async def test_f4_symlinked_export_root_resolves_canonically(
+    store: InMemoryEvidenceStore,
+    blob_store: LocalFilesystemBlobStore,
+    sample_plan: RunEvidencePlan,
+    evidence_fixtures: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("QAAS_EXPORT_ROOT", raising=False)
+    real_root = tmp_path / "real-root"
+    real_root.mkdir()
+    link_root = tmp_path / "link-root"
+    link_root.symlink_to(real_root, target_is_directory=True)
+
+    service = EvidenceService(store, blob_store, export_root=link_root)
+    bundle = await register_complete_run(service, sample_plan, evidence_fixtures)
+
+    await service.export_bundles(
+        instance_id=INSTANCE_ID,
+        evidence_ids=[bundle.evidence_id],
+        destination=Path("sub/run.tar"),
+        permissions=ALL_PERMISSIONS,
+    )
+    await service.export_bundles(
+        instance_id=INSTANCE_ID,
+        evidence_ids=[bundle.evidence_id],
+        destination=link_root / "sub/absolute.tar",
+        permissions=ALL_PERMISSIONS,
+    )
+    assert (real_root / "sub/run.tar").is_file()
+    assert (real_root / "sub/absolute.tar").is_file()
+
+    report = await service.restore_export(
+        source=link_root / "sub/run.tar",
+        permissions=ALL_PERMISSIONS,
+    )
+    assert report.status == "verified"
 
 
 @pytest.mark.at("AT-005-05")
