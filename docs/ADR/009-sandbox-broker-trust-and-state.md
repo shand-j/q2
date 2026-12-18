@@ -125,7 +125,21 @@ contracts.
   artifacts exist), never `failed`. If `result.json` is absent, the shard is
   `incomplete` (or `unknown` if the sandbox cannot be reached), never `passed`.
 
-### 5. Canonical Contract Consumption and Observations for the Lead
+### 5. Strict-Mode Approved Targets (Security Finding F3 / Issue #36)
+
+- When `strictMode` is active (`BROKER_RAILWAY_MODE=railway` or
+  `NODE_ENV=production`), `BROKER_APPROVED_TARGETS_JSON` must be explicitly set
+  and parse to a non-empty array of 1..64 target entries. Unset, blank, or `[]`
+  values fail closed at startup with `BrokerError("VALIDATION_FAILED", ...)`.
+- `BrokerService` independently rejects a strict-mode `BrokerConfig` whose
+  `approvedTargets` array is empty, so manually constructed configs cannot
+  bypass broker-side target, port, `allow_load`, `allow_security`, or
+  `allow_private_network` checks.
+- Explicit fake/test mode (`BROKER_RAILWAY_MODE=fake` with non-production
+  `NODE_ENV`) retains the empty default so unit tests need not configure
+  external targets.
+
+### 6. Canonical Contract Consumption and Observations for the Lead
 
 The broker compiles AJV validators directly from `contracts/v1/run-spec.json`
 and `contracts/adapter-spi/v1/*.json`. Four contract observations are reported

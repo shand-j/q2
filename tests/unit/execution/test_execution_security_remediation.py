@@ -61,6 +61,11 @@ def _keyring_doc(
         ),
         ("state_mount_bypass", "BROKER_STATE_REQUIRE_MOUNT=false is forbidden"),
         ("missing_state_path", "BROKER_STATE_PATH is required"),
+        ("missing_approved_targets", "BROKER_APPROVED_TARGETS_JSON is required"),
+        (
+            "empty_approved_targets",
+            "BROKER_APPROVED_TARGETS_JSON must contain at least 1 target",
+        ),
         ("production_fake_mode", "fake is forbidden when NODE_ENV=production"),
         ("symlinked_state_path", "symlink"),
         ("tmpfs_state_path", "ephemeral directory /dev/shm"),
@@ -87,6 +92,9 @@ def test_broker_startup_fails_closed_in_railway_mode(
             "RAILWAY_TOKEN": "rw_scoped_synthetic_project_token_123456",
             "BROKER_SIGNING_KEYS_PATH": str(valid_keys),
             "BROKER_STATE_PATH": str(state_file),
+            "BROKER_APPROVED_TARGETS_JSON": json.dumps(
+                [{"host": "app.synthetic.internal", "ports": [443], "allow_load": True}]
+            ),
         }
     )
 
@@ -145,6 +153,10 @@ def test_broker_startup_fails_closed_in_railway_mode(
         env["BROKER_STATE_REQUIRE_MOUNT"] = "false"
     elif case == "missing_state_path":
         env.pop("BROKER_STATE_PATH")
+    elif case == "missing_approved_targets":
+        env.pop("BROKER_APPROVED_TARGETS_JSON")
+    elif case == "empty_approved_targets":
+        env["BROKER_APPROVED_TARGETS_JSON"] = "[]"
     elif case == "production_fake_mode":
         env["NODE_ENV"] = "production"
         env["BROKER_RAILWAY_MODE"] = "fake"

@@ -164,6 +164,7 @@ test("audit (b/c): loadConfig fails closed in railway/production mode on insecur
       RAILWAY_TOKEN: "rw_scoped_project_token_value_123456",
       BROKER_STATE_PATH: path.join(tmp, "state.json"),
       BROKER_SIGNING_KEYS_PATH: validProdKeys,
+      BROKER_APPROVED_TARGETS_JSON: JSON.stringify([{ host: "app.synthetic.internal", ports: [443], allow_load: true }]),
     };
 
     const valid = loadConfig(base);
@@ -185,6 +186,9 @@ test("audit (b/c): loadConfig fails closed in railway/production mode on insecur
       [{ BROKER_STATE_REQUIRE_MOUNT: "false" }, /BROKER_STATE_REQUIRE_MOUNT=false is forbidden/],
       [{ BROKER_STATE_REQUIRE_MOUNT: "0" }, /BROKER_STATE_REQUIRE_MOUNT=false is forbidden/],
       [{ BROKER_CAP_HEADROOM: "0" }, /BROKER_CAP_HEADROOM must be >= 1/],
+      [{ BROKER_APPROVED_TARGETS_JSON: undefined }, /BROKER_APPROVED_TARGETS_JSON is required/],
+      [{ BROKER_APPROVED_TARGETS_JSON: "" }, /BROKER_APPROVED_TARGETS_JSON is required/],
+      [{ BROKER_APPROVED_TARGETS_JSON: "[]" }, /BROKER_APPROVED_TARGETS_JSON must contain at least 1 target/],
       [{ BROKER_AGENT_AUTHORING: "true" }, /agent_authoring is disabled/],
       [{ RAILWAY_TOKEN: undefined }, /RAILWAY_TOKEN/],
       [{ NODE_ENV: "production", BROKER_RAILWAY_MODE: "fake" }, /fake is forbidden when NODE_ENV=production/],
@@ -196,6 +200,65 @@ test("audit (b/c): loadConfig fails closed in railway/production mode on insecur
     for (const [override, pattern] of badCases) {
       assert.throws(() => loadConfig({ ...base, ...override }), pattern);
     }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("audit (f3/#36): strict mode requires 1..64 approved targets while fake non-prod allows empty", async () => {
+  const tmp = await mkdtemp(path.join(tmpdir(), "qaas-targets-"));
+  try {
+    const validProdKeys = path.join(tmp, "valid-prod-keys.json");
+    await writeFile(validProdKeys, JSON.stringify(keyringDoc()));
+    const strictBase: Record<string, string> = {
+      BROKER_INSTANCE_ID: INSTANCE_ID,
+      BROKER_SERVICE_TOKEN: SERVICE_TOKEN,
+      BROKER_RAILWAY_MODE: "railway",
+      RAILWAY_TOKEN: "rw_scoped_project_token_value_123456",
+      BROKER_STATE_PATH: path.join(tmp, "state.json"),
+      BROKER_SIGNING_KEYS_PATH: validProdKeys,
+    };
+
+    for (const env of [strictBase, { ...strictBase, NODE_ENV: "production" }]) {
+      for (const raw of [undefined, "", "   ", "[]"]) {
+        assert.throws(
+          () => loadConfig({ ...env, ...(raw === undefined ? {} : { BROKER_APPROVED_TARGETS_JSON: raw }) }),
+          (err: unknown) =>
+            err instanceof BrokerError &&
+            err.code === "VALIDATION_FAILED" &&
+            /BROKER_APPROVED_TARGETS_JSON/.test(err.message),
+          `strict mode must reject BROKER_APPROVED_TARGETS_JSON=${String(raw)}`,
+        );
+      }
+    }
+
+    const tooMany = JSON.stringify(Array.from({ length: 65 }, (_, i) => `t${i}.synthetic.internal`));
+    assert.throws(
+      () => loadConfig({ ...strictBase, BROKER_APPROVED_TARGETS_JSON: tooMany }),
+      (err: unknown) => err instanceof BrokerError && err.code === "VALIDATION_FAILED",
+    );
+
+    const one = loadConfig({
+      ...strictBase,
+      NODE_ENV: "production",
+      BROKER_APPROVED_TARGETS_JSON: JSON.stringify([{ host: "app.synthetic.internal", ports: [443] }]),
+    });
+    assert.equal(one.approvedTargets.length, 1);
+    assert.equal(one.approvedTargets[0]?.host, "app.synthetic.internal");
+
+    const fakeDefault = loadConfig({
+      BROKER_INSTANCE_ID: INSTANCE_ID,
+      BROKER_SERVICE_TOKEN: SERVICE_TOKEN,
+      BROKER_RAILWAY_MODE: "fake",
+    });
+    assert.deepEqual(fakeDefault.approvedTargets, []);
+    const fakeEmpty = loadConfig({
+      BROKER_INSTANCE_ID: INSTANCE_ID,
+      BROKER_SERVICE_TOKEN: SERVICE_TOKEN,
+      BROKER_RAILWAY_MODE: "fake",
+      BROKER_APPROVED_TARGETS_JSON: "[]",
+    });
+    assert.deepEqual(fakeEmpty.approvedTargets, []);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

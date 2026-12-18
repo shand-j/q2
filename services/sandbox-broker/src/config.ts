@@ -291,6 +291,21 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const stateRequireDedicatedMount = strictMode ? true : requireMountOverride === true;
 
+  const rawApprovedTargets = env["BROKER_APPROVED_TARGETS_JSON"];
+  if (strictMode && (!rawApprovedTargets || rawApprovedTargets.trim() === "")) {
+    throw new BrokerError(
+      "VALIDATION_FAILED",
+      "BROKER_APPROVED_TARGETS_JSON is required in railway/production mode; synthetic or empty defaults are forbidden",
+    );
+  }
+  const approvedTargets = parseApprovedTargets(rawApprovedTargets);
+  if (strictMode && approvedTargets.length === 0) {
+    throw new BrokerError(
+      "VALIDATION_FAILED",
+      "BROKER_APPROVED_TARGETS_JSON must contain at least 1 target in railway/production mode (1..64 entries)",
+    );
+  }
+
   const railwaySandboxCap = parseIntEnv(env, "RAILWAY_SANDBOX_CAP", 50, 1, 1000);
   const capHeadroom = parseIntEnv(env, "BROKER_CAP_HEADROOM", 2, 0, 100);
   if (strictMode && capHeadroom < 1) {
@@ -341,7 +356,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     stateRequireDedicatedMount,
     stateLockStaleMs: parseIntEnv(env, "BROKER_STATE_LOCK_STALE_MS", 30000, 1000, 600000),
     stateHeartbeatMs: parseIntEnv(env, "BROKER_STATE_HEARTBEAT_MS", 5000, 250, 60000),
-    approvedTargets: parseApprovedTargets(env["BROKER_APPROVED_TARGETS_JSON"]),
+    approvedTargets,
     allowPrivateNetwork: parseBoolEnv(env, "BROKER_ALLOW_PRIVATE_NETWORK") === true,
     defaultRegion: optionalNonEmpty(env, "BROKER_DEFAULT_REGION"),
     killGraceMs: parseIntEnv(env, "BROKER_KILL_GRACE_MS", 5000, 50, 60000),

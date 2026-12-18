@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import type { RunSpec } from "../src/contracts.js";
 import { BrokerError } from "../src/errors.js";
 import { scanForbiddenContent } from "../src/policy.js";
-import { buildStartRequest, createHarness, loadGoldenRunSpec } from "./helpers.js";
+import { FakeRailwayClient } from "../src/railway/fake-client.js";
+import { BrokerService } from "../src/service.js";
+import { FileStateStore } from "../src/store.js";
+import {
+  buildStartRequest,
+  createHarness,
+  loadGoldenRunSpec,
+  loadTestProfiles,
+  makeTestConfig,
+} from "./helpers.js";
 
 test("AT-004-01: valid signed RunSpec compiles; every policy violation is rejected before sandbox creation", async () => {
   const harness = await createHarness();
@@ -311,6 +323,64 @@ test("AT-004-01: valid signed RunSpec compiles; every policy violation is reject
     );
   } finally {
     await harness.cleanup();
+  }
+});
+
+test("audit (f3/#36): strict-mode BrokerService rejects empty approvedTargets and enforces load approval", async () => {
+  const tmp = await mkdtemp(path.join(tmpdir(), "qaas-f3-"));
+  const store = new FileStateStore(path.join(tmp, "state.json"), { requireDedicatedMount: false });
+  try {
+    const emptyStrict = makeTestConfig({ railwayMode: "railway", approvedTargets: [] });
+    const profiles = await loadTestProfiles(emptyStrict);
+    assert.throws(
+      () => new BrokerService({ config: emptyStrict, profiles, store, client: new FakeRailwayClient() }),
+      (err: unknown) =>
+        err instanceof BrokerError &&
+        err.code === "VALIDATION_FAILED" &&
+        /approvedTargets|BROKER_APPROVED_TARGETS_JSON/.test(err.message),
+    );
+
+    const strictHarness = await createHarness({
+      durable: true,
+      configOverrides: {
+        railwayMode: "railway",
+        approvedTargets: [
+          { host: "app.synthetic.internal", ports: [443], allow_load: false, allow_security: false, allow_private_network: false },
+        ],
+      },
+    });
+    try {
+      const golden = await loadGoldenRunSpec();
+      const k6Profile = strictHarness.service.policyContext.profiles.get("k6");
+      assert.ok(k6Profile);
+      const spec = structuredClone(golden);
+      spec.execution_profile = { profile_id: "k6", version: "1.0.0", sha256: k6Profile.digest };
+      spec.runner_image_digest = k6Profile.profile.image.split("@")[1] ?? "";
+      spec.environment.egress_policy_ref = k6Profile.profile.network_policy_ref;
+      spec.environment.approved_targets = ["https://app.synthetic.internal"];
+      spec.environment.external_target_approved = true;
+      spec.environment.authorization_ref = "authz-load-synthetic-001";
+      const request = buildStartRequest(spec, {
+        profileId: "k6",
+        profileDigest: k6Profile.digest,
+        shards: [
+          {
+            ordinal: 1,
+            total: 1,
+            parameters: { script_path: "tests/load/smoke.js", target_url: "https://app.synthetic.internal", vus: 2 },
+          },
+        ],
+      });
+      assert.throws(
+        () => strictHarness.service.compile(request),
+        (err: unknown) => err instanceof BrokerError && err.code === "UNAPPROVED_TARGET",
+      );
+    } finally {
+      await strictHarness.cleanup();
+    }
+  } finally {
+    await store.close();
+    await rm(tmp, { recursive: true, force: true });
   }
 });
 

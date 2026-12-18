@@ -187,6 +187,15 @@ export class BrokerService {
     this.store = options.store;
     if (
       (this.config.productionMode || this.config.railwayMode === "railway") &&
+      this.config.approvedTargets.length === 0
+    ) {
+      throw new BrokerError(
+        "VALIDATION_FAILED",
+        "BROKER_APPROVED_TARGETS_JSON must contain at least 1 target in railway/production mode",
+      );
+    }
+    if (
+      (this.config.productionMode || this.config.railwayMode === "railway") &&
       !(this.store instanceof FileStateStore)
     ) {
       throw new BrokerError(

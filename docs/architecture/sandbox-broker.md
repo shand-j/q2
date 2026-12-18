@@ -192,6 +192,7 @@ verified in constant time. Request bodies are capped at 256 KiB.
 | `BROKER_PROFILE_DIR` | Defaults to `profiles/runners/v1` (provision signed profiles at deploy) | Defaults to `test/fixtures/profiles` |
 | `BROKER_STATE_PATH` | **Required**; must be on a dedicated persistent block mount, no symlinks | Optional; `FileStateStore` when set |
 | `BROKER_STATE_REQUIRE_MOUNT` | `false` is **forbidden** (always enforced) | Default `false`; `true` enables strict mount checks |
+| `BROKER_APPROVED_TARGETS_JSON` | **Required**; must parse to a non-empty array of 1..64 targets (unset, blank, or `[]` fails startup with `VALIDATION_FAILED`) | Optional; defaults to `[]` when unset or `[]` |
 | `RAILWAY_SANDBOX_CAP`, `BROKER_CAP_HEADROOM` | Headroom `>= 1`; effective limit `< cap` | Defaults `50` / `2` |
 | `BROKER_MAX_CONCURRENCY`, `BROKER_MAX_INSTANCE_CONCURRENCY`, `BROKER_MAX_SOURCE_CONCURRENCY` | Defaults `8` / `8` / `4` | Defaults `8` / `8` / `4` |
 | `BROKER_MAX_BROWSERS`, `BROKER_MAX_LOAD_GENERATORS`, `BROKER_MAX_FUZZERS`, `BROKER_MAX_TARGET_CONCURRENCY` | Defaults `8` / `4` / `2` / `16` | Same |
