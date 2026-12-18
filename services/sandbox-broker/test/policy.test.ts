@@ -3,9 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { canonicalSha256 } from "../src/canonical.js";
 import type { RunSpec } from "../src/contracts.js";
 import { BrokerError } from "../src/errors.js";
-import { scanForbiddenContent } from "../src/policy.js";
+import { normalizeRunSpecWire, scanForbiddenContent } from "../src/policy.js";
 import { FakeRailwayClient } from "../src/railway/fake-client.js";
 import { BrokerService } from "../src/service.js";
 import { FileStateStore } from "../src/store.js";
@@ -321,6 +322,106 @@ test("AT-004-01: valid signed RunSpec compiles; every policy violation is reject
       { artifact_upload_token: "vault://qaas/synthetic/upload-token", api_key: "env-ref://QAAS_TEST_KEY" },
       [],
     );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("audit (f2/#35): PolicyDecision channel trust binds allow decision, exact policy_ref version, and identical request policy", async () => {
+  const harness = await createHarness();
+  try {
+    const golden = await loadGoldenRunSpec();
+    assert.ok(golden.policy);
+
+    const conflicting = {
+      ...buildStartRequest(golden),
+      policy: { ...golden.policy, checked_by: "untrusted-override" },
+    };
+    assert.throws(
+      () => harness.service.compile(conflicting),
+      (err: unknown) => err instanceof BrokerError && err.code === "POLICY_REJECTED",
+      "top-level policy must not silently override embedded run_spec.policy",
+    );
+
+    const identical = {
+      ...buildStartRequest(golden),
+      policy: structuredClone(golden.policy),
+    };
+    assert.equal(harness.service.compile(identical).shards.length, 1);
+
+    for (const badRef of [
+      "qaas://policy-bundles/m0-m1-deterministic",
+      "qaas://policy-bundles/m0-m1-deterministic@latest",
+      "qaas://policy-bundles/m0-m1-deterministic@v1.1",
+    ]) {
+      const spec = structuredClone(golden);
+      spec.policy_ref = badRef;
+      assert.throws(
+        () => harness.service.compile(buildStartRequest(spec)),
+        (err: unknown) => err instanceof BrokerError && err.code === "POLICY_REJECTED",
+        `policy_ref '${badRef}' must carry exact @v<semver> matching policy.policy_version`,
+      );
+    }
+
+    const unembedded = structuredClone(golden);
+    delete unembedded.policy;
+    const unboundOverride = {
+      run_spec: unembedded,
+      policy: structuredClone(golden.policy),
+      attempt: 1,
+      shards: [{ ordinal: 1, total: 1, parameters: { suite_path: "tests/unit" } }],
+    };
+    assert.throws(
+      () => harness.service.compile(unboundOverride),
+      (err: unknown) => err instanceof BrokerError && err.code === "POLICY_REJECTED",
+      "top-level policy without embedded run_spec.policy requires identity.request_sha256",
+    );
+
+    const boundDigest = canonicalSha256(normalizeRunSpecWire(unembedded));
+    const boundOverride = {
+      ...unboundOverride,
+      identity: {
+        instance_id: golden.instance_id,
+        run_id: golden.run_id,
+        attempt: 1,
+        idempotency_key: golden.idempotency_key,
+        request_sha256: boundDigest,
+      },
+    };
+    assert.equal(harness.service.compile(boundOverride).shards.length, 1);
+
+    const denied = structuredClone(golden);
+    (denied.policy as { decision: string }).decision = "deny";
+    assert.throws(
+      () => harness.service.compile(buildStartRequest(denied)),
+      (err: unknown) => err instanceof BrokerError && err.code === "VALIDATION_FAILED",
+    );
+
+    const forgedSignature = structuredClone(golden);
+    (forgedSignature.policy as unknown as Record<string, unknown>)["signature"] = "hmac-sha256:forged";
+    assert.throws(
+      () => harness.service.compile(buildStartRequest(forgedSignature)),
+      (err: unknown) => err instanceof BrokerError && err.code === "VALIDATION_FAILED",
+      "SPI v1 PolicyDecision has additionalProperties=false and no signature field",
+    );
+
+    const badTopLevel = {
+      ...unboundOverride,
+      identity: {
+        instance_id: golden.instance_id,
+        run_id: golden.run_id,
+        attempt: 1,
+        idempotency_key: golden.idempotency_key,
+        request_sha256: boundDigest,
+      },
+      policy: { decision: "allow", policy_version: "1.1.0" },
+    };
+    assert.throws(
+      () => harness.service.compile(badTopLevel),
+      (err: unknown) => err instanceof BrokerError && err.code === "VALIDATION_FAILED",
+      "top-level request.policy must satisfy the PolicyDecision schema",
+    );
+    assert.equal(harness.client.stats.createCalls, 0);
   } finally {
     await harness.cleanup();
   }

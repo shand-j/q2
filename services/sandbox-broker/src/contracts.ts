@@ -309,6 +309,8 @@ export interface CompiledProfileSummary {
 interface SchemaBundle {
   ajv: AjvInstance;
   validateRunSpec: ValidateFunction;
+  validatePolicyDecision: ValidateFunction;
+  validateIdempotencyIdentity: ValidateFunction;
   validateExecutionStart: ValidateFunction;
   validateSandboxStart: ValidateFunction;
   validateStatusRequest: ValidateFunction;
@@ -367,6 +369,14 @@ export function getSchemaBundle(contractsDir = resolveContractsDir()): SchemaBun
   const bundle: SchemaBundle = {
     ajv,
     validateRunSpec: mustGetSchema(ajv, "https://factory.internal/schemas/qaas/v1/run-spec.json"),
+    validatePolicyDecision: mustGetSchema(
+      ajv,
+      "https://factory.internal/schemas/qaas/v1/common.json#/$defs/PolicyDecision",
+    ),
+    validateIdempotencyIdentity: mustGetSchema(
+      ajv,
+      "https://factory.internal/schemas/qaas/adapter-spi/v1/common.json#/$defs/idempotencyIdentity",
+    ),
     validateExecutionStart: mustGetSchema(
       ajv,
       "https://factory.internal/schemas/qaas/adapter-spi/v1/execution-adapter.json#/properties/start",

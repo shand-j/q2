@@ -240,11 +240,16 @@ export function normalizeStartRequest(rawBody: unknown): StartExecutionRequest {
     "previous_execution_id",
     "shards",
     "shard_keys",
+    "identity",
   ]);
   for (const key of Object.keys(rawBody)) {
     if (!allowed.has(key)) {
       throw new BrokerError("VALIDATION_FAILED", `Unknown start request field '${key}'`);
     }
+  }
+  const bundle = getSchemaBundle();
+  if (rawBody["identity"] !== undefined) {
+    assertSchema(bundle.validateIdempotencyIdentity, rawBody["identity"], "StartExecutionRequest.identity");
   }
   const attempt = rawBody["attempt"] ?? 1;
   if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1 || attempt > 100) {
@@ -262,6 +267,7 @@ export function normalizeStartRequest(rawBody: unknown): StartExecutionRequest {
       : {}),
     ...(rawBody["shards"] !== undefined ? { shards: rawBody["shards"] as ShardInput[] } : {}),
     ...(rawBody["shard_keys"] !== undefined ? { shard_keys: rawBody["shard_keys"] as string[] } : {}),
+    ...(rawBody["identity"] !== undefined ? { identity: rawBody["identity"] as IdempotencyIdentity } : {}),
   };
 }
 
@@ -276,7 +282,8 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
   if (
     runSpec.instance_id !== config.instanceId ||
     (runSpec.source.instance_id !== undefined && runSpec.source.instance_id !== config.instanceId) ||
-    (request.identity !== undefined && request.identity.instance_id !== config.instanceId)
+    (request.identity !== undefined &&
+      (request.identity.instance_id !== config.instanceId || request.identity.run_id !== runSpec.run_id))
   ) {
     throw new BrokerError(
       "CROSS_ENGAGEMENT",
@@ -288,6 +295,25 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
   }
   if (runSpec.authoring_profile) {
     throw new BrokerError("POLICY_REJECTED", "authoring_profile is forbidden while agent_authoring is disabled");
+  }
+  if (request.policy !== undefined) {
+    assertSchema(bundle.validatePolicyDecision, request.policy, "StartExecutionRequest.policy");
+  }
+  if (
+    request.policy !== undefined &&
+    runSpec.policy !== undefined &&
+    canonicalJson(request.policy) !== canonicalJson(runSpec.policy)
+  ) {
+    throw new BrokerError(
+      "POLICY_REJECTED",
+      "StartExecutionRequest.policy must be identical to embedded run_spec.policy when both are present",
+    );
+  }
+  if (request.policy !== undefined && runSpec.policy === undefined && !request.identity?.request_sha256) {
+    throw new BrokerError(
+      "POLICY_REJECTED",
+      "StartExecutionRequest.policy without embedded run_spec.policy requires identity.request_sha256",
+    );
   }
   const policyDecision = request.policy ?? runSpec.policy;
   if (!policyDecision || policyDecision.decision !== "allow") {
@@ -301,7 +327,13 @@ export function compileExecutionRequest(rawBody: unknown, ctx: PolicyContext): C
   }
   if (runSpec.policy_ref) {
     const match = /@v([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)$/.exec(runSpec.policy_ref);
-    if (match && match[1] !== policyDecision.policy_version) {
+    if (!match) {
+      throw new BrokerError(
+        "POLICY_REJECTED",
+        "policy_ref must be an immutable versioned reference ending in @v<semver> matching policy.policy_version",
+      );
+    }
+    if (match[1] !== policyDecision.policy_version) {
       throw new BrokerError("POLICY_REJECTED", "policy_ref version must match policy.policy_version");
     }
   }

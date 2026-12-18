@@ -159,10 +159,79 @@ to the Lead without modifying shared contracts:
    `shard_keys`. Required suite/script paths and target URLs are derived from
    `run_spec.playbook`, signed profile defaults, and `approved_targets[0]`.
    Callers needing explicit per-shard parameter overrides use `POST /v1/executions`.
-4. **`cancelRequest`:** has no `provider_handle` property (unlike `statusRequest`
-   and `reconcileRequest`), so `/execution/cancel` resolves by `identity`.
-   Python `src/qaas/execution/**` from the legacy candidate was not added because
-   `src/qaas/execution` is outside PRD-004's owned paths for this milestone.
+4. **`cancelRequest`:** has no `provider_handle` property (`additionalProperties:
+   false` in `contracts/adapter-spi/v1/common.json`, unlike `statusRequest` and
+   `reconcileRequest`), so `/execution/cancel` must resolve by `identity`;
+   sending `provider_handle` on `/execution/cancel` is rejected with `422`.
+5. **`PolicyDecision.checked_by` naming:** the golden RunSpec uses
+   `"policy-service"` (hyphen) while PRD-003 `temporal_activities.py` records the
+   policy actor as `"policy_service"` (underscore). SPI v1 constrains
+   `checked_by` only to 1..128 characters, so the broker validates the schema
+   without hardcoding a principal allowlist that would reject either producer.
+
+### 7. PolicyDecision Channel Trust (Security Finding F2 / Issue #35)
+
+**Contract constraint (why `PolicyDecision` is not independently signed):**
+`contracts/v1/common.json#/$defs/PolicyDecision` defines only `decision`
+(`const: "allow"`), `policy_version` (semver), `checked_by` (1..128 chars), and
+`checked_at` (nullable timestamp), with `additionalProperties: false`.
+`contracts/adapter-spi/v1/execution-adapter.json` `start.payload` likewise has
+`additionalProperties: false` and admits only `run_spec` and `shard_keys`.
+Neither SPI v1 schema carries a `PolicyDecision` signature field, and
+`contracts/**` is outside PR #29's ownership. Adding a signature property to
+`policy` or `payload` is therefore rejected with `422 VALIDATION_FAILED` today.
+
+**Channel-trust boundary (decision):** for M1, `PolicyDecision` authenticity is
+anchored in the authenticated Temporal-to-broker channel plus digest-bound
+RunSpec admission rather than a standalone decision signature:
+
+1. **Temporal is the sole authenticated execution caller.** Per ADR-008 and
+   PRD-003, the Temporal worker (`src/qaas/orchestration/temporal_activities.py`)
+   is the only runtime role that invokes the broker execution SPI. Every broker
+   route except `GET /healthz` requires `Authorization: Bearer
+   <BROKER_SERVICE_TOKEN>` verified in constant time (`src/auth.ts` SHA-256
+   pre-hash + `timingSafeEqual`; 24..512 characters, no default).
+2. **Private-network, audience-scoped transport (deployment requirement).** The
+   broker must be exposed only on the engagement's internal Railway private
+   network with no public domain. Railway private networking, service-mesh/edge
+   mTLS, and an audience-scoped `BROKER_SERVICE_TOKEN` provisioned via
+   `secret://` references exclusively to the Temporal worker and the broker
+   authenticate the channel. Because `PolicyDecision` is unsigned in v1,
+   possession of `BROKER_SERVICE_TOKEN` on the private network confers policy
+   submission authority within the broker's signed-profile, digest-pin,
+   egress, and target-allowlist ceilings; PRD-002 IaC must never inject this
+   token into sandbox VMs or other services.
+3. **Digest-bound policy snapshot.** `run_spec_sha256 = "sha256:" +
+   SHA256(canonicalJson(normalizedRunSpec))` covers the embedded `policy` and
+   `policy_ref`. PRD-003 always sends `identity.request_sha256 =
+   run.input_digest = run_spec_sha256(run_spec)`, which the broker verifies
+   whenever present (`409 IDEMPOTENCY_CONFLICT` on mismatch). Python/TypeScript
+   canonicalization and HMAC-SHA256 parity are proven against
+   `contracts/v1/test-vectors/runspec-v1-vector.json`.
+4. **Broker-enforced policy predicates (`src/policy.ts`):**
+   - `policy.decision == "allow"` (AJV `const` plus runtime check).
+   - `policy_ref`, when present, must end in immutable `@v<semver>` and equal
+     `policy.policy_version` exactly; unversioned refs such as `@latest` or a
+     missing `@v` suffix fail with `POLICY_REJECTED`.
+   - Top-level `StartExecutionRequest.policy` (REST `/v1/executions`) is
+     validated against the `PolicyDecision` schema and must be canonically
+     identical to `run_spec.policy` when both are present (`prd/CHANGELOG.md`).
+     When `run_spec.policy` is omitted, supplying top-level `policy` requires
+     `identity.request_sha256` matching the canonical RunSpec digest; REST
+     `identity` is validated against SPI `idempotencyIdentity` and must match
+     both `instance_id` and `run_id`.
+   - Production `environment.class`, `authoring_profile`, non-zero model
+     budgets/repair limits, mutable images, and (in strict mode) an empty broker
+     target allowlist all fail closed before any VM is created.
+
+**Residual risk and follow-up:** a compromised Temporal worker or leaked
+`BROKER_SERVICE_TOKEN` could attach an `allow` snapshot to any RunSpec that
+otherwise passes signed-profile, image-digest, egress, and target checks. A
+future contract revision should add a policy attestation (for example
+`policy.signature` = HMAC-SHA256 over canonical `(instance_id, run_id,
+run_spec_sha256, policy_version, checked_by, checked_at)` under a dedicated
+policy key) and require verification in strict mode once `contracts/**` admits
+the field.
 
 ## Consequences
 

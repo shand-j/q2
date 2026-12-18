@@ -96,6 +96,37 @@ test("HTTP server and canonical Adapter SPI v1 endpoints enforce auth, schema, a
     });
     assert.equal(conflictResp.status, 409);
 
+    const unauthStart = await fetch(`${base}/execution/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(spiStart),
+    });
+    assert.equal(unauthStart.status, 401);
+
+    const forgedPolicySpec = structuredClone(spec);
+    (forgedPolicySpec.policy as unknown as Record<string, unknown>)["signature"] = "hmac-sha256:forged";
+    const forgedPolicyResp = await fetch(`${base}/execution/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        ...spiStart,
+        identity: { ...spiStart.identity, idempotency_key: "forged-policy-sig-01" },
+        payload: { ...spiStart.payload, run_spec: forgedPolicySpec },
+      }),
+    });
+    assert.equal(forgedPolicyResp.status, 422);
+
+    const payloadPolicyResp = await fetch(`${base}/execution/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        ...spiStart,
+        identity: { ...spiStart.identity, idempotency_key: "payload-policy-override-01" },
+        payload: { ...spiStart.payload, policy: { decision: "allow", policy_version: "1.1.0", checked_by: "caller" } },
+      }),
+    });
+    assert.equal(payloadPolicyResp.status, 422);
+
     await harness.service.waitForIdle();
     const statusResp = await fetch(`${base}/execution/status`, {
       method: "POST",

@@ -66,13 +66,41 @@ package is required.
 3. `run_spec_sha256 = "sha256:" + SHA256(canonicalJson(normalizedRunSpec))`.
    Cross-language parity with `qaas.contracts.canonical` is verified against
    `contracts/v1/test-vectors/runspec-v1-vector.json` and by Python SPI tests.
-4. The embedded `policy.decision` must be `"allow"`, `policy_ref` `@v<semver>`
-   must equal `policy.policy_version`, `source.instance_id` (if set) must equal
-   `instance_id`, and all IDs must match the broker's `BROKER_INSTANCE_ID`.
-5. The signed runner profile's canonical digest and HMAC-SHA256 are verified in
+4. The embedded `policy.decision` must be `"allow"`. When `policy_ref` is
+   present, it must end in immutable `@v<semver>` equal to `policy.policy_version`
+   (unversioned refs such as `@latest` are rejected). `source.instance_id` (if
+   set) and `identity` (if set) must match the RunSpec and the broker's
+   `BROKER_INSTANCE_ID`.
+5. On REST `/v1/executions`, an optional top-level `policy` is validated against
+   `PolicyDecision` and must be canonically identical to `run_spec.policy` when
+   both are present (`POLICY_REJECTED` otherwise). Supplying top-level `policy`
+   without `run_spec.policy` requires `identity.request_sha256` matching the
+   canonical RunSpec digest.
+6. The signed runner profile's canonical digest and HMAC-SHA256 are verified in
    constant time. `RunSpec.runner_image_digest` must equal the `@sha256:` digest
    of the profile image. Ephemeral dependency images are validated by canonical
    `run-spec.json` (`pinnedImage`).
+
+### PolicyDecision Channel Trust (ADR-009 §7, Issue #35 / F2)
+
+`contracts/v1/common.json#/$defs/PolicyDecision` and Adapter SPI v1
+`execution-adapter.json` have `additionalProperties: false` and define **no
+signature field** on `PolicyDecision` (unknown fields such as `policy.signature`
+or `payload.policy` are rejected with `422`). Until `contracts/**` adds a policy
+attestation, the broker enforces a channel-trust boundary:
+
+- **Sole caller:** PRD-003's Temporal worker (`temporal_activities.py`, ADR-008)
+  is the only authenticated caller of the broker execution SPI.
+- **Authenticated channel:** every route except `GET /healthz` requires
+  `Authorization: Bearer <BROKER_SERVICE_TOKEN>` verified in constant time.
+  Deployment must bind the broker exclusively to the internal Railway private
+  network (no public domain) with mTLS/audience-scoped service identity, and
+  scope `BROKER_SERVICE_TOKEN` via `secret://` solely to the Temporal worker and
+  broker — never to sandbox VMs or unrelated services.
+- **Digest binding:** `run_spec_sha256` (ECMAScript canonical JSON + SHA-256,
+  verified against the shared HMAC-SHA256 vector) covers the embedded `policy`
+  and `policy_ref`; Temporal always supplies `identity.request_sha256 =
+  run_spec_sha256(run_spec)`, which the broker verifies on admission.
 
 ### Deterministic Shard Identity
 
