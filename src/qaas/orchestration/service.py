@@ -231,6 +231,7 @@ def build_workflow_input(
         capacity_timeout_seconds=opts.capacity_timeout_seconds,
         approval_on_timeout=opts.approval_on_timeout.value,
         capacity_on_timeout=opts.capacity_on_timeout.value,
+        notify_on_complete=opts.notify_on_complete,
         term_grace_seconds=term_grace_seconds,
     )
 

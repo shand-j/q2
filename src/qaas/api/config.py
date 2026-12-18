@@ -32,6 +32,7 @@ from qaas.orchestration.broker_provider import (
     BrokerProviderConfig,
     HttpBrokerEffectProvider,
     RunSpecLoader,
+    resolve_broker_token,
 )
 from qaas.orchestration.db import (
     OrchestrationStore,
@@ -39,6 +40,7 @@ from qaas.orchestration.db import (
     build_async_engine,
     build_session_factory,
 )
+from qaas.orchestration.notifications import AuditLogNotifier
 from qaas.orchestration.ports import (
     DeterministicFakeProvider,
     EffectProvider,
@@ -368,17 +370,17 @@ def _broker_token_ref_from_secret_refs(raw: str) -> str:
     return ""
 
 
-def load_broker_provider(
+def load_broker_provider_config(
     settings: RuntimeSettings,
     env: Mapping[str, str] | None = None,
-    *,
-    store: OrchestrationStore | None = None,
-) -> EffectProvider | None:
-    """Build the PRD-004 HTTP broker provider when ``BROKER_BASE_URL`` is set.
+) -> BrokerProviderConfig | None:
+    """Validate broker URL and referenced bearer token without network I/O.
 
-    Returns ``None`` when no broker endpoint is configured so callers keep the
-    fail-closed ``UnavailableEffectProvider`` default. When an endpoint is
-    configured, missing or plaintext bearer tokens fail closed at startup.
+    Returns ``None`` when no broker URL is configured (plaintext token env vars
+    are still rejected). When a URL is configured, validates ``BrokerProviderConfig``
+    and resolves the bearer token from its reference, raising
+    ``PlaintextSecretError`` or ``MissingScopedTokenError`` on invalid/missing
+    credentials so callers can fail closed before connecting to Temporal.
     """
     source = os.environ if env is None else env
     for plain_name in ("BROKER_TOKEN", "QAAS_BROKER_TOKEN"):
@@ -408,6 +410,28 @@ def load_broker_provider(
     except ValidationError as exc:
         msg = f"invalid broker configuration ({exc.error_count()} field error(s))"
         raise RuntimeConfigError(msg) from exc
+    resolve_broker_token(config.token_ref, env=source)
+    return config
+
+
+def load_broker_provider(
+    settings: RuntimeSettings,
+    env: Mapping[str, str] | None = None,
+    *,
+    store: OrchestrationStore | None = None,
+) -> EffectProvider | None:
+    """Build the PRD-004 HTTP broker provider when ``BROKER_BASE_URL`` is set.
+
+    Returns ``None`` when no broker endpoint is configured so callers keep the
+    fail-closed ``UnavailableEffectProvider`` default. When an endpoint is
+    configured, missing or plaintext bearer tokens fail closed at startup, and
+    completion notifications are wired to the M1 ``AuditLogNotifier`` (durable
+    audit record with explicit ``outbound_enabled=False``).
+    """
+    source = os.environ if env is None else env
+    config = load_broker_provider_config(settings, source)
+    if config is None:
+        return None
 
     run_spec_loader: RunSpecLoader | None = None
     if store is not None:
@@ -420,7 +444,13 @@ def load_broker_provider(
 
         run_spec_loader = _load_run_spec
 
-    return HttpBrokerEffectProvider(config, env=source, run_spec_loader=run_spec_loader)
+    return HttpBrokerEffectProvider(
+        config,
+        env=source,
+        run_spec_loader=run_spec_loader,
+        notifier=AuditLogNotifier(store),
+        store=store,
+    )
 
 
 def build_orchestration_service(
@@ -502,6 +532,7 @@ __all__ = [
     "is_test_environment",
     "load_authenticator",
     "load_broker_provider",
+    "load_broker_provider_config",
     "load_runtime_settings",
     "redact_log_text",
     "redacted_runtime_summary",

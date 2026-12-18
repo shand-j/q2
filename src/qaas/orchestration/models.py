@@ -309,6 +309,7 @@ class RunExecutionOptions(ContractModel):
     capacity_timeout_seconds: JsonInt = Field(default=300, ge=1)
     approval_on_timeout: WaitTimeoutAction = WaitTimeoutAction.REJECT
     capacity_on_timeout: WaitTimeoutAction = WaitTimeoutAction.REJECT
+    notify_on_complete: bool = True
 
 
 class BudgetDecision(ContractModel):

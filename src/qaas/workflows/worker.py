@@ -25,13 +25,14 @@ from temporalio.worker import Worker
 from qaas.api.config import (
     RuntimeSettings,
     build_orchestration_service,
+    load_broker_provider_config,
     load_runtime_settings,
     redact_log_text,
     redacted_runtime_summary,
     resolve_task_queue,
     temporal_client_options,
 )
-from qaas.deployment.errors import ConfigValidationError
+from qaas.deployment.errors import ConfigValidationError, MissingScopedTokenError
 from qaas.orchestration.db import build_async_engine
 from qaas.orchestration.ports import EffectProvider
 from qaas.orchestration.service import (
@@ -110,6 +111,10 @@ async def build_worker_runtime(
     """
     source = dict(os.environ if env is None else env)
     settings = load_runtime_settings(source)
+    if provider is None:
+        # Validate broker URL/token reference before opening engine or Temporal
+        # connections so bad broker config exits 2 (worker_startup_refused).
+        load_broker_provider_config(settings, source)
     resolved_engine = engine or build_async_engine(settings.database_url)
     task_queue = resolve_task_queue(source)
     try:
@@ -166,8 +171,9 @@ async def run_worker(
     """Run the Temporal worker until SIGTERM/SIGINT or a fatal worker error.
 
     On shutdown, ``worker.shutdown()`` is awaited before disposing the async
-    SQLAlchemy engine, allowing in-flight activities to finish or observe
-    durable cancellation.
+    SQLAlchemy engine. Activities cancelled by worker shutdown preserve broker
+    executions and durable handles so replacement workers reattach by original
+    identity; explicit run cancellation still triggers TERM/KILL cleanup.
     """
     source = dict(os.environ if env is None else env)
     runtime = await build_worker_runtime(
@@ -253,7 +259,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         asyncio.run(run_worker())
-    except ConfigValidationError as exc:
+    except (ConfigValidationError, MissingScopedTokenError) as exc:
         _emit_log(
             logging.ERROR,
             "worker_startup_refused",

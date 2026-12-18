@@ -1,4 +1,10 @@
-"""Fail-closed default ``EffectProvider`` until the PRD-004 broker client lands."""
+"""Fail-closed ``EffectProvider`` default when ``BROKER_BASE_URL`` is unset.
+
+When ``BROKER_BASE_URL`` and a scoped broker token reference are configured,
+``load_broker_provider`` constructs the production PRD-004 HTTP bridge
+(``HttpBrokerEffectProvider``). ``UnavailableEffectProvider`` remains the
+production-safe default when no broker endpoint is configured.
+"""
 
 from __future__ import annotations
 
@@ -16,8 +22,8 @@ from qaas.orchestration.ports import (
 )
 
 _MESSAGE = (
-    "external effect provider is not configured: sandbox broker adapter "
-    "is pending PRD-004 integration"
+    "external effect provider is not configured: set BROKER_BASE_URL and a "
+    "scoped BROKER_TOKEN_REF to enable HttpBrokerEffectProvider"
 )
 
 
