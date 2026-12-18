@@ -287,16 +287,19 @@ contracts.
   non-`S_IFLNK`, regular mode bits), matching `statFile` `size` and `modTime`
   before and after bounded reading, and matching byte count for full JSON/ZIP
   reads; mismatch fails closed into omitted `report_data` / missing evidence.
-  `/qaas/out` fallback is retained only for `#evidenceExists`/`result.json`
-  recovery of adopted legacy/unstaged VMs and artifact byte streaming, with
-  before/after regular-file `statFile` (`size` and `modTime`) checks and
-  bounded streaming `sha256`/`size`. Residual assumption: those multi-RPC
-  `/ws/files` fallback checks are sequential RPCs, not one server-side open
-  fd, so a pathological swap replacing bytes with an identical size and
-  `modTime` between RPCs cannot be fully excluded on legacy unstaged fallback
-  paths — which is why such unstaged bytes never enter `report_data` and all
-  broker-created VMs root-stage evidence via fd-pinned `stage_file` after
-  reaping runner-uid survivors.
+  `RealSandboxHandle` sets `stagedEvidenceOnly = true`, so real Railway handles
+  **never** fall back to `/qaas/out` when `/qaas/evidence/<rel>` is absent — they
+  fail closed as missing evidence. The `/qaas/out` fallback is retained only for
+  fake/legacy unstaged handles (`#evidenceExists`/`result.json` recovery and
+  artifact byte streaming), with before/after regular-file `statFile` (`size`
+  and `modTime`) checks and bounded streaming `sha256`/`size`. Residual
+  assumption: those multi-RPC `/ws/files` fallback checks on fake/legacy handles
+  are sequential RPCs, not one server-side open fd, so a pathological swap
+  replacing bytes with an identical size and `modTime` between RPCs cannot be
+  fully excluded there — which is why such unstaged bytes never enter
+  `report_data`, never occur on real handles, and all broker-created VMs
+  root-stage evidence via fd-pinned `stage_file` after reaping runner-uid
+  survivors.
 - **Bounded `report_data`:** `playwright_json` and `k6_summary` are persisted in
   durable state only when the parsed value is a non-null non-array object whose
   serialized JSON fits within 256 KiB; total serialized `report_data` is also
@@ -560,11 +563,16 @@ qualification previously performed on `fix/railway-spike-live-remediation`
      `ExecInterruptedError.timedOut` classifies `infrastructure_failed`
      (`retryable: true`, `timed_out: true`) without keeping the timed-out VM.
    - Absolute exec deadline timers are armed **at exec invocation**, not on
-     `exec_capabilities`: `timeoutSec * 1000` (or `execStartTimeoutMs` default
-     `min(readinessTimeoutMs, 60s)` pre-start bound when `timeoutSec` is
-     omitted) bounds `_mint` hangs and pre-`exec_capabilities` wedges, with an
-     absolute hard settle timer at
-     `startDeadline + killGraceMs + execSettleTimeoutMs + 50` ms from start. A
+     `exec_capabilities`: a dedicated pre-`init_exec` `startupTimer` capped at
+     `min(timeoutSec * 1000, execStartTimeoutMs)` (`execStartTimeoutMs` default
+     `min(readinessTimeoutMs, 60s)`) bounds `_mint` hangs and
+     pre-`exec_capabilities` wedges even when `timeoutSec` is large, and is
+     cleared as soon as `init_exec` is sent so healthy long-running commands are
+     never cut off by the startup cap. The overall `timeoutSec * 1000` deadline
+     (or `execStartTimeoutMs` when `timeoutSec` is omitted) plus an absolute hard
+     settle timer at
+     `startDeadline + killGraceMs + execSettleTimeoutMs + 50` ms from start bound
+     the post-start phase. A
      timeout before `init_exec` rejects immediately and closes the socket with
      `ExecInterruptedError` (`timedOut: true`); post-`init_exec` timeout/abort
      escalates TERM -> KILL with `graceMs + execSettleTimeoutMs` settle
@@ -585,8 +593,12 @@ qualification previously performed on `fix/railway-spike-live-remediation`
      so active leases and queued entries are all released (later task
      completion calling `release(leaseId)` is idempotent), sets
      `#storeClosed` to block post-close state/log mutations, and closes the
-     store. The bounded drain also satisfies `close()` completing well under
-     150 ms with default `killGraceMs` while leases read `0` immediately after.
+     store. If a `client.create()` implementation ignores abort and resolves
+     only **after** `close()` has finished, `#executeShard` detects
+     `#storeClosed` immediately on resolution, destroys the late VM best-effort,
+     and returns without writing to the closed store. The bounded drain also
+     satisfies `close()` completing well under 150 ms with default `killGraceMs`
+     while leases read `0` immediately after.
 3. **Wire-, protocol-, and heap-bounded WS and files RPCs (B3 / OBS-1 / OBS-2 / R2-7 / RNB-1..3 / NB-R2-A..D):**
    - All WebSocket JSON handlers (`exec`, `#withFiles` `call`, `readFileText`,
      `readFileStream`, `writeFile` `write_ready` and `ok` phases) parse inside
@@ -715,7 +727,7 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   cannot overwrite, no silent log loss, no leaked orphan VMs, and no false
   `passed` or false `failed`/`cancelled` classifications after cancellation.
 - Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all
-  97 TypeScript broker tests and the Python SPI/startup/regression tests run
+  100 TypeScript broker tests and the Python SPI/startup/regression tests run
   offline in seconds.
 
 ### Negative / Trade-offs
@@ -740,8 +752,8 @@ qualification previously performed on `fix/railway-spike-live-remediation`
 ## Verification
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (97/97 passing: 53 prior broker
-  tests + 44 round-4 regression tests across `remediation-r4.test.ts` and
+- `npm --workspace @qaas/sandbox-broker test` (100/100 passing: 53 prior broker
+  tests + 47 round-4 regression tests across `remediation-r4.test.ts` and
   `real-client-r4.test.ts`, exercising real-client mock WS/abort frames,
   label-less open intents, concurrent single-flight reconcile, loopback nft
   rendering/classification, fd-pinned `stage_file` shell tests, and ZIP bombs).

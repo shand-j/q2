@@ -631,6 +631,7 @@ class RealExecHandle implements ExecHandleLike {
 }
 
 class RealSandboxHandle implements SandboxHandleLike {
+  readonly stagedEvidenceOnly = true;
   readonly #client: RealRailwayClient;
   #info: RawSandbox;
 
@@ -763,6 +764,7 @@ class RealSandboxHandle implements SandboxHandleLike {
 
     const result = new Promise<ExecResult>((resolve, reject) => {
       let watch: { protocol: string; dispose(): void; rateLimit(): RailwayRateLimitError | undefined } | undefined;
+      let startupTimer: NodeJS.Timeout | undefined;
       let timeoutTimer: NodeJS.Timeout | undefined;
       let hardDeadlineTimer: NodeJS.Timeout | undefined;
       let killTimer: NodeJS.Timeout | undefined;
@@ -778,6 +780,7 @@ class RealSandboxHandle implements SandboxHandleLike {
       const cleanup = (): void => {
         armSettleDeadline = undefined;
         watch?.dispose();
+        if (startupTimer) clearTimeout(startupTimer);
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (hardDeadlineTimer) clearTimeout(hardDeadlineTimer);
         if (killTimer) clearTimeout(killTimer);
@@ -897,6 +900,10 @@ class RealSandboxHandle implements SandboxHandleLike {
         options.timeoutSec && options.timeoutSec > 0
           ? options.timeoutSec * 1000
           : sandbox.#client.execStartTimeoutMs;
+      startupTimer = setTimeout(() => {
+        if (!initSent) beginTermination("timeout");
+      }, Math.min(startDeadlineMs, sandbox.#client.execStartTimeoutMs));
+      startupTimer.unref();
       timeoutTimer = setTimeout(() => {
         if (options.timeoutSec === undefined && initSent) return;
         beginTermination("timeout");
@@ -1026,6 +1033,10 @@ class RealSandboxHandle implements SandboxHandleLike {
                 if (options.resumeFromLastRead) initData["resume_from_last_read"] = true;
                 if (options.ephemeral) initData["ephemeral"] = true;
                 initSent = true;
+                if (startupTimer) {
+                  clearTimeout(startupTimer);
+                  startupTimer = undefined;
+                }
                 try {
                   ws.send(JSON.stringify({ type: "init_exec", data: initData }));
                 } catch {

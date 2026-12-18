@@ -1602,6 +1602,18 @@ export class BrokerService {
         idempotencyKey: shard.idempotencyKey,
         signal: controller.signal,
       });
+      if (this.#storeClosed) {
+        await sandbox.destroy().catch((error: unknown) => {
+          this.#logger({
+            level: "warn",
+            event: "late_create_destroy_failed",
+            execution_id: executionId,
+            sandbox_id: sandbox?.id,
+            error: safeErrorMessage(error),
+          });
+        });
+        return;
+      }
       this.metrics.sandboxes_created_total += 1;
       const provenance: SandboxProvenance = {
         sandbox_id: sandbox.id,
@@ -2068,6 +2080,9 @@ export class BrokerService {
       return `${EVIDENCE_DIR}/${rel}`;
     } catch (error) {
       if (error instanceof BrokerError) throw error;
+    }
+    if (sandbox.stagedEvidenceOnly === true) {
+      throw new BrokerError("POLICY_REJECTED", `Root-staged evidence is required on real sandbox handles: ${rel}`);
     }
     const fallback = `${OUT_DIR}/${rel}`;
     this.#assertRegularEvidence(await sandbox.statFile(fallback));

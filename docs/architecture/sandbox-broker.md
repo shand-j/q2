@@ -204,16 +204,19 @@ attestation, the broker enforces a channel-trust boundary:
   (which also checks durable cancel at entry), so cancelled runs always route
   to `#finalizeCancelled` (`cancelled`, never `passed`/`failed` on TERM exit
   0/143) and destroy their VM.
-- **Pre-capabilities exec bounds and graceful close:** real-client exec arms
-  its timeout deadline at exec invocation (covering `_mint` and pre-`exec_capabilities`
-  wedges, not just post-`init_exec`) plus an absolute hard settle timer from
-  start, and bounds `idleTimeoutMs` from broker (idle resets on WS activity).
+- **Pre-capabilities exec bounds and graceful close:** real-client exec arms a
+  pre-`init_exec` `startupTimer` capped at `min(timeoutSec, execStartTimeoutMs)`
+  (cleared once `init_exec` is sent) plus the overall timeout deadline at exec
+  invocation (covering `_mint` and pre-`exec_capabilities` wedges, not just
+  post-`init_exec`) and an absolute hard settle timer from start, and bounds
+  `idleTimeoutMs` from broker (idle resets on WS activity).
   `BrokerService.close()` is idempotent, sets `#closing`, aborts all active and
   reattach controllers, cancels queued capacity items, bounds the `#inFlight`
   drain to 75 ms so wedged tasks cannot hang shutdown, calls
   `capacity.releaseAll()` (no leaked capacity leases even when a `create()`
-  promise ignores abort), guards post-close store writes via `#storeClosed`,
-  and closes the store.
+  promise ignores abort), guards post-close store writes via `#storeClosed`
+  (destroying any late-resolving `create()` VM without writing to the closed
+  store), and closes the store.
 - **Reconciliation, open intents, and single-flight:**
   `reconcileShard()` single-flights per `(executionId, shardKey, attemptNumber)`
   and pins `attemptNumber` end-to-end; `#setShardOutcome` never overwrites an
@@ -240,8 +243,10 @@ attestation, the broker enforces a channel-trust boundary:
 - **Bounded `report_data` and fail-closed Playwright blob fallback:** only
   root-staged `/qaas/evidence` files feed `report_data` (never unstaged
   `/qaas/out` JSON), verified with before/after regular `statFile` checks;
-  `/qaas/out` fallback for legacy/adopted VMs is limited to `result.json`/
-  existence and artifact byte streaming with before/after stat checks.
+  real `RealSandboxHandle`s set `stagedEvidenceOnly = true` and never fall back
+  to `/qaas/out`, while the fake/legacy `/qaas/out` fallback is limited to
+  `result.json`/existence and artifact byte streaming with before/after stat
+  checks.
   `junit_xml` stores `{ present, size_bytes, sha256, tests, failures, errors,
   skipped }` summary only (`size_bytes`/`sha256` of full collected artifact,
   counts from up to 4 MiB staged prefix — works above 64 KiB). Blob fallback
@@ -330,8 +335,8 @@ and asserts at build time that no `*synthetic*` or `*test-only*` file exists in
 ## 8. Verification and Remaining Gates
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (97 offline tests passing:
-  53 prior + 44 round-4 regression tests in `remediation-r4.test.ts` and
+- `npm --workspace @qaas/sandbox-broker test` (100 offline tests passing:
+  53 prior + 47 round-4 regression tests in `remediation-r4.test.ts` and
   `real-client-r4.test.ts`).
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
   (35 passing: 32 AT-marked tests covering the 56 AT-004-01..05 cases plus 3

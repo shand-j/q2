@@ -59,6 +59,7 @@ export interface SandboxSessionInfo {
 
 export interface SandboxHandleLike {
   readonly id: string;
+  readonly stagedEvidenceOnly?: boolean;
   readonly status: SandboxStatus;
   readonly image: string | null;
   readonly region: string;
