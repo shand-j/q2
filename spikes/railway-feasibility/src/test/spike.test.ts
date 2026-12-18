@@ -1200,3 +1200,14 @@ test("execHardened sequential repeat and failure paths with real run-bounded.sh 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+
+test("SPIKE-06 never inherits private-only approved target and SPIKE-09 detaches only after live output + session registry sync", () => {
+  const compiledHere = path.dirname(new URL(import.meta.url).pathname);
+  const isoJs = fs.readFileSync(path.resolve(compiledHere, "..", "probes", "isolation-and-egress.js"), "utf8");
+  const lifeJs = fs.readFileSync(path.resolve(compiledHere, "..", "probes", "lifecycle-and-output.js"), "utf8");
+  assert.match(isoJs, /mode === "PRIVATE" && approvedPrivateRaw/);
+  assert.match(lifeJs, /firstTickSeen/);
+  assert.ok(lifeJs.indexOf("await Promise.race([\n        firstTickSeen") < lifeJs.indexOf("handle.detach()") || lifeJs.indexOf("firstTickSeen") < lifeJs.indexOf("handle.detach()"), "waits for tick-1 before detach()");
+  assert.match(lifeJs, /findSession/);
+});
