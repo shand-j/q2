@@ -12,7 +12,8 @@ import { classifyShardOutcome, validateRunSpecPolicy } from "../policy.js";
 import { runPreflight } from "../preflight.js";
 import { buildEgressAdversarialScript } from "../probes/isolation-and-egress.js";
 import { listAllSandboxesPaginated } from "../railway-api.js";
-import { waitForSandboxDestroyed } from "../sandbox-helpers.js";
+import { execHardened, waitForSandboxDestroyed } from "../sandbox-helpers.js";
+import type { Sandbox } from "railway";
 import { computeSuiteStatus } from "../suite-status.js";
 import { EXIT_CODES, SPIKE_IDS } from "../types.js";
 import type { CheckResult, RunSpecInput, SpikeId } from "../types.js";
@@ -604,4 +605,403 @@ test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, ti
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+
+test("platform-agent nft exemption emits a single skuid 0 rule after IPv4 metadata denies and before ULA/control/private denies", async () => {
+  const { template } = runnerAssetPaths();
+  const rendered = await renderEgressRuleset(template, {
+    allowedTcp: [{ host: "127.0.0.1", port: 8080 }],
+    deniedControlHosts: ["127.0.0.2"],
+    pinHosts: true,
+    preservePlatformAgent: true,
+  });
+  const skuidRules = rendered.ruleset.match(/meta skuid 0[^\n]*/g) ?? [];
+  assert.equal(skuidRules.length, 1, `expected exactly one skuid 0 rule, got: ${skuidRules.join(" | ")}`);
+  assert.doesNotMatch(rendered.ruleset, /ip6 daddr fd12::10[^\n]*accept/);
+  const idx = (needle: string) => rendered.ruleset.indexOf(needle);
+  const agentIdx = idx("meta skuid 0");
+  assert.ok(idx("ip daddr @metadata_exact_v4") >= 0 && agentIdx > idx("ip daddr @metadata_exact_v4"));
+  assert.ok(idx("ip daddr @metadata_cidr_v4") >= 0 && agentIdx > idx("ip daddr @metadata_cidr_v4"));
+  assert.ok(idx("ip6 daddr {") > agentIdx);
+  assert.ok(idx("ip daddr @denied_control_v4") > agentIdx);
+  assert.ok(idx("ip daddr @private_v4") > agentIdx);
+});
+
+test("bootstrap-runner.sh statically forbids direct /etc/hosts append, rw remounts, and unguarded scratch 0777 fallback", () => {
+  const { bootstrap } = runnerAssetPaths();
+  const src = fs.readFileSync(bootstrap, "utf8");
+  assert.doesNotMatch(src, />>\s*\/etc\/hosts/);
+  assert.doesNotMatch(src, />>\s*"?\$ETC_HOSTS/);
+  assert.doesNotMatch(src, /remount[^\n;|]*rw/);
+  assert.doesNotMatch(src, /chmod\s+0777/);
+  assert.match(src, /mount --bind "\$staged_hosts" "\$target_hosts"/);
+  assert.match(src, /stat -L -c '%d:%i'/);
+  assert.match(src, /mountpoint -q "\$SCRATCH_DIR"/);
+  assert.match(src, /"execId":"\$\{QAAS_EXEC_ID:-\}"/);
+});
+
+test("bootstrap-runner.sh repeat bootstrap stages hosts pins read-only, resolves before nft -f, preserves scratch 0700, and fails closed with 78", () => {
+  const { bootstrap } = runnerAssetPaths();
+  const src = fs.readFileSync(bootstrap, "utf8");
+  // Guard so pre-fix red runs fail here instead of executing legacy /etc/hosts writes on the host.
+  assert.match(src, /QAAS_ETC_HOSTS_PATH/);
+  assert.match(src, /hosts\.staged/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-bootstrap-repeat-"));
+  try {
+    const stubBin = path.join(tmp, "bin");
+    const etcDir = path.join(tmp, "etc");
+    const runDir = path.join(tmp, "run", "qaas");
+    const stateDir = path.join(tmp, "state");
+    const etcHosts = path.join(etcDir, "hosts");
+    const stagedHosts = path.join(runDir, "hosts.staged");
+    const pinFile = path.join(tmp, "hosts.pin");
+    const dnsFile = path.join(tmp, "dns.map");
+    const rulesetPath = path.join(tmp, "egress.nft");
+    const scratchDir = path.join(runDir, "scratch");
+    const workDir = path.join(runDir, "out");
+    const eventsFile = path.join(stateDir, "events.log");
+    const payloadLog = path.join(stateDir, "payload.log");
+    for (const d of [stubBin, etcDir, runDir, stateDir]) fs.mkdirSync(d, { recursive: true });
+    for (const f of [eventsFile, path.join(stateDir, "mounts"), path.join(stateDir, "elements"), payloadLog]) {
+      fs.writeFileSync(f, "");
+    }
+    fs.writeFileSync(etcHosts, "127.0.0.1 localhost\n");
+    fs.chmodSync(etcHosts, 0o444);
+    fs.writeFileSync(pinFile, "203.0.113.10 registry-1.docker.io\n203.0.113.10 registry-1.docker.io\n");
+    fs.writeFileSync(dnsFile, "10.10.0.11 svc-one.internal\n10.10.0.22 svc-two.internal\n");
+    fs.writeFileSync(rulesetPath, "table inet qaas_egress { chain output { type filter hook output priority filter; policy drop; } }\n");
+
+    const writeStub = (name: string, body: string) => {
+      const p = path.join(stubBin, name);
+      fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      fs.chmodSync(p, 0o755);
+    };
+
+    writeStub("id", 'if [ "${1:-}" = "-u" ]; then echo 0; exit 0; fi\nexit 0');
+    writeStub("chown", "exit 0");
+    writeStub("sysctl", "exit 0");
+    writeStub("mountpoint", 'for target; do :; done\ngrep -qxF "$target" "$STATE_DIR/mounts" 2>/dev/null');
+    writeStub("mount", [
+      "for last; do :; done",
+      'case "$*" in',
+      '  *remount*rw*) echo "RW_ATTEMPT $*" >> "$STATE_DIR/events.log"; exit 1 ;;',
+      "esac",
+      'case " $* " in',
+      '  *" --bind "*)',
+      "    src=$2; dst=$3",
+      '    if [ "${FAIL_BIND:-0}" = "1" ]; then echo "BIND_FAIL $src $dst" >> "$STATE_DIR/events.log"; exit 1; fi',
+      '    echo "BIND $src $dst" >> "$STATE_DIR/events.log"',
+      '    echo "$dst" >> "$STATE_DIR/mounts"',
+      '    rm -f "$dst" && ln -s "$src" "$dst"',
+      "    exit $?",
+      "    ;;",
+      '  *" --rbind "*) echo "RBIND $2" >> "$STATE_DIR/events.log"; echo "$2" >> "$STATE_DIR/mounts"; exit 0 ;;',
+      '  *" -t tmpfs "*) echo "TMPFS $last" >> "$STATE_DIR/events.log"; echo "$last" >> "$STATE_DIR/mounts"; exit 0 ;;',
+      '  *" remount,bind,ro "*) echo "RO $last" >> "$STATE_DIR/events.log"; echo "$last" >> "$STATE_DIR/mounts"; exit 0 ;;',
+      "esac",
+      'echo "MOUNT_OTHER $*" >> "$STATE_DIR/events.log"',
+      "exit 0",
+    ].join("\n"));
+    writeStub("nft", [
+      'cmd=${1:-}',
+      'if [ "$cmd" = "-f" ] && [ "${2:-}" = "-" ]; then',
+      '  cat > /dev/null',
+      '  echo "NFT_LOAD_STDIN" >> "$STATE_DIR/events.log"',
+      '  if [ "${NFT_FAIL_STDIN:-0}" = "1" ]; then exit 1; fi',
+      '  : > "$STATE_DIR/elements"',
+      "  exit 0",
+      "fi",
+      'if [ "$cmd" = "-c" ]; then echo "NFT_CHECK $*" >> "$STATE_DIR/events.log"; exit 0; fi',
+      'if [ "$cmd" = "-f" ]; then',
+      '  echo "NFT_LOAD $2" >> "$STATE_DIR/events.log"',
+      '  if [ "${NFT_FAIL_LOAD:-0}" = "1" ]; then exit 1; fi',
+      '  [ -f "$2" ] || exit 1',
+      '  : > "$STATE_DIR/elements"',
+      "  exit 0",
+      "fi",
+      'if [ "$cmd" = "add" ] && [ "${2:-}" = "element" ]; then',
+      "  elem=$(printf '%s\\n' \"${6:-}\" | awk '{print $2 \":\" $4}')",
+      '  echo "NFT_ADD $elem" >> "$STATE_DIR/events.log"',
+      '  if grep -qxF "$elem" "$STATE_DIR/elements" 2>/dev/null; then exit 1; fi',
+      '  printf "%s\\n" "$elem" >> "$STATE_DIR/elements"',
+      "  exit 0",
+      "fi",
+      'if [ "$cmd" = "get" ] && [ "${2:-}" = "element" ]; then',
+      "  elem=$(printf '%s\\n' \"${6:-}\" | awk '{print $2 \":\" $4}')",
+      '  grep -qxF "$elem" "$STATE_DIR/elements" 2>/dev/null',
+      "  exit $?",
+      "fi",
+      'if [ "$cmd" = "-n" ]; then',
+      '  echo "NFT_LIST" >> "$STATE_DIR/events.log"',
+      "  echo 'table inet qaas_egress { chain output { type filter hook output priority filter; policy drop; } }'",
+      "  exit 0",
+      "fi",
+      'echo "NFT_OTHER $*" >> "$STATE_DIR/events.log"',
+      "exit 0",
+    ].join("\n"));
+    writeStub("getent", [
+      'if [ "${1:-}" != "ahostsv4" ]; then exit 2; fi',
+      'host=${2:-}',
+      'echo "GETENT $host" >> "$STATE_DIR/events.log"',
+      'hosts_file="${QAAS_ETC_HOSTS_PATH:-/etc/hosts}"',
+      'if awk -v h="$host" \'$2 == h && $1 ~ /^[0-9.]+$/ {print $1 " STREAM " $2; found=1} END {exit !found}\' "$hosts_file" 2>/dev/null; then exit 0; fi',
+      'if [ -n "${FAKE_DNS_FILE:-}" ] && [ -f "$FAKE_DNS_FILE" ]; then',
+      '  if awk -v h="$host" \'$2 == h {print $1 " STREAM " $2; found=1} END {exit !found}\' "$FAKE_DNS_FILE" 2>/dev/null; then exit 0; fi',
+      "fi",
+      "exit 2",
+    ].join("\n"));
+    writeStub("setpriv", [
+      'echo "SETPRIV $*" >> "$STATE_DIR/events.log"',
+      "while [ $# -gt 0 ]; do",
+      '  case "$1" in --*) shift ;; *) break ;; esac',
+      "done",
+      'exec "$@"',
+    ].join("\n"));
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${stubBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      STATE_DIR: stateDir,
+      QAAS_ETC_HOSTS_PATH: etcHosts,
+      QAAS_RUN_DIR: runDir,
+      QAAS_WORK_DIR: workDir,
+      QAAS_SCRATCH_DIR: scratchDir,
+      QAAS_EGRESS_RULESET_PATH: rulesetPath,
+      QAAS_HOSTS_PIN_FILE: pinFile,
+      QAAS_READONLY_PATHS: etcDir,
+      QAAS_ALLOW_UNRESTRICTED_USERNS: "1",
+      QAAS_NETWORK_MODE: "ISOLATED",
+      FAKE_DNS_FILE: dnsFile,
+    };
+
+    const runBootstrap = (extraEnv: Record<string, string>, execId: string) =>
+      spawnSync("sh", [bootstrap, "sh", "-c", 'echo PAYLOAD_OK; echo "ran-$QAAS_EXEC_ID" >> "$STATE_DIR/payload.log"'], {
+        env: { ...baseEnv, ...extraEnv, QAAS_EXEC_ID: execId },
+        encoding: "utf8",
+      });
+    const events = () => fs.readFileSync(eventsFile, "utf8").split("\n").filter(Boolean);
+    const hostsLines = () => fs.readFileSync(etcHosts, "utf8").split("\n").filter((l) => l.trim().length > 0);
+    const countOccurrences = (lines: string[], needle: string) => lines.filter((l) => l === needle).length;
+    const assertUniqueLines = (label: string) => {
+      const lines = hostsLines();
+      assert.equal(lines.length, new Set(lines).size, `${label}: duplicate lines in /etc/hosts: ${lines.join(" | ")}`);
+    };
+
+    const r1 = runBootstrap({ QAAS_BOOTSTRAP_ALLOW_TCP: "svc-one.internal:8080" }, "exec-1");
+    assert.equal(r1.status, 0, `run1 stderr: ${r1.stderr}`);
+    const iso1 = JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(iso1.execId, "exec-1");
+    assert.ok(String(iso1.readonlyVerified).split(/\s+/).includes(etcDir));
+    assert.equal(countOccurrences(hostsLines(), "10.10.0.11 svc-one.internal"), 1);
+    assert.equal(countOccurrences(hostsLines(), "203.0.113.10 registry-1.docker.io"), 1);
+    assertUniqueLines("run1");
+    assert.equal(fs.statSync(stagedHosts).mode & 0o777, 0o644);
+    assert.equal(fs.statSync(scratchDir).mode & 0o777, 0o700);
+    assert.ok(fs.readFileSync(path.join(stateDir, "elements"), "utf8").includes("10.10.0.11:8080"));
+    const ev1 = events();
+    const getent1Idx = ev1.indexOf("GETENT svc-one.internal");
+    const nftLoad1Idx = ev1.findIndex((l) => l.startsWith("NFT_LOAD "));
+    assert.ok(getent1Idx >= 0 && nftLoad1Idx > getent1Idx, `run1 getent (${getent1Idx}) must precede nft -f (${nftLoad1Idx})`);
+    assert.ok(ev1.includes(`RO ${etcHosts}`), "run1 remounted /etc/hosts bind read-only");
+    assert.ok(ev1.includes(`RO ${etcDir}`), "run1 remounted /etc read-only");
+
+    const evBefore2 = ev1.length;
+    const r2 = runBootstrap({ QAAS_BOOTSTRAP_ALLOW_TCP: "svc-two.internal:9090" }, "exec-2");
+    assert.equal(r2.status, 0, `run2 (repeat on read-only /etc/hosts with new allow target) stderr: ${r2.stderr}`);
+    const iso2 = JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(iso2.execId, "exec-2");
+    assert.equal(countOccurrences(hostsLines(), "10.10.0.11 svc-one.internal"), 1);
+    assert.equal(countOccurrences(hostsLines(), "10.10.0.22 svc-two.internal"), 1);
+    assert.equal(countOccurrences(hostsLines(), "203.0.113.10 registry-1.docker.io"), 1);
+    assertUniqueLines("run2");
+    assert.equal(fs.statSync(stagedHosts).mode & 0o777, 0o644);
+    assert.equal(fs.statSync(scratchDir).mode & 0o777, 0o700);
+    assert.ok(fs.readFileSync(path.join(stateDir, "elements"), "utf8").includes("10.10.0.22:9090"));
+    const allEv = events();
+    assert.equal(allEv.filter((l) => l.startsWith("TMPFS ")).length, 1, "scratch tmpfs mounted exactly once across repeat bootstrap");
+    assert.equal(allEv.filter((l) => l.startsWith("BIND ")).length, 1, "staged hosts bind-mounted once and reused via device:inode match");
+    assert.equal(allEv.filter((l) => l.startsWith("RW_ATTEMPT")).length, 0, "no read-write remount attempted");
+    const ev2 = allEv.slice(evBefore2);
+    const getent2Idx = ev2.indexOf("GETENT svc-two.internal");
+    const nftLoad2Idx = ev2.findIndex((l) => l.startsWith("NFT_LOAD "));
+    assert.ok(getent2Idx >= 0 && nftLoad2Idx > getent2Idx, `run2 getent (${getent2Idx}) must precede nft -f (${nftLoad2Idx})`);
+    assert.ok(ev2.includes(`RO ${etcHosts}`), "run2 kept /etc/hosts read-only");
+
+    // DNS completely unavailable: already-pinned target still resolves from staged /etc/hosts before nft -f.
+    fs.writeFileSync(dnsFile, "");
+    const r3 = runBootstrap({ QAAS_BOOTSTRAP_ALLOW_TCP: "svc-one.internal:8080" }, "exec-3");
+    assert.equal(r3.status, 0, `run3 (pinned resolution with no DNS) stderr: ${r3.stderr}`);
+    assert.ok(fs.readFileSync(path.join(stateDir, "elements"), "utf8").includes("10.10.0.11:8080"));
+    assertUniqueLines("run3");
+    assert.equal(fs.readFileSync(payloadLog, "utf8").trim().split("\n").length, 3);
+
+    // Unresolvable new target on repeat bootstrap fails closed with 78 and never runs payload or overwrites isolation.json.
+    const r4 = runBootstrap({ QAAS_BOOTSTRAP_ALLOW_TCP: "unresolvable.invalid:8080" }, "exec-4");
+    assert.equal(r4.status, 78, `expected exit 78 on resolution failure, got ${r4.status}: ${r4.stderr}`);
+    assert.match(r4.stderr, /FAIL_CLOSED/);
+    const isoAfterFail = JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(isoAfterFail.execId, "exec-3", "failed bootstrap must not write fresh isolation.json execId");
+    assert.equal(fs.readFileSync(payloadLog, "utf8").trim().split("\n").length, 3, "payload never ran on failed bootstrap");
+
+    // Fresh bind failure also fails closed with 78 rather than bare set -e exit 2.
+    const etcDir2 = path.join(tmp, "etc-fail");
+    const runDir2 = path.join(tmp, "run-fail", "qaas");
+    fs.mkdirSync(etcDir2);
+    fs.writeFileSync(path.join(etcDir2, "hosts"), "127.0.0.1 localhost\n");
+    const r5 = runBootstrap({
+      QAAS_ETC_HOSTS_PATH: path.join(etcDir2, "hosts"),
+      QAAS_RUN_DIR: runDir2,
+      QAAS_WORK_DIR: path.join(runDir2, "out"),
+      QAAS_SCRATCH_DIR: path.join(runDir2, "scratch"),
+      QAAS_READONLY_PATHS: etcDir2,
+      FAIL_BIND: "1",
+      QAAS_BOOTSTRAP_ALLOW_TCP: "svc-two.internal:9090",
+    }, "exec-5");
+    assert.equal(r5.status, 78, `expected exit 78 on bind failure, got ${r5.status}: ${r5.stderr}`);
+    assert.match(r5.stderr, /FAIL_CLOSED/);
+
+    // Counters-only fallback path (nft -f - fails) still succeeds and stages hosts pins.
+    const r6 = runBootstrap({ NFT_FAIL_STDIN: "1", QAAS_BOOTSTRAP_ALLOW_TCP: "svc-two.internal:9090" }, "exec-6");
+    assert.equal(r6.status, 0, `run6 (counters-only fallback) stderr: ${r6.stderr}`);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(runDir, "isolation.json"), "utf8")).execId, "exec-6");
+    assert.equal(countOccurrences(hostsLines(), "10.10.0.22 svc-two.internal"), 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("execHardened never returns stale result.json on bootstrap failure and verifies per-exec execId freshness", async () => {
+  const store = new Map<string, string>();
+  const execEnvs: Array<Record<string, string>> = [];
+  const removed: string[] = [];
+  type ExecReply = { exitCode: number | null; stdout?: string; stderr?: string; timedOut?: boolean };
+  let handler: (env: Record<string, string>) => ExecReply = () => ({ exitCode: 0 });
+
+  const mockSandbox = {
+    exec: async (_command: string, options: { env?: Record<string, string> } = {}) => {
+      const env = { ...(options.env ?? {}) };
+      execEnvs.push(env);
+      const r = handler(env);
+      return { exitCode: r.exitCode, stdout: r.stdout ?? "", stderr: r.stderr ?? "", timedOut: r.timedOut ?? false, truncated: false };
+    },
+    files: {
+      read: async (p: string) => {
+        if (!store.has(p)) throw new Error(`ENOENT: ${p}`);
+        return store.get(p)!;
+      },
+      stat: async (p: string) => ({
+        name: p.split("/").pop() ?? "",
+        size: Buffer.byteLength(store.get(p) ?? ""),
+        mode: 0o644,
+        isDir: false,
+        modTime: new Date().toISOString(),
+      }),
+      remove: async (p: string) => {
+        removed.push(p);
+        store.delete(p);
+      },
+    },
+  } as unknown as Sandbox;
+
+  const writeFresh = (
+    env: Record<string, string>,
+    exitCode: number,
+    stdoutText: string,
+    opts: { omitResult?: boolean; resultExecId?: string; isolationExecId?: string } = {},
+  ) => {
+    const execId = env.QAAS_EXEC_ID ?? "";
+    const resultPath = env.QAAS_RESULT_PATH || "/run/qaas/out/result.json";
+    if (!opts.omitResult) {
+      store.set(resultPath, JSON.stringify({
+        execId: opts.resultExecId ?? execId,
+        exitCode,
+        timedOut: false,
+        truncated: false,
+        uid: 10001,
+      }));
+    }
+    store.set("/run/qaas/isolation.json", JSON.stringify({
+      execId: opts.isolationExecId ?? execId,
+      bootstrapUid: 0,
+      runnerUid: 10001,
+    }));
+    store.set("/run/qaas/out/stdout.captured", stdoutText);
+    store.set("/run/qaas/out/stderr.captured", "");
+    store.set("/run/qaas/out/stdout.full", stdoutText);
+    store.set("/run/qaas/out/stderr.full", "");
+  };
+
+  // 1. First exec succeeds and leaves legacy /run/qaas/out/result.json (exitCode: 0) behind on rootfs.
+  handler = (env) => {
+    writeFresh(env, 0, "");
+    store.set("/run/qaas/out/result.json", JSON.stringify({ exitCode: 0, timedOut: false, truncated: false, uid: 10001 }));
+    return { exitCode: 0 };
+  };
+  const first = await execHardened(mockSandbox, ["true"]);
+  assert.equal(first.exitCode, 0);
+
+  // 2. Second exec bootstrap aborts at read-only /etc/hosts write (raw.exitCode=2), leaving prior result.json on disk.
+  handler = () => ({ exitCode: 2, stderr: "/run/qaas/bootstrap-runner.sh: 88: cannot create /etc/hosts: Read-only file system" });
+  await assert.rejects(
+    execHardened(mockSandbox, ["sh", "-c", "echo unreachable"], { env: { QAAS_BOOTSTRAP_ALLOW_TCP: "peer.railway.internal:8080" } }),
+    /fresh|execId|bootstrap|exitCode=2/i,
+  );
+
+  // 3. Second exec bootstrap fails closed (raw.exitCode=78) leaving prior result.json on disk.
+  handler = () => ({ exitCode: 78, stderr: "bootstrap-runner: FAIL_CLOSED: could not resolve bootstrap-allowed host" });
+  await assert.rejects(
+    execHardened(mockSandbox, ["true"], { env: { QAAS_BOOTSTRAP_ALLOW_TCP: "unresolvable.invalid:443" } }),
+    /fresh|execId|bootstrap|exitCode=78/i,
+  );
+
+  // 4. Valid second exec with matching fresh execId and per-exec result path succeeds and is not stale.
+  const envsBefore4 = execEnvs.length;
+  handler = (env) => {
+    writeFresh(env, 0, "SECOND_FRESH_STDOUT\n");
+    return { exitCode: 0 };
+  };
+  const second = await execHardened(mockSandbox, ["true"], { env: { QAAS_BOOTSTRAP_ALLOW_TCP: "peer.railway.internal:8080" } });
+  assert.equal(second.exitCode, 0);
+  assert.equal(second.stdout, "SECOND_FRESH_STDOUT\n");
+  const env1 = execEnvs[0]!;
+  const env4 = execEnvs[envsBefore4]!;
+  assert.ok(env1.QAAS_EXEC_ID && env4.QAAS_EXEC_ID, "execHardened must pass QAAS_EXEC_ID to bootstrap");
+  assert.notEqual(env1.QAAS_EXEC_ID, env4.QAAS_EXEC_ID, "each execHardened call gets a unique QAAS_EXEC_ID");
+  assert.ok(env4.QAAS_RESULT_PATH && env4.QAAS_RESULT_PATH !== "/run/qaas/out/result.json", "uses per-exec QAAS_RESULT_PATH");
+  assert.notEqual(env4.QAAS_RESULT_PATH, env1.QAAS_RESULT_PATH);
+  assert.equal(second.result.execId, env4.QAAS_EXEC_ID);
+  assert.equal(second.isolation.execId, env4.QAAS_EXEC_ID);
+
+  // 5. Legitimate non-zero payload exit (42) with fresh matching result and isolation still returns exitCode 42.
+  handler = (env) => {
+    writeFresh(env, 42, "");
+    return { exitCode: 42 };
+  };
+  const exit42 = await execHardened(mockSandbox, ["sh", "-c", "exit 42"]);
+  assert.equal(exit42.exitCode, 42);
+
+  // 6. Non-zero raw exit with missing fresh result file throws.
+  handler = (env) => {
+    writeFresh(env, 0, "", { omitResult: true });
+    return { exitCode: 71, stderr: "seccomp-exec failed" };
+  };
+  await assert.rejects(execHardened(mockSandbox, ["true"]), /fresh|result/i);
+
+  // 7. Non-zero raw exit with mismatched result execId throws.
+  handler = (env) => {
+    writeFresh(env, 78, "", { resultExecId: "wrong-result-id" });
+    return { exitCode: 78, stderr: "bootstrap failed" };
+  };
+  await assert.rejects(execHardened(mockSandbox, ["true"]), /execId|mismatch/i);
+
+  // 8. Exit 0 with stale/mismatched isolation execId (bootstrap never dropped privileges for this exec) also throws.
+  handler = (env) => {
+    writeFresh(env, 0, "STALE_STDOUT", { isolationExecId: "stale-isolation-id" });
+    return { exitCode: 0 };
+  };
+  await assert.rejects(execHardened(mockSandbox, ["true"]), /isolation|execId/i);
+
+  assert.ok(removed.some((p) => p.includes("result-")), "per-exec result file cleaned up after read");
 });
