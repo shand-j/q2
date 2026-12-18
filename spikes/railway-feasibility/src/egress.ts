@@ -140,11 +140,13 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
   const platformAgentExemption = policy.preservePlatformAgent
     ? [
         "",
-        "        # Railway microVM core agent (rlwy-init, uid=0 in init_user_ns) health/control channel.",
+        "        # Railway microVM core agent (rlwy-init, uid=0 in init_user_ns) health/control/DNS channel.",
         "        # Mirrors Railway's built-in railway_idle \"core\" exemption; guest cgroupv2 path lookup is unavailable.",
-        "        # Untrusted runner is uid=10001 with no_new_privs and max_user_namespaces=0, so it never matches skuid=0.",
+        "        # Scope: placed AFTER IPv4 metadata denies but BEFORE IPv6 ULA (fc00::/7, incl. fd00:ec2::254 and fd12::10),",
+        "        # Railway control-plane, and private_v4 denies — so uid=0 on eth0 (rlwy-init AND raw sandbox.exec()) bypasses",
+        "        # those later denies. Untrusted payloads must never run as raw uid=0 exec; bootstrap-runner.sh + setpriv",
+        "        # runs them as uid=10001 with no_new_privs and max_user_namespaces=0, so uid=10001 never matches skuid=0.",
         "        meta skuid 0 oifname \"eth0\" counter accept comment \"railway core init (rlwy-init)\"",
-        "        meta skuid 0 oifname \"eth0\" ip6 daddr fd12::10 counter accept comment \"railway host services\"",
         "",
       ].join("\n")
     : "";

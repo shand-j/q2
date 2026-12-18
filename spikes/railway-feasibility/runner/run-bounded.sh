@@ -25,6 +25,7 @@ fi
 KILL_AFTER_MS=$(awk -v s="$KILL_AFTER_SEC" 'BEGIN { if (s ~ /^[0-9]+([.][0-9]+)?$/) printf "%d", s * 1000; else print 5000 }')
 
 mkdir -p "$WORK_DIR" "$SCRATCH_DIR" || { echo "run-bounded: cannot create $WORK_DIR or $SCRATCH_DIR" >&2; exit 70; }
+rm -f "$RESULT_PATH" "$WORK_DIR"/result-*.json "$WORK_DIR/stdout.captured" "$WORK_DIR/stderr.captured" 2>/dev/null || true
 FIFO_OUT="$SCRATCH_DIR/.stdout.raw.fifo"
 FIFO_ERR="$SCRATCH_DIR/.stderr.raw.fifo"
 FIFO_OUT_FULL="$SCRATCH_DIR/.stdout.full.fifo"
@@ -244,7 +245,7 @@ write_result() {
   rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" "$TIMEOUT_FLAG" 2>/dev/null || true
 
   cat > "$RESULT_PATH" 2>/dev/null <<EOF
-{"exitCode":$CHILD_RC,"timedOut":$([ "$TIMED_OUT" -eq 1 ] && echo true || echo false),"cancelled":$([ "$CANCELLED" -eq 1 ] && echo true || echo false),"truncated":$([ "$TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutTruncated":$([ "$TRUNCATED_OUT" -eq 1 ] && echo true || echo false),"stderrTruncated":$([ "$TRUNCATED_ERR" -eq 1 ] && echo true || echo false),"artifactTruncated":$([ "$ARTIFACT_TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutCapturedBytes":$STDOUT_CAPTURED_BYTES,"stderrCapturedBytes":$STDERR_CAPTURED_BYTES,"stdoutHeadBytes":$STDOUT_HEAD_BYTES,"stderrHeadBytes":$STDERR_HEAD_BYTES,"stdoutFullBytes":$STDOUT_FULL_BYTES,"stderrFullBytes":$STDERR_FULL_BYTES,"durationMs":$DURATION_MS,"uid":$UID_NOW,"noNewPrivs":"$NO_NEW_PRIVS","capEff":"$CAP_EFF","capBnd":"$CAP_BND"}
+{"execId":"${QAAS_EXEC_ID:-}","exitCode":$CHILD_RC,"timedOut":$([ "$TIMED_OUT" -eq 1 ] && echo true || echo false),"cancelled":$([ "$CANCELLED" -eq 1 ] && echo true || echo false),"truncated":$([ "$TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutTruncated":$([ "$TRUNCATED_OUT" -eq 1 ] && echo true || echo false),"stderrTruncated":$([ "$TRUNCATED_ERR" -eq 1 ] && echo true || echo false),"artifactTruncated":$([ "$ARTIFACT_TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutCapturedBytes":$STDOUT_CAPTURED_BYTES,"stderrCapturedBytes":$STDERR_CAPTURED_BYTES,"stdoutHeadBytes":$STDOUT_HEAD_BYTES,"stderrHeadBytes":$STDERR_HEAD_BYTES,"stdoutFullBytes":$STDOUT_FULL_BYTES,"stderrFullBytes":$STDERR_FULL_BYTES,"durationMs":$DURATION_MS,"uid":$UID_NOW,"noNewPrivs":"$NO_NEW_PRIVS","capEff":"$CAP_EFF","capBnd":"$CAP_BND"}
 EOF
 }
 

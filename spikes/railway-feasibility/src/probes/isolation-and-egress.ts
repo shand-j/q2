@@ -333,6 +333,12 @@ export async function runSpike05(ctx: ProbeContext): Promise<CheckResult> {
       const end = dump.stdout.indexOf(endMarker, from);
       return dump.stdout.slice(from, end < 0 ? undefined : end);
     };
+    const sectionMarkers = ["--- runner env names ---", "--- pid1 env names ---", "--- credential paths ---"] as const;
+    const markerOffsets = sectionMarkers.map((m) => dump.stdout.indexOf(m));
+    const markersOrdered =
+      markerOffsets.every((o) => o >= 0) &&
+      markerOffsets[0]! < markerOffsets[1]! &&
+      markerOffsets[1]! < markerOffsets[2]!;
     const runnerEnvBlock = section("--- runner env names ---", "--- pid1 env names ---");
     const pid1EnvBlock = section("--- pid1 env names ---", "--- credential paths ---");
     const credentialPathsBlock = section("--- credential paths ---", "\u0000");
@@ -360,6 +366,8 @@ export async function runSpike05(ctx: ProbeContext): Promise<CheckResult> {
     measurements.platformMetadataNames = envNames.filter((n) => nonSecretRailwayMetadata.has(n));
     measurements.hostSecretValuesChecked = hostSecretValues.length;
     assertions.push(
+      { name: "env dump hardened exec exited 0", ok: dump.exitCode === 0, expected: 0, actual: dump.exitCode },
+      { name: "env dump printed all section start markers in order", ok: markersOrdered, expected: [...sectionMarkers], actual: markerOffsets },
       { name: "host has credential env vars to test exclusion against", ok: hostSecretKeys.length > 0 || ctx.client.token.length > 0, expected: ">= 1 host credential", actual: hostSecretKeys.length },
       { name: "no platform/cloud/SSH/token credential env vars inside runner or PID 1", ok: leakedNames.length === 0, expected: [], actual: leakedNames },
       { name: "no host credential values (including Railway token) appear anywhere in sandbox output", ok: leakedValues.length === 0, expected: "0 leaked secret values", actual: leakedValues.length },

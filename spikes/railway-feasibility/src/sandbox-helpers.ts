@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { Sandbox, SandboxNotFoundError } from "railway";
 import type { CreateOptions, ExecOptions, ExecResult, SandboxNetworkIsolation, SandboxResources } from "railway";
@@ -152,12 +153,19 @@ export async function execHardened(
     exec?: ExecOptions;
   } = {},
 ): Promise<HardenedExecResult> {
+  const execId = randomUUID();
+  const workDir = (opts.env?.QAAS_WORK_DIR?.trim() || "/run/qaas/out").replace(/\/+$/, "");
+  const runDir = (opts.env?.QAAS_RUN_DIR?.trim() || "/run/qaas").replace(/\/+$/, "");
+  const resultPath = `${workDir}/result-${execId}.json`;
+  const isolationPath = `${runDir}/isolation.json`;
   const qaasEnv: Record<string, string> = {
     QAAS_TIMEOUT_SEC: String(opts.timeoutSec ?? 60),
     QAAS_KILL_AFTER_SEC: String(opts.killAfterSec ?? 5),
     QAAS_MAX_OUTPUT_BYTES: String(opts.maxOutputBytes ?? 65_536),
     QAAS_HOSTS_PIN_FILE: "/run/qaas/hosts.pin",
     ...(opts.env ?? {}),
+    QAAS_EXEC_ID: execId,
+    QAAS_RESULT_PATH: resultPath,
   };
   const quoted = argv.map(shellQuote).join(" ");
   const command = `sh /run/qaas/bootstrap-runner.sh sh /run/qaas/run-bounded.sh ${quoted}`;
@@ -166,8 +174,13 @@ export async function execHardened(
   const raw = await sandbox.exec(command, {
     timeoutSec: (opts.timeoutSec ?? 60) + (opts.killAfterSec ?? 5) + 15,
     maxOutputBytes: opts.maxOutputBytes ?? 65_536,
-    env: qaasEnv,
     ...(opts.exec ?? {}),
+    env: {
+      ...qaasEnv,
+      ...(opts.exec?.env ?? {}),
+      QAAS_EXEC_ID: execId,
+      QAAS_RESULT_PATH: resultPath,
+    },
   });
   const durationMs = Math.round(performance.now() - start);
 
@@ -178,36 +191,77 @@ export async function execHardened(
       return null;
     }
   };
-  const resultText = await readOptional("/run/qaas/out/result.json");
-  const isolationText = await readOptional("/run/qaas/isolation.json");
-  if (resultText === null || isolationText === null) {
-    const missing = [resultText === null ? "/run/qaas/out/result.json" : null, isolationText === null ? "/run/qaas/isolation.json" : null].filter(Boolean).join(", ");
-    const stderrTail = raw.stderr.trim().slice(-600);
-    throw new Error(
-      `Hardened exec did not produce ${missing} (exitCode=${raw.exitCode}, timedOut=${raw.timedOut})${stderrTail ? `: ${stderrTail}` : ""}`,
-    );
-  }
-  const result = JSON.parse(resultText) as Record<string, unknown>;
-  const isolation = JSON.parse(isolationText) as Record<string, unknown>;
-  const stdout = await sandbox.files.read("/run/qaas/out/stdout.captured");
-  const stderr = await sandbox.files.read("/run/qaas/out/stderr.captured");
-  const stdoutStat = await sandbox.files.stat("/run/qaas/out/stdout.full");
-  const stderrStat = await sandbox.files.stat("/run/qaas/out/stderr.full");
-  trackBytes(sandbox, "bytesIn", Buffer.byteLength(resultText) + Buffer.byteLength(isolationText) + Buffer.byteLength(stdout) + Buffer.byteLength(stderr) + Buffer.byteLength(raw.stdout) + Buffer.byteLength(raw.stderr));
-
-  return {
-    exitCode: typeof result.exitCode === "number" ? result.exitCode : raw.exitCode,
-    timedOut: result.timedOut === true,
-    truncated: result.truncated === true,
-    durationMs,
-    stdout,
-    stderr,
-    fullStdoutBytes: stdoutStat.size,
-    fullStderrBytes: stderrStat.size,
-    result,
-    isolation,
-    raw,
+  const removeQuietly = async (path: string): Promise<void> => {
+    try {
+      if (typeof sandbox.files.remove === "function") await sandbox.files.remove(path);
+    } catch {
+      // Best-effort removal of per-exec supervisor bookkeeping on rootfs.
+    }
   };
+
+  try {
+    const [resultText, isolationText] = await Promise.all([readOptional(resultPath), readOptional(isolationPath)]);
+    const stderrTail = raw.stderr.trim().slice(-600);
+    const context = `(raw.exitCode=${raw.exitCode}, raw.timedOut=${raw.timedOut})${stderrTail ? `: ${stderrTail}` : ""}`;
+
+    if (resultText === null) {
+      throw new Error(
+        `Hardened exec failed to produce fresh result.json for execId=${execId} at ${resultPath}; bootstrap or pre-run-bounded.sh stage failed before payload completion${context}`,
+      );
+    }
+    if (isolationText === null) {
+      throw new Error(`Hardened exec did not produce fresh ${isolationPath} for execId=${execId}${context}`);
+    }
+
+    let result: Record<string, unknown>;
+    let isolation: Record<string, unknown>;
+    try {
+      result = JSON.parse(resultText) as Record<string, unknown>;
+    } catch {
+      throw new Error(`Hardened exec fresh result at ${resultPath} is not valid JSON for execId=${execId}${context}`);
+    }
+    try {
+      isolation = JSON.parse(isolationText) as Record<string, unknown>;
+    } catch {
+      throw new Error(`Hardened exec isolation file ${isolationPath} is not valid JSON for execId=${execId}${context}`);
+    }
+
+    if (result.execId !== execId) {
+      throw new Error(
+        `Hardened exec result execId mismatch (expected ${execId}, got ${String(result.execId)}) — refusing stale or foreign result.json${context}`,
+      );
+    }
+    if (isolation.execId !== execId) {
+      throw new Error(
+        `Hardened exec isolation execId mismatch (expected ${execId}, got ${String(isolation.execId)}) — bootstrap did not complete privilege drop for this exec${context}`,
+      );
+    }
+    if (typeof result.exitCode !== "number" || !Number.isFinite(result.exitCode)) {
+      throw new Error(`Hardened exec fresh result.json for execId=${execId} has non-numeric exitCode (${String(result.exitCode)})${context}`);
+    }
+
+    const stdout = await sandbox.files.read(`${workDir}/stdout.captured`);
+    const stderr = await sandbox.files.read(`${workDir}/stderr.captured`);
+    const stdoutStat = await sandbox.files.stat(`${workDir}/stdout.full`);
+    const stderrStat = await sandbox.files.stat(`${workDir}/stderr.full`);
+    trackBytes(sandbox, "bytesIn", Buffer.byteLength(resultText) + Buffer.byteLength(isolationText) + Buffer.byteLength(stdout) + Buffer.byteLength(stderr) + Buffer.byteLength(raw.stdout) + Buffer.byteLength(raw.stderr));
+
+    return {
+      exitCode: result.exitCode,
+      timedOut: result.timedOut === true,
+      truncated: result.truncated === true,
+      durationMs,
+      stdout,
+      stderr,
+      fullStdoutBytes: stdoutStat.size,
+      fullStderrBytes: stderrStat.size,
+      result,
+      isolation,
+      raw,
+    };
+  } finally {
+    await removeQuietly(resultPath);
+  }
 }
 
 export async function destroyTracked(
