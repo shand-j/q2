@@ -14,6 +14,7 @@ export interface EgressPolicy {
   deniedControlHosts: string[];
   pinHosts: boolean;
   enableNftLog?: boolean;
+  preservePlatformAgent?: boolean;
 }
 
 export interface RenderedEgress {
@@ -136,7 +137,19 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
 
   const template = fs.readFileSync(templatePath, "utf8");
   const logStmt = (prefix: string): string => (policy.enableNftLog ? `log prefix "${prefix}"` : "");
+  const platformAgentExemption = policy.preservePlatformAgent
+    ? [
+        "",
+        "        # Railway microVM core agent (rlwy-init, uid=0 in init_user_ns) health/control channel.",
+        "        # Mirrors Railway's built-in railway_idle \"core\" exemption; guest cgroupv2 path lookup is unavailable.",
+        "        # Untrusted runner is uid=10001 with no_new_privs and max_user_namespaces=0, so it never matches skuid=0.",
+        "        meta skuid 0 oifname \"eth0\" counter accept comment \"railway core init (rlwy-init)\"",
+        "        meta skuid 0 oifname \"eth0\" ip6 daddr fd12::10 counter accept comment \"railway host services\"",
+        "",
+      ].join("\n")
+    : "";
   const replacements: Record<string, string> = {
+    "{{PLATFORM_AGENT_EXEMPTION}}": platformAgentExemption,
     "{{ALLOWED_TCP_V4}}": nftSetLiteral([...allowedTcpV4], "192.0.2.254 . 9"),
     "{{ALLOWED_UDP_V4}}": nftSetLiteral([...allowedUdpV4], "192.0.2.254 . 9"),
     "{{ALLOWED_TCP_V6}}": nftSetLiteral([...allowedTcpV6], "2001:db8::254 . 9"),
@@ -176,6 +189,12 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
     deniedControlV4: deniedV4,
     deniedControlV6: deniedV6,
   };
+}
+
+export function renderCountersOnlyRuleset(ruleset: string): string {
+  return ruleset
+    .replace(/[ \t]*log prefix "[^"]*"/g, "")
+    .replace(/\}[ \t]*\}/g, "}\n}");
 }
 
 export function parseHostPort(value: string, defaultPort: number): DestinationPort {

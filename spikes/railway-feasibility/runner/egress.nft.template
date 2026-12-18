@@ -67,7 +67,7 @@ table inet qaas_egress {
         ip daddr @metadata_exact_v4 counter {{LOG_METADATA}} reject with icmp type host-unreachable
         ip daddr @metadata_cidr_v4 counter {{LOG_METADATA_NET}} reject with icmp type host-unreachable
         ip6 daddr { ::/128, ::1/128, fe80::/10, fc00::/7, ff00::/8 } counter {{LOG_PRIVATE6}} reject
-
+{{PLATFORM_AGENT_EXEMPTION}}
         ip daddr @denied_control_v4 counter {{LOG_CONTROL}} reject with icmp type host-unreachable
         ip6 daddr @denied_control_v6 counter {{LOG_CONTROL6}} reject
 

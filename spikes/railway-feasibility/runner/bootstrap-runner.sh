@@ -15,6 +15,16 @@ HOSTS_PIN_FILE="${QAAS_HOSTS_PIN_FILE:-}"
 SECCOMP_EXEC="${QAAS_SECCOMP_EXEC:-}"
 SECCOMP_ALLOW_USERNS="${QAAS_SECCOMP_ALLOW_USERNS:-0}"
 
+TMP_RULESET=""
+cleanup_tmp() {
+  if [ -n "$TMP_RULESET" ]; then
+    rm -f "$TMP_RULESET" 2>/dev/null || true
+    TMP_RULESET=""
+  fi
+}
+trap cleanup_tmp EXIT
+trap 'exit 78' HUP INT TERM
+
 fail_closed() {
   echo "bootstrap-runner: FAIL_CLOSED: $*" >&2
   exit 78
@@ -34,7 +44,13 @@ if [ "$CURRENT_UID" -eq 0 ]; then
   if [ "$NFT_LOG_SUPPORTED" -eq 1 ]; then
     nft -f "$RULESET_PATH" || fail_closed "nft -f rejected ruleset"
   else
-    sed -E 's/log prefix "[^"]*"//g' "$RULESET_PATH" | nft -f - || fail_closed "nft -f rejected ruleset (counters-only fallback)"
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    TMP_RULESET=$(mktemp "$RUN_DIR/.egress.counters.XXXXXX" 2>/dev/null) || fail_closed "could not allocate temporary ruleset file"
+    chmod 0600 "$TMP_RULESET" 2>/dev/null || true
+    sed -E -e 's/[[:space:]]*log prefix "[^"]*"//g' -e 's/\}[[:space:]]*\}/}\n}/g' "$RULESET_PATH" > "$TMP_RULESET" 2>/dev/null || fail_closed "failed to render counters-only ruleset"
+    nft -c -f "$TMP_RULESET" >/dev/null 2>&1 || fail_closed "nft -c rejected counters-only ruleset"
+    nft -f "$TMP_RULESET" || fail_closed "nft -f rejected ruleset (counters-only fallback)"
+    cleanup_tmp
   fi
 
   for target in ${QAAS_BOOTSTRAP_ALLOW_TCP:-}; do
@@ -57,7 +73,7 @@ else
   command -v nft >/dev/null 2>&1 || fail_closed "non-root bootstrap cannot verify nft binary"
 fi
 
-LOADED=$(nft list table inet qaas_egress 2>/dev/null) || fail_closed "qaas_egress table not active (need root + CAP_NET_ADMIN before drop)"
+LOADED=$(nft -n list table inet qaas_egress 2>/dev/null) || fail_closed "qaas_egress table not active (need root + CAP_NET_ADMIN before drop)"
 echo "$LOADED" | grep -q 'hook output' || fail_closed "qaas_egress output hook missing"
 echo "$LOADED" | grep -q 'policy drop' || fail_closed "qaas_egress default policy is not drop"
 

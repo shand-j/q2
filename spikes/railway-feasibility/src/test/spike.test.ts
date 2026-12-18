@@ -7,7 +7,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { analyzeSequenceLines, evaluateCpuCeiling, isValidIdleTimeoutBackstop } from "../assertions.js";
 import { PINNED_IMAGES } from "../constants.js";
-import { parseHostPort, renderEgressRuleset, runnerAssetPaths } from "../egress.js";
+import { parseHostPort, renderCountersOnlyRuleset, renderEgressRuleset, runnerAssetPaths } from "../egress.js";
 import { classifyShardOutcome, validateRunSpecPolicy } from "../policy.js";
 import { runPreflight } from "../preflight.js";
 import { listAllSandboxesPaginated } from "../railway-api.js";
@@ -87,6 +87,53 @@ test("egress ruleset renderer expands all placeholders and rejects nft syntax in
     }),
     /Invalid port/,
   );
+});
+
+test("counters-only fallback strips log prefixes, keeps default-deny/counters, and splits compact braces", async () => {
+  const { template } = runnerAssetPaths();
+  const rendered = await renderEgressRuleset(template, {
+    allowedTcp: [{ host: "127.0.0.1", port: 8080 }],
+    deniedControlHosts: ["127.0.0.2"],
+    pinHosts: true,
+    enableNftLog: true,
+    preservePlatformAgent: true,
+  });
+  assert.match(rendered.ruleset, /log prefix "qaas-egress-deny-default: "/);
+  assert.match(rendered.ruleset, /meta skuid 0 oifname "eth0" counter accept/);
+
+  const countersOnly = renderCountersOnlyRuleset(rendered.ruleset);
+  assert.doesNotMatch(countersOnly, /log prefix/);
+  assert.match(countersOnly, /type filter hook output priority filter; policy drop;/);
+  assert.match(countersOnly, /ip daddr @metadata_exact_v4 counter\s+reject/);
+  assert.match(countersOnly, /ip daddr @denied_control_v4 counter\s+reject/);
+  assert.match(countersOnly, /ip daddr @private_v4 counter\s+reject/);
+  assert.match(countersOnly, /counter\s+drop/);
+  const metaIdx = countersOnly.indexOf("ip daddr @metadata_exact_v4");
+  const agentIdx = countersOnly.indexOf("meta skuid 0");
+  const controlIdx = countersOnly.indexOf("ip daddr @denied_control_v4");
+  assert.ok(metaIdx >= 0 && agentIdx > metaIdx && controlIdx > agentIdx);
+
+  const sed = spawnSync("sed", ["-E", "-e", 's/[[:space:]]*log prefix "[^"]*"//g', "-e", "s/\\}[[:space:]]*\\}/}\\n}/g"], {
+    input: rendered.ruleset,
+    encoding: "utf8",
+  });
+  assert.equal(sed.status, 0, sed.stderr);
+  assert.equal(sed.stdout, countersOnly);
+
+  const compact = 'add table inet qaas_egress\ndelete table inet qaas_egress\ntable inet qaas_egress { chain output { type filter hook output priority filter; policy drop; log prefix "x: " counter drop; } }\n';
+  const compactCounters = renderCountersOnlyRuleset(compact);
+  assert.doesNotMatch(compactCounters, /log prefix/);
+  assert.match(compactCounters, /policy drop; counter drop; }\n}\n/);
+  const compactLines = compactCounters.trim().split("\n");
+  assert.equal(compactLines.at(-1), "}");
+  assert.equal(compactLines.at(-2), "table inet qaas_egress { chain output { type filter hook output priority filter; policy drop; counter drop; }");
+
+  const defaultRendered = await renderEgressRuleset(template, {
+    allowedTcp: [{ host: "127.0.0.1", port: 8080 }],
+    deniedControlHosts: [],
+    pinHosts: false,
+  });
+  assert.doesNotMatch(defaultRendered.ruleset, /skuid/);
 });
 
 test("per-destination (ip, proto, port) tuple sets prevent IP x port cross-product", async () => {
