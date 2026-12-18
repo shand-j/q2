@@ -230,12 +230,12 @@ export async function runSpike10(ctx: ProbeContext): Promise<CheckResult> {
       "    for _ in range(12):",
       "        f.write(block)",
       "        h.update(block)",
-      "print('ARTIFACT_SHA256=' + h.hexdigest())",
+      "print('ARTIFACT_SHA256=' + h.hexdigest(), file=sys.stderr)",
     ].join("\n");
 
     const bounded = await execHardened(sb, ["python3", "-c", script], { maxOutputBytes, timeoutSec: 30 });
     const stdoutBytes = Buffer.byteLength(bounded.stdout);
-    const expectedSha = /ARTIFACT_SHA256=([0-9a-f]{64})/.exec(bounded.stdout)?.[1];
+    const expectedSha = /ARTIFACT_SHA256=([0-9a-f]{64})/.exec(bounded.stderr)?.[1];
     const expectedFullStdoutSha = createHash("sha256").update(Buffer.alloc(1_048_576, 0x41)).digest("hex");
     const fullStdoutSha = createHash("sha256").update(await sb.files.read("/run/qaas/out/stdout.full")).digest("hex");
     recordSandboxBytes(ctx, sb.id, "bytesIn", 1_048_576);

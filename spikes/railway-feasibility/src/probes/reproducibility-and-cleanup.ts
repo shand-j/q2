@@ -109,12 +109,21 @@ export async function runSpike11(ctx: ProbeContext): Promise<CheckResult> {
     sandboxIds.push(pw.sandbox.id);
     try {
       const pwRun = await execHardened(pw.sandbox, [
-        "node",
-        "-e",
-        "const { chromium } = require('playwright'); (async () => { const b = await chromium.launch({ args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] }); const p = await b.newPage(); await p.setContent('<title>synthetic-ok</title>'); console.log('TITLE=' + await p.title()); await b.close(); })().catch(e => { console.error(e); process.exit(1); });",
+        "sh",
+        "-c",
+        [
+          "chrome=$(ls -d /ms-playwright/chromium-*/chrome-linux/chrome 2>/dev/null | sort -V | tail -1)",
+          '[ -n "$chrome" ] && [ -x "$chrome" ] || { echo "pinned chromium binary missing" >&2; exit 1; }',
+          'exec "$chrome" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom \'data:text/html,<title>synthetic-ok</title><div id=r></div><script>document.getElementById("r").textContent="pw-js-"+(6*7)</script>\'',
+        ].join("; "),
       ], { timeoutSec: 45, env: { QAAS_READONLY_PATHS: "" } });
-      representative.push({ workload: "playwright", exitCode: pwRun.exitCode, createMs: pw.createMs, execMs: pwRun.durationMs, output: pwRun.stdout.trim().slice(-200) });
-      assertions.push({ name: "representative Playwright run on pinned digest succeeds", ok: pwRun.exitCode === 0 && pwRun.stdout.includes("TITLE=synthetic-ok"), expected: "TITLE=synthetic-ok", actual: pwRun.stdout.trim().slice(-200) });
+      representative.push({ workload: "playwright-chromium", exitCode: pwRun.exitCode, createMs: pw.createMs, execMs: pwRun.durationMs, output: pwRun.stdout.trim().slice(-200), stderrTail: pwRun.stderr.trim().slice(-200) });
+      assertions.push({
+        name: "representative Playwright Chromium run on pinned digest succeeds",
+        ok: pwRun.exitCode === 0 && pwRun.stdout.includes("<title>synthetic-ok</title>") && pwRun.stdout.includes("pw-js-42"),
+        expected: "<title>synthetic-ok</title> and JS-rendered pw-js-42",
+        actual: pwRun.stdout.trim().slice(-200) || pwRun.stderr.trim().slice(-200),
+      });
     } finally {
       await destroyTracked(ctx, "SPIKE-11", pw.sandbox);
     }
