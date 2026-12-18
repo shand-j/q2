@@ -18,11 +18,11 @@ from qaas.api.config import (
     build_orchestration_service,
     load_authenticator,
     load_runtime_settings,
+    redact_log_text,
     redacted_runtime_summary,
     resolve_task_queue,
     temporal_client_options,
 )
-from qaas.contracts.redaction import redact_text
 from qaas.orchestration.api import Authenticator
 from qaas.orchestration.api import create_app as create_orchestration_app
 from qaas.orchestration.db import build_async_engine
@@ -43,7 +43,7 @@ def _emit_log(
     level: int, event: str, *, secrets: tuple[str, ...] = (), **fields: Any
 ) -> None:
     payload = json.dumps({"event": event, **fields}, sort_keys=True, default=str)
-    logger.log(level, "%s", redact_text(payload, secrets))
+    logger.log(level, "%s", redact_log_text(payload, secrets))
 
 
 def _attach_lifespan(

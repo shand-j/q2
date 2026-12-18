@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from qaas.api.providers import UnavailableEffectProvider
 from qaas.contracts.models import InstanceConfig
+from qaas.contracts.redaction import redact_text
 from qaas.deployment.errors import (
     ConfigValidationError,
     CrossEngagementError,
@@ -52,6 +54,13 @@ _HMAC_REF_KEYS = frozenset(
     {"hmac_key", "inventory_hmac_key", "control_api_hmac_key", "signing_key"}
 )
 _MIN_DISTINCT_KEY_BYTES = 4
+_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)[^@\s]+(@)")
+
+
+def redact_log_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Redact URL userinfo passwords and known token shapes from log text."""
+    without_url_secrets = _URL_USERINFO_RE.sub(r"\1[REDACTED]\2", text)
+    return redact_text(without_url_secrets, extra_secrets)
 
 
 class RuntimeConfigError(ConfigValidationError):
@@ -402,6 +411,7 @@ __all__ = [
     "is_test_environment",
     "load_authenticator",
     "load_runtime_settings",
+    "redact_log_text",
     "redacted_runtime_summary",
     "resolve_task_queue",
     "temporal_client_options",
