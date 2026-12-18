@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 import stat
 import tarfile
@@ -42,7 +43,11 @@ from qaas.evidence.errors import (
     ExportIntegrityError,
     ExportRootNotConfiguredError,
 )
-from qaas.evidence.models import ArtifactStatus
+from qaas.evidence.models import (
+    ACCEPTED_PROPOSAL_STATUSES,
+    ACTIVE_PROPOSAL_STATUSES,
+    ArtifactStatus,
+)
 from qaas.evidence.registry import EvidenceRegistry, compute_bundle_sha256
 from qaas.evidence.safety import DEFAULT_MAX_ARTIFACT_BYTES, sanitize_filename
 from qaas.evidence.specs import (
@@ -58,13 +63,20 @@ from qaas.evidence.specs import (
     utc_now,
 )
 from qaas.evidence.storage import ArtifactBlobStore, normalize_storage_key
-from qaas.evidence.store import EvidenceStore, RestoreRollback, _check_hold_compatible
+from qaas.evidence.store import (
+    EvidenceStore,
+    RestoreRollback,
+    _check_hold_compatible,
+    _records_field_identical,
+)
 from qaas.evidence.telemetry import DEFAULT_METRICS, EvidenceMetrics, trace_operation
 
 EXPORT_FORMAT = "q2-evidence-export/1"
 EXPORT_ROOT_ENV = "QAAS_EXPORT_ROOT"
 MAX_METADATA_BYTES = 16 * 1024 * 1024
 _CHUNK = 64 * 1024
+
+_logger = logging.getLogger(__name__)
 
 
 def resolve_export_root(
@@ -423,6 +435,21 @@ class RestoreReport(BaseModel):
     defects_restored: int = Field(ge=0)
     holds_restored: int = Field(ge=0)
     status: str = "verified"
+
+
+class RestoreCompensationError(ExportIntegrityError):
+    """Restore failed and compensating rollback or blob cleanup also failed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        original_error: BaseException,
+        compensation_errors: list[BaseException],
+    ) -> None:
+        super().__init__(message)
+        self.original_error = original_error
+        self.compensation_errors = tuple(compensation_errors)
 
 
 class _ExportPayload(BaseModel):
@@ -874,6 +901,8 @@ class EvidenceRestorer:
         caller_instance_id: str | None = None,
     ) -> RestoreReport:
         _check_caller_instance(manifest, target_instance_id, caller_instance_id)
+        for bundle_entry in manifest.bundles:
+            _manifest_member_parts(bundle_entry.path, prefix="bundles/")
         target_instance = target_instance_id or manifest.instance_id
         with trace_operation(
             "evidence.export.restore",
@@ -1007,6 +1036,68 @@ class EvidenceRestorer:
                 )
 
             artifacts_by_id = {item.artifact_id: item for item in artifacts}
+
+            existing_holds = {
+                item.hold_id: item
+                for item in await self.store.list_holds(
+                    target_instance, active_only=False
+                )
+            }
+            existing_artifacts = {
+                item.artifact_id: item
+                for item in await self.store.list_artifacts(target_instance)
+            }
+            existing_plans: dict[tuple[str, int], RunEvidencePlan | None] = {}
+            for plan in remapped_plans:
+                plan_key = (plan.run_id, plan.attempt)
+                if plan_key not in existing_plans:
+                    existing_plans[plan_key] = await self.store.get_plan(
+                        target_instance, plan.run_id, plan.attempt
+                    )
+            existing_defects = {
+                item.defect_id: item
+                for item in await self.store.list_defects(target_instance)
+            }
+            existing_decisions = {
+                item.decision_id: item
+                for item in await self.store.list_retention_decisions(target_instance)
+            }
+            existing_proposals = {
+                (item.proposal_id, item.evidence_id): item
+                for item in await self.store.list_proposal_refs(target_instance)
+            }
+            prior_bundles: dict[str, BundleRecord | None] = {}
+            for bundle_rec, _, _ in prepared_bundles:
+                prior_bundles[bundle_rec.evidence_id] = await self.store.get_bundle(
+                    target_instance, bundle_rec.evidence_id
+                )
+
+            remapped_holds = [
+                item.model_copy(update={"instance_id": target_instance})
+                for item in holds
+            ]
+            remapped_defects = [
+                item.model_copy(update={"instance_id": target_instance})
+                for item in defects
+            ]
+            remapped_proposals = [
+                item.model_copy(update={"instance_id": target_instance})
+                for item in proposals
+            ]
+            remapped_decisions = [
+                item.model_copy(update={"instance_id": target_instance})
+                for item in decisions
+            ]
+
+            for plan in remapped_plans:
+                prior_plan = existing_plans[(plan.run_id, plan.attempt)]
+                if prior_plan is not None and (
+                    prior_plan.instance_id != target_instance
+                    or not _records_field_identical(prior_plan, plan)
+                ):
+                    msg = "restore plan conflicts with existing plan"
+                    raise ExportIntegrityError(msg)
+
             prepared_artifacts: list[
                 tuple[ExportArtifactEntry, StoredArtifact, str, bytes]
             ] = []
@@ -1038,25 +1129,45 @@ class EvidenceRestorer:
                     raise CrossInstanceAccessError(
                         "export artifact metadata does not match manifest"
                     )
+                prior = existing_artifacts.get(record.artifact_id)
+                if prior is not None and (
+                    prior.run_id != record.run_id
+                    or prior.attempt != record.attempt
+                    or prior.shard_id != record.shard_id
+                    or prior.digest != record.digest
+                    or prior.declared_digest != record.declared_digest
+                    or prior.size_bytes != record.size_bytes
+                    or prior.media_type != record.media_type
+                    or prior.artifact_type != record.artifact_type
+                    or prior.filename != sanitize_filename(record.filename)
+                    or prior.evidence_id not in (None, record.evidence_id)
+                ):
+                    msg = "restore artifact identity conflicts with existing record"
+                    raise ExportIntegrityError(msg)
                 safe_name = sanitize_filename(record.filename)
                 folder = (
                     "quarantine"
                     if record.status == ArtifactStatus.QUARANTINED
                     else "originals"
                 )
-                storage_key = normalize_storage_key(
+                computed_key = normalize_storage_key(
                     f"{folder}/{target_instance}/{record.run_id}/{record.attempt}/"
                     f"{record.artifact_id}/{safe_name}"
                 )
+                storage_key = prior.storage_key if prior is not None else computed_key
                 prepared_artifacts.append((artifact_entry, record, storage_key, raw))
 
-            existing_holds = {
-                item.hold_id: item
-                for item in await self.store.list_holds(
-                    target_instance, active_only=False
-                )
-            }
-            for hold in holds:
+            for bundle_rec, _, _ in prepared_bundles:
+                prior_bundle = prior_bundles[bundle_rec.evidence_id]
+                if prior_bundle is not None and (
+                    prior_bundle.instance_id != target_instance
+                    or prior_bundle.bundle["bundle_sha256"]
+                    != bundle_rec.bundle["bundle_sha256"]
+                ):
+                    msg = "restore bundle identity conflicts with existing record"
+                    raise ExportIntegrityError(msg)
+
+            for hold in remapped_holds:
                 existing_hold = existing_holds.get(hold.hold_id)
                 if existing_hold is not None:
                     try:
@@ -1065,45 +1176,146 @@ class EvidenceRestorer:
                         msg = "restore cannot overwrite or release an existing hold"
                         raise ExportIntegrityError(msg) from exc
 
-            existing_artifacts = {
-                item.artifact_id: item
-                for item in await self.store.list_artifacts(target_instance)
-            }
-            for _, record, _, _ in prepared_artifacts:
-                prior = existing_artifacts.get(record.artifact_id)
-                if prior is not None and (
-                    prior.run_id != record.run_id
-                    or prior.attempt != record.attempt
-                    or prior.shard_id != record.shard_id
-                    or prior.digest != record.digest
+            for defect in remapped_defects:
+                prior_defect = existing_defects.get(defect.defect_id)
+                if prior_defect is not None and not _records_field_identical(
+                    prior_defect, defect
                 ):
-                    msg = "restore artifact identity conflicts with existing record"
-                    raise ExportIntegrityError(msg)
-            for bundle_rec, _, _ in prepared_bundles:
-                prior_bundle = await self.store.get_bundle(
-                    target_instance, bundle_rec.evidence_id
-                )
-                if (
-                    prior_bundle is not None
-                    and prior_bundle.bundle["bundle_sha256"]
-                    != bundle_rec.bundle["bundle_sha256"]
-                ):
-                    msg = "restore bundle identity conflicts with existing record"
+                    msg = "restore defect conflicts with existing record"
                     raise ExportIntegrityError(msg)
 
+            for decision in remapped_decisions:
+                prior_decision = existing_decisions.get(decision.decision_id)
+                if prior_decision is not None and not _records_field_identical(
+                    prior_decision, decision
+                ):
+                    msg = "restore retention decision conflicts with existing record"
+                    raise ExportIntegrityError(msg)
+
+            exported_bundle_ids = {
+                bundle_record.evidence_id for bundle_record, _, _ in prepared_bundles
+            }
+            for proposal in remapped_proposals:
+                pair = (proposal.proposal_id, proposal.evidence_id)
+                prior_proposal = existing_proposals.get(pair)
+                if prior_proposal is not None and not _proposal_link_compatible(
+                    prior_proposal, proposal
+                ):
+                    msg = "restore proposal link conflicts with existing record"
+                    raise ExportIntegrityError(msg)
+                if (
+                    proposal.evidence_id not in prior_bundles
+                    and await self.store.get_bundle(
+                        target_instance, proposal.evidence_id
+                    )
+                    is None
+                ):
+                    msg = "restore proposal references a missing bundle"
+                    raise ExportIntegrityError(msg)
+
+            missing_blobs: list[tuple[str, ExportArtifactEntry, bytes]] = []
+            seen_blob_keys: set[str] = set()
+            for artifact_entry, _record, storage_key, raw in prepared_artifacts:
+                if await self.blobs.exists(storage_key):
+                    await _verify_stored_object(
+                        self.blobs,
+                        storage_key,
+                        artifact_entry.digest,
+                        artifact_entry.size_bytes,
+                    )
+                elif storage_key not in seen_blob_keys:
+                    seen_blob_keys.add(storage_key)
+                    missing_blobs.append((storage_key, artifact_entry, raw))
+
+            new_run_keys = tuple(
+                dict.fromkeys(
+                    (plan.run_id, plan.attempt)
+                    for plan in remapped_plans
+                    if existing_plans[(plan.run_id, plan.attempt)] is None
+                )
+            )
+            new_artifacts = tuple(
+                dict.fromkeys(
+                    record.artifact_id
+                    for _entry, record, _key, _raw in prepared_artifacts
+                    if record.artifact_id not in existing_artifacts
+                )
+            )
+            new_bundles = tuple(
+                bundle_rec.evidence_id
+                for bundle_rec, _, _ in prepared_bundles
+                if prior_bundles[bundle_rec.evidence_id] is None
+            )
+            new_holds = tuple(
+                dict.fromkeys(
+                    hold.hold_id
+                    for hold in remapped_holds
+                    if hold.hold_id not in existing_holds
+                )
+            )
+            new_proposal_links = tuple(
+                dict.fromkeys(
+                    (proposal.proposal_id, proposal.evidence_id)
+                    for proposal in remapped_proposals
+                    if (proposal.proposal_id, proposal.evidence_id)
+                    not in existing_proposals
+                )
+            )
+            new_defect_ids = tuple(
+                dict.fromkeys(
+                    defect.defect_id
+                    for defect in remapped_defects
+                    if defect.defect_id not in existing_defects
+                )
+            )
+            new_decision_ids = tuple(
+                dict.fromkeys(
+                    decision.decision_id
+                    for decision in remapped_decisions
+                    if decision.decision_id not in existing_decisions
+                )
+            )
+
+            bound_ids_map = {
+                bundle_record.evidence_id: set(bound_ids)
+                for bundle_record, _, bound_ids in prepared_bundles
+            }
+            fallback_records = [
+                record
+                for _entry, record, _key, _raw in prepared_artifacts
+                if record.evidence_id in exported_bundle_ids
+                and record.artifact_id
+                not in bound_ids_map.get(record.evidence_id, set())
+            ]
+            rebound_candidates = [
+                aid
+                for _bundle_record, _shards, bound_ids in prepared_bundles
+                for aid in bound_ids
+                if aid in existing_artifacts
+                and existing_artifacts[aid].evidence_id is None
+            ] + [
+                record.artifact_id
+                for record in fallback_records
+                if record.artifact_id in existing_artifacts
+                and existing_artifacts[record.artifact_id].evidence_id is None
+            ]
+            rebound_artifacts = tuple(dict.fromkeys(rebound_candidates))
+            rollback = RestoreRollback(
+                instance_id=target_instance,
+                run_keys=new_run_keys,
+                evidence_ids=new_bundles,
+                artifact_ids=new_artifacts,
+                rebound_artifact_ids=rebound_artifacts,
+                hold_ids=new_holds,
+                proposal_links=new_proposal_links,
+                defect_ids=new_defect_ids,
+                retention_decision_ids=new_decision_ids,
+            )
+
             created_keys: list[str] = []
-            new_run_keys: list[tuple[str, int]] = []
-            new_artifacts: list[str] = []
-            rebound_artifacts: list[str] = []
-            new_bundles: list[str] = []
-            new_holds: list[str] = []
-            new_proposal_ids: list[str] = []
-            new_defect_ids: list[str] = []
-            new_decision_ids: list[str] = []
             try:
-                for artifact_entry, _record, storage_key, raw in prepared_artifacts:
-                    if not await self.blobs.exists(storage_key):
-                        created_keys.append(storage_key)
+                for storage_key, artifact_entry, raw in missing_blobs:
+                    created_keys.append(storage_key)
                     await self.blobs.write_stream(
                         storage_key,
                         _bytes_iter(raw),
@@ -1116,25 +1328,10 @@ class EvidenceRestorer:
                     )
 
                 for plan in remapped_plans:
-                    if (
-                        await self.store.get_plan(
-                            target_instance, plan.run_id, plan.attempt
-                        )
-                        is None
-                    ):
-                        new_run_keys.append((plan.run_id, plan.attempt))
                     await self.store.upsert_plan(plan)
 
-                exported_bundle_ids = {
-                    bundle_record.evidence_id
-                    for bundle_record, _, _ in prepared_bundles
-                }
                 for _artifact_entry, record, storage_key, _ in prepared_artifacts:
                     prior = existing_artifacts.get(record.artifact_id)
-                    if prior is None:
-                        new_artifacts.append(record.artifact_id)
-                    elif record.evidence_id is not None and prior.evidence_id is None:
-                        rebound_artifacts.append(record.artifact_id)
                     deferred_evidence = (
                         prior.evidence_id
                         if prior is not None
@@ -1156,59 +1353,39 @@ class EvidenceRestorer:
                     )
 
                 for bundle_record, shards, bound_ids in prepared_bundles:
-                    if (
-                        await self.store.get_bundle(
-                            target_instance, bundle_record.evidence_id
-                        )
-                        is None
-                    ):
-                        new_bundles.append(bundle_record.evidence_id)
-                    rebound_artifacts.extend(
-                        aid
-                        for aid in bound_ids
-                        if aid in existing_artifacts
-                        and existing_artifacts[aid].evidence_id is None
-                    )
                     await self.store.save_bundle(
                         bundle_record, shards, artifact_ids=bound_ids
                     )
+                    needs_binding = [
+                        aid
+                        for aid in bound_ids
+                        if not (
+                            aid in existing_artifacts
+                            and existing_artifacts[aid].evidence_id
+                            == bundle_record.evidence_id
+                        )
+                    ]
+                    if needs_binding:
+                        await self.store.bind_artifacts_to_bundle(
+                            bundle_record.evidence_id, needs_binding
+                        )
 
-                for _artifact_entry, record, _storage_key, _ in prepared_artifacts:
-                    if (
-                        record.evidence_id in exported_bundle_ids
-                        and record.artifact_id
-                        not in {
-                            aid
-                            for bundle_record, _, bound_ids in prepared_bundles
-                            if bundle_record.evidence_id == record.evidence_id
-                            for aid in bound_ids
-                        }
-                    ):
+                for record in fallback_records:
+                    if record.evidence_id is not None:
                         await self.store.bind_artifacts_to_bundle(
                             record.evidence_id, [record.artifact_id]
                         )
 
-                for defect in defects:
-                    new_defect_ids.append(defect.defect_id)
-                    await self.store.add_defect(
-                        defect.model_copy(update={"instance_id": target_instance})
-                    )
-                for hold in holds:
-                    if hold.hold_id not in existing_holds:
-                        new_holds.append(hold.hold_id)
-                    await self.store.put_hold(
-                        hold.model_copy(update={"instance_id": target_instance})
-                    )
-                for proposal in proposals:
-                    new_proposal_ids.append(proposal.proposal_id)
-                    await self.store.link_proposal(
-                        proposal.model_copy(update={"instance_id": target_instance})
-                    )
-                for decision in decisions:
-                    new_decision_ids.append(decision.decision_id)
-                    await self.store.add_retention_decision(
-                        decision.model_copy(update={"instance_id": target_instance})
-                    )
+                for defect in remapped_defects:
+                    await self.store.add_defect(defect)
+                for hold in remapped_holds:
+                    await self.store.put_hold(hold)
+                for proposal in remapped_proposals:
+                    pair = (proposal.proposal_id, proposal.evidence_id)
+                    if pair not in existing_proposals:
+                        await self.store.link_proposal(proposal)
+                for decision in remapped_decisions:
+                    await self.store.add_retention_decision(decision)
 
                 registry = EvidenceRegistry(self.store, self.blobs)
                 for entry in manifest.bundles:
@@ -1225,9 +1402,9 @@ class EvidenceRestorer:
                         msg = "post-restore bundle parity check failed"
                         raise ExportIntegrityError(msg)
             except BaseException as exc:
-                for key in reversed(created_keys):
-                    with suppress(Exception):
-                        await self.blobs.delete(key)
+                compensation_errors: list[BaseException] = []
+                compensation_labels: list[str] = []
+                row_rollback_failed = False
                 if any(
                     (
                         new_run_keys,
@@ -1235,25 +1412,50 @@ class EvidenceRestorer:
                         new_artifacts,
                         rebound_artifacts,
                         new_holds,
-                        new_proposal_ids,
+                        new_proposal_links,
                         new_defect_ids,
                         new_decision_ids,
                     )
                 ):
-                    with suppress(Exception):
-                        await self.store.rollback_restore(
-                            RestoreRollback(
-                                instance_id=target_instance,
-                                run_keys=tuple(new_run_keys),
-                                evidence_ids=tuple(new_bundles),
-                                artifact_ids=tuple(new_artifacts),
-                                rebound_artifact_ids=tuple(rebound_artifacts),
-                                hold_ids=tuple(new_holds),
-                                proposal_ids=tuple(new_proposal_ids),
-                                defect_ids=tuple(new_defect_ids),
-                                retention_decision_ids=tuple(new_decision_ids),
-                            )
+                    try:
+                        await self.store.rollback_restore(rollback)
+                    except BaseException as rollback_exc:
+                        row_rollback_failed = True
+                        compensation_errors.append(rollback_exc)
+                        compensation_labels.append(
+                            f"row rollback failed ({type(rollback_exc).__name__})"
                         )
+                        _logger.error(
+                            "evidence restore row rollback failed: %s",
+                            type(rollback_exc).__name__,
+                        )
+                if not row_rollback_failed:
+                    for created_key in reversed(created_keys):
+                        try:
+                            await self.blobs.delete(created_key)
+                        except BaseException as blob_exc:
+                            compensation_errors.append(blob_exc)
+                            compensation_labels.append(
+                                f"blob cleanup failed ({type(blob_exc).__name__})"
+                            )
+                            _logger.error(
+                                "evidence restore blob cleanup failed: %s",
+                                type(blob_exc).__name__,
+                            )
+                elif created_keys:
+                    compensation_labels.append(
+                        "blob cleanup skipped after failed row rollback"
+                    )
+                if compensation_errors:
+                    msg = (
+                        f"restore failed ({type(exc).__name__}); compensating "
+                        + "; ".join(compensation_labels)
+                    )
+                    raise RestoreCompensationError(
+                        msg,
+                        original_error=exc,
+                        compensation_errors=compensation_errors,
+                    ) from exc
                 if isinstance(exc, EvidenceError):
                     raise
                 msg = "restore failed while writing target evidence"
@@ -1305,6 +1507,21 @@ def _all_files(payload: _ExportPayload) -> list[tuple[str, bytes]]:
         **payload.metadata,
     }
     return sorted(items.items())
+
+
+def _proposal_link_compatible(
+    existing: ProposalEvidenceRef, candidate: ProposalEvidenceRef
+) -> bool:
+    if existing.instance_id != candidate.instance_id:
+        return False
+    if existing.proposal_status == candidate.proposal_status:
+        return True
+    if existing.proposal_status in ACCEPTED_PROPOSAL_STATUSES:
+        return True
+    return (
+        existing.proposal_status in ACTIVE_PROPOSAL_STATUSES
+        and candidate.proposal_status in ACTIVE_PROPOSAL_STATUSES
+    )
 
 
 def _safe_relative_path(name: str) -> str:
@@ -1455,6 +1672,7 @@ __all__ = [
     "ExportArtifactEntry",
     "ExportBundleEntry",
     "ExportManifest",
+    "RestoreCompensationError",
     "RestoreReport",
     "resolve_confined_export_path",
     "resolve_export_root",
