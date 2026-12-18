@@ -1296,7 +1296,9 @@ async def test_r3_nb7_sweep_remaining_deduplicates_execution_handles(
             ),
             expected_version=run.version,
         )
-        # Seed provider-side tracking with the same handle in VM and command lists.
+        # Replace the provisioned VM with a single sticky handle listed as both
+        # a VM and an active command so sweep must count it once.
+        provider.sandboxes.clear()
         provider.sandboxes[exec_handle] = {
             "instance_id": iid,
             "run_id": rid,
