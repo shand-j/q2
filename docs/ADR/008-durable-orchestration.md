@@ -171,6 +171,15 @@ contains no wall-clock reads, UUIDv4 generation, randomness, or I/O:
   be `COMPLETED` + `PASSED` before `EVALUATING -> PROPOSED`. Its terminal gate
   verdict (including `PROPOSED` after a post-timeout shard reconciliation) is
   authoritative over earlier transient shard exceptions.
+- **Canonical 1-based shard ordinals:** `_ShardPoolState.next_ordinal` starts at
+  `1`, `_shard_worker` dispatches contiguous ordinals `1..shard_count`, and
+  `provision_shard` passes that 1-based `ordinal` directly into
+  `compute_shard_key(run_id, profile_digest, suite_digest, ordinal, total)` and
+  formats `shard-{ordinal:03d}-<key-prefix>`. `ShardState.ordinal` enforces
+  `ge=1`, and out-of-range ordinals fail closed (`invalid_shard_ordinal`)
+  before any provider call. This matches
+  `contracts/v1/test-vectors/runspec-v1-vector.json` (`ordinal: 1`) and PRD-004
+  `computeShardKey` / `planShardInputs` (`idx + 1`, contiguous `1..total`).
 
 ### 6. Cancellation, TERM/KILL cleanup, and partial evidence
 
@@ -257,6 +266,72 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
   permitted retries). It is no-op safe unless `OTEL_EXPORTER_OTLP_ENDPOINT` is
   explicitly configured (`https://` endpoints use TLS).
 
+### 9. Deployment entrypoints, Alembic schema, and PRD-004 HTTP bridge
+
+- **Entrypoint shims:** `src/qaas/api/main.py` (`qaas.api.main:app`) and
+  `src/qaas/workflows/worker.py` (`python -m qaas.workflows.worker`) share
+  fail-closed `RuntimeSettings` validation (`src/qaas/api/config.py`) before
+  opening Temporal or database connections. Both refuse agent authoring,
+  inference, non-PostgreSQL URLs outside `QAAS_ENV=test`/`fake`, plaintext
+  HMAC keys, and cross-engagement `InstanceConfig` references.
+- **Alembic `0002_orchestration`:** creates the eight `orchestration_*` tables,
+  composite primary keys, foreign keys, unique constraints, and indexes in
+  `qaas_app` in exact parity with `qaas.orchestration.db.Base.metadata`. All
+  columns use portable SQLAlchemy types (`String`, `Integer`, `Boolean`,
+  `Float`, `Text`, `JSON`); there are **no Postgres-only column types**
+  (`JSONB`, `UUID`, `ARRAY`, or native `TIMESTAMP` — timestamps are canonical
+  RFC 3339 `String(40)`). The only PostgreSQL-specific SQL is the runtime audit
+  sequence guard `SELECT pg_advisory_xact_lock(hashtext(:iid))`, gated on
+  `bind.dialect.name == "postgresql"`. Offline PostgreSQL DDL compilation and
+  real-SQLite upgrade/downgrade/metadata parity are verified in
+  `tests/unit/deployment/test_orchestration_migration.py`.
+- **HTTP `EffectProvider` bridge (`src/qaas/orchestration/broker_provider.py`):**
+  `HttpBrokerEffectProvider` implements the PRD-003 `EffectProvider` protocol
+  over `httpx.AsyncClient` against the PRD-004 broker:
+  - **Fail-closed auth and config:** activated only when `BROKER_BASE_URL` is
+    configured (otherwise production retains `UnavailableEffectProvider`).
+    Bearer tokens resolve exclusively from `BROKER_TOKEN_REF`
+    (`env-ref://VAR` or `secret://scope/name`, default
+    `env-ref://BROKER_SERVICE_TOKEN`); plaintext `BROKER_TOKEN`/
+    `QAAS_BROKER_TOKEN`, missing tokens, or non-reference values refuse
+    startup. Token comparison uses SHA-256 pre-hashing + `hmac.compare_digest`
+    (matching PRD-004 `auth.ts`), and tokens are redacted from all errors.
+  - **Gap B/C (execution-scoped lifecycle):** `provision_sandbox` single-flights
+    `POST /execution/start` (or `POST /v1/executions` when explicit per-shard
+    parameters are configured) with the full contiguous `1..total` `shard_keys`
+    plan, adopting `exec_<id>` as the execution-scoped handle so concurrent
+    per-shard calls never create duplicate executions. `issue_credentials` and
+    `start_command` bind to the policy-checked execution (the broker mints
+    destination-scoped credentials and compiles the signed runner command inside
+    the VM; arbitrary commands fail closed). `execute_tests` polls
+    `/execution/status` and reads `/v1/executions/{id}/shards` to translate this
+    shard's terminal outcome (`passed`, `product_failure`, `test_failure`,
+    `security_signal`/egress denial, `infrastructure_failed`, `incomplete`)
+    without fabricating passes or `s3://` URIs. `finalize_artifacts` collects
+    the broker's per-shard artifact manifests once every shard is terminal.
+  - **Sibling-safe cleanup:** because the broker destroys each shard VM and
+    revokes credentials in its own `finally` block, `revoke_credentials` and
+    `destroy_sandbox` confirm terminal shard state without cancelling active
+    sibling shards, and request `/execution/cancel` only while this shard is
+    still active (e.g. cancellation during provisioning).
+  - **Gap D (identity and outcome translation):** `terminate_command`,
+    `cancel_execution`, and `query_by_identity` resolve the original RunSpec
+    `idempotency_key` (from cached bindings, `GET /v1/executions/{id}`, or the
+    durable `RunRecord` via `run_spec_loader` after a worker restart) rather
+    than `:exec`/`:test` sub-keys or per-shard `idem:` keys, because SPI
+    `cancelRequest` forbids `provider_handle` and the broker indexes executions
+    by `(instance_id, run_id, run_spec.idempotency_key, attempt)`.
+    Post-dispatch timeouts, transport disconnects, 5xx responses, and broker
+    `unknown` states map to `EffectOutcome.state == "unknown"`
+    (`outcome_unknown=True`) so the side-effect ledger routes to read-only
+    reconciliation; a still-running shard stays `unknown` during
+    `TEST_EXECUTE` reconciliation until a terminal classification exists.
+  - **`PolicyDecision.checked_by`:** the digest-bound embedded
+    `run_spec.policy` (`"policy-service"` in the golden fixture) is forwarded
+    verbatim so `request_sha256` is unchanged; PRD-003's internal transition
+    actor remains `"policy_service"`. `normalize_policy_checked_by` is provided
+    only for constructing new policy snapshots prior to hashing.
+
 ## Consequences
 
 ### Positive
@@ -271,27 +346,16 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
 
 ### Trade-offs and shared-file integration boundaries
 
-- Strict path ownership confines this change to `src/qaas/orchestration/**`,
-  `tests/unit/orchestration/**`, `docs/release/at-003-report.json`, and
-  `docs/ADR/`. `pyproject.toml`, `uv.lock`, `contracts/**`, `deployment/**`,
-  and `services/**` are untouched.
-- ADR-007 references `qaas.api.main:app` and `qaas.workflows.worker` as
-  deployment start commands, and Alembic migrations live in
-  `src/qaas/deployment/migrations/versions/`. Wiring those entrypoint shims and
-  adding the Alembic revision for the `orchestration_*` tables in `qaas_app`
-  require coordinated follow-up with the deployment owner rather than editing
-  another PRD's paths in this PR.
-- Offline unit/AT execution uses `InMemoryOrchestrationStore` plus real async
-  SQLite (`sqlite+aiosqlite`) coverage for `SqlAlchemyOrchestrationStore` (CRUD,
-  concurrent start/audit races, and mid-transition rollback). Because
-  `pyproject.toml`/`uv.lock` are outside PRD-003's owned paths, the 2 SQLite
-  tests use `pytest.importorskip("aiosqlite")`: in the default venv
-  (`uv sync --extra dev`) they skip cleanly, and with `aiosqlite` on
-  `PYTHONPATH` (`uv pip install --target /tmp/prd003-deps aiosqlite`) they run
-  (61 vs 63 AT cases). Adding `aiosqlite` to the dev extra or a PostgreSQL CI
-  lane is a shared-file follow-up for the dependency/CI owner. Live PostgreSQL
-  + Temporal smoke/restart qualification on Railway remains
-  **`BLOCKED_MISSING_RAILWAY_CREDENTIALS`**.
+- Strict path ownership covers `src/qaas/orchestration/**`, `src/qaas/api/**`,
+  `src/qaas/workflows/**`, `src/qaas/deployment/migrations/versions/0002_*.py`,
+  `tests/unit/{orchestration,api,workflows,deployment}/**`,
+  `docs/release/at-003-report.json`, and `docs/ADR/008-durable-orchestration.md`.
+  `contracts/**`, `services/sandbox-broker/**`, `src/qaas/evidence/**`, and
+  `src/qaas/execution/**` remain owned by PRD-001/004/005.
+- `aiosqlite` is locked in the `dev` extra on `main`, so `uv sync --extra dev`
+  runs the real-SQLite store and migration suites without skips. Live
+  PostgreSQL + Temporal + broker smoke/restart qualification on Railway remains
+  **`BLOCKED_MISSING_RAILWAY_CREDENTIALS`** (spike #16 / issue #4).
 - Regenerating `docs/release/at-003-report.json` with `exit_status: 0` uses
   `uv run pytest tests/unit/orchestration --at-report=docs/release/at-003-report.json --no-cov`
   (the full-suite `uv run pytest --at-report=...` run enforces the repo-wide
