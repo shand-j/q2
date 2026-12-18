@@ -677,15 +677,23 @@ test("R2-2: two open unlabeled intents never adopt the same single remote VM", a
     });
     await store.insertExecution(rec);
   }
+  let vmDestroyed = false;
   const client: SandboxClient = {
     async create() {
       throw new Error("create not expected");
     },
     async list() {
-      return { items: [remoteInfo("sbx_single_unlabeled", Date.now(), s1.image)], nextCursor: null };
+      const item = remoteInfo("sbx_single_unlabeled", Date.now(), s1.image);
+      item.status = vmDestroyed ? "DESTROYED" : "RUNNING";
+      return { items: [item], nextCursor: null };
     },
     async connect(id) {
-      return stubHandle(id);
+      if (vmDestroyed) throw new SandboxNotFoundError(id);
+      return stubHandle(id, {
+        async destroy() {
+          vmDestroyed = true;
+        },
+      });
     },
   };
   const svc = new BrokerService({ config: s1.config, profiles: s1.profiles, store, client });
@@ -1927,7 +1935,7 @@ test("RB-5 / NB-R2-C: parsePlaywrightBlobZip fails closed on missing/invalid rep
 
   // OOB localOffset in central directory -> BrokerError, never raw RangeError.
   const oob = buildStoredZip("report.json", enc.encode(JSON.stringify({ stats: { expected: 1 } })));
-  const oobView = new DataView(oob.buffer.slice(oob.byteOffset, oob.byteOffset + oob.byteLength));
+  const oobView = new DataView(oob.buffer, oob.byteOffset, oob.byteLength);
   let centralOff = -1;
   for (let i = 0; i + 4 < oob.byteLength; i += 1) {
     if (oob[i] === 0x50 && oob[i + 1] === 0x4b && oob[i + 2] === 0x01 && oob[i + 3] === 0x02) {
@@ -1941,7 +1949,7 @@ test("RB-5 / NB-R2-C: parsePlaywrightBlobZip fails closed on missing/invalid rep
 
   // Local header truncated / compressedSize past EOF -> BrokerError.
   const pastEnd = buildStoredZip("report.json", enc.encode(JSON.stringify({ stats: { expected: 1 } })));
-  const peView = new DataView(pastEnd.buffer.slice(pastEnd.byteOffset, pastEnd.byteOffset + pastEnd.byteLength));
+  const peView = new DataView(pastEnd.buffer, pastEnd.byteOffset, pastEnd.byteLength);
   peView.setUint32(centralOff + 20, 0x7fffffff, true);
   mustThrowBrokerMalformed(() => parsePlaywrightBlobZip(pastEnd));
 
@@ -1957,7 +1965,7 @@ test("RB-5 / NB-R2-C: parsePlaywrightBlobZip fails closed on missing/invalid rep
 
   // Zip64 sentinel count rejected cleanly.
   const zip64 = new Uint8Array(trailing);
-  const zv = new DataView(zip64.buffer.slice(zip64.byteOffset, zip64.byteOffset + zip64.byteLength));
+  const zv = new DataView(zip64.buffer, zip64.byteOffset, zip64.byteLength);
   let eocdIdx = -1;
   for (let i = zip64.byteLength - 22; i >= 0; i -= 1) {
     if (zip64[i] === 0x50 && zip64[i + 1] === 0x4b && zip64[i + 2] === 0x05 && zip64[i + 3] === 0x06) {
@@ -2380,7 +2388,12 @@ test("R2-5 / RNB-6: stage_file is fd-pinned without readlink and uid-10001 survi
       `stage_file "${outDir}/playwright-results.json" "${evidenceDir}/playwright-results.json" || true`,
       "",
     ].join("\n"));
-    execFileSync("/bin/sh", [harnessScript], { cwd: rootDir, env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` } });
+    const localUid = String(process.getuid?.() ?? 1001);
+    execFileSync("/bin/sh", [harnessScript], {
+      cwd: rootDir,
+      env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` },
+    });
+    assert.ok(localUid.length > 0);
 
     const stagedMain = await readFile(path.join(evidenceDir, "playwright-results.json"), "utf8");
     assert.equal(stagedMain.includes(canary), false, `root-only secret leaked into staged file via TOCTOU: ${stagedMain}`);

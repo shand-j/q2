@@ -35,13 +35,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export const MAX_BLOB_REPORT_BYTES = 1024 * 1024;
+
 export function parsePlaywrightBlobZip(data: Uint8Array): Record<string, unknown> {
-  if (data.byteLength < 22 || data[0] !== 0x50 || data[1] !== 0x4b) {
+  if (!(data instanceof Uint8Array) || data.byteLength < 22 || data[0] !== 0x50 || data[1] !== 0x4b) {
     throw new BrokerError("MALFORMED_RESPONSE", "Invalid Playwright blob zip header");
   }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let eocd = -1;
   for (let i = data.byteLength - 22; i >= Math.max(0, data.byteLength - 65557); i -= 1) {
-    if (data[i] === 0x50 && data[i + 1] === 0x4b && data[i + 2] === 0x05 && data[i + 3] === 0x06) {
+    if (
+      data[i] === 0x50 &&
+      data[i + 1] === 0x4b &&
+      data[i + 2] === 0x05 &&
+      data[i + 3] === 0x06 &&
+      i + 22 + view.getUint16(i + 20, true) === data.byteLength
+    ) {
       eocd = i;
       break;
     }
@@ -49,37 +58,147 @@ export function parsePlaywrightBlobZip(data: Uint8Array): Record<string, unknown
   if (eocd === -1) {
     throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob zip missing end-of-central-directory");
   }
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const diskNo = view.getUint16(eocd + 4, true);
+  const cdDisk = view.getUint16(eocd + 6, true);
+  const diskCount = view.getUint16(eocd + 8, true);
   const count = view.getUint16(eocd + 10, true);
-  let offset = view.getUint32(eocd + 16, true);
+  const cdSize = view.getUint32(eocd + 12, true);
+  const cdOffset = view.getUint32(eocd + 16, true);
+  if (
+    count === 0xffff ||
+    diskCount === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff ||
+    diskNo !== 0 ||
+    cdDisk !== 0 ||
+    diskCount !== count
+  ) {
+    throw new BrokerError("MALFORMED_RESPONSE", "Unsupported or corrupt Playwright blob zip EOCD fields");
+  }
+  if (count === 0 || cdOffset + cdSize > eocd || cdOffset + cdSize > data.byteLength) {
+    throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob zip central directory bounds invalid or empty");
+  }
+
+  let offset = cdOffset;
+  let reportFound = false;
+  let reportObject: Record<string, unknown> | null = null;
+  const decoder = new TextDecoder();
+
   for (let entry = 0; entry < count; entry += 1) {
-    if (offset + 46 > data.byteLength || view.getUint32(offset, true) !== 0x02014b50) {
+    if (
+      offset + 46 > data.byteLength ||
+      offset + 46 > cdOffset + cdSize ||
+      view.getUint32(offset, true) !== 0x02014b50
+    ) {
       throw new BrokerError("MALFORMED_RESPONSE", "Corrupt Playwright blob zip central directory");
     }
+    const flags = view.getUint16(offset + 8, true);
     const method = view.getUint16(offset + 10, true);
     const compressedSize = view.getUint32(offset + 20, true);
+    const uncompressedSize = view.getUint32(offset + 24, true);
     const nameLen = view.getUint16(offset + 28, true);
     const extraLen = view.getUint16(offset + 30, true);
     const commentLen = view.getUint16(offset + 32, true);
     const localOffset = view.getUint32(offset + 42, true);
-    const name = new TextDecoder().decode(data.subarray(offset + 46, offset + 46 + nameLen));
-    if (name.endsWith("report.json") && !name.endsWith("/")) {
+    const entryEnd = offset + 46 + nameLen + extraLen + commentLen;
+    if (entryEnd > data.byteLength || entryEnd > cdOffset + cdSize) {
+      throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob zip entry exceeds central directory bounds");
+    }
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new BrokerError("MALFORMED_RESPONSE", "Zip64 Playwright blob entries are not supported");
+    }
+    const name = decoder.decode(data.subarray(offset + 46, offset + 46 + nameLen));
+
+    if (name === "report.json") {
+      if (reportFound || (flags & 0x1) !== 0) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Duplicate or encrypted report.json in Playwright blob zip");
+      }
+      reportFound = true;
+      if (compressedSize > MAX_BLOB_REPORT_BYTES || uncompressedSize > MAX_BLOB_REPORT_BYTES) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob report.json exceeds uncompressed size bound");
+      }
+      if (localOffset + 30 > data.byteLength || localOffset + 30 > cdOffset) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob zip local header out of bounds");
+      }
       if (view.getUint32(localOffset, true) !== 0x04034b50) {
         throw new BrokerError("MALFORMED_RESPONSE", "Corrupt Playwright blob zip local header");
       }
+      const localMethod = view.getUint16(localOffset + 8, true);
       const localNameLen = view.getUint16(localOffset + 26, true);
       const localExtraLen = view.getUint16(localOffset + 28, true);
+      if (localMethod !== method || localNameLen !== nameLen) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Local header method or name length mismatch");
+      }
       const start = localOffset + 30 + localNameLen + localExtraLen;
+      if (
+        start > data.byteLength ||
+        start + compressedSize > data.byteLength ||
+        localOffset + 30 + localNameLen > data.byteLength
+      ) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob local entry exceeds archive bounds");
+      }
+      const localName = decoder.decode(data.subarray(localOffset + 30, localOffset + 30 + localNameLen));
+      if (localName !== name) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Local header name does not match central directory");
+      }
       const compressed = data.subarray(start, start + compressedSize);
-      const raw = method === 0 ? compressed : method === 8 ? inflateRawSync(compressed) : null;
-      if (!raw) {
+      let raw: Uint8Array;
+      if (method === 0) {
+        if (compressed.byteLength !== uncompressedSize) {
+          throw new BrokerError("MALFORMED_RESPONSE", "Stored Playwright blob size mismatch");
+        }
+        raw = compressed;
+      } else if (method === 8) {
+        try {
+          raw = inflateRawSync(compressed, { maxOutputLength: MAX_BLOB_REPORT_BYTES });
+        } catch (error) {
+          throw new BrokerError(
+            "MALFORMED_RESPONSE",
+            "Playwright blob report.json failed bounded inflate",
+            { cause: error },
+          );
+        }
+      } else {
         throw new BrokerError("MALFORMED_RESPONSE", `Unsupported Playwright blob compression ${method}`);
       }
-      return JSON.parse(new TextDecoder().decode(raw)) as Record<string, unknown>;
+      if (raw.byteLength > MAX_BLOB_REPORT_BYTES || raw.byteLength !== uncompressedSize) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Inflated Playwright blob size mismatch");
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(decoder.decode(raw));
+      } catch (error) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob report.json is not valid JSON", { cause: error });
+      }
+      if (!isRecord(parsed)) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob report.json must be a JSON object");
+      }
+      const stats = parsed["stats"];
+      if (
+        !isRecord(stats) ||
+        typeof stats["expected"] !== "number" ||
+        !Number.isFinite(stats["expected"]) ||
+        stats["expected"] < 0 ||
+        Object.values(stats).some(
+          (v) => typeof v !== "number" || !Number.isFinite(v) || v < 0,
+        )
+      ) {
+        throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob report.json stats must be finite non-negative numbers");
+      }
+      reportObject = parsed;
     }
-    offset += 46 + nameLen + extraLen + commentLen;
+
+    offset = entryEnd;
   }
-  return { stats: { expected: 0, unexpected: 0, flaky: 0, skipped: 0 } };
+
+  if (offset !== cdOffset + cdSize) {
+    throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob central directory entry count mismatch");
+  }
+  if (!reportFound || !reportObject) {
+    throw new BrokerError("MALFORMED_RESPONSE", "Playwright blob zip missing exact report.json entry");
+  }
+  return reportObject;
 }
 
 export function normalizePlaywrightReport(

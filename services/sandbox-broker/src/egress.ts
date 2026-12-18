@@ -217,10 +217,10 @@ export function renderNftablesRuleset(
     "    ct state invalid counter drop",
     "    ip daddr @metadata_v4 counter drop",
     "    ip6 daddr fd00:ec2::254 counter drop",
+    '    oifname "lo" counter accept',
     `    ${PLATFORM_AGENT_EXEMPTION}`,
     "    ip daddr @private_v4 counter drop",
     "    ip6 daddr @blocked_v6 counter drop",
-    '    oifname "lo" counter accept',
     `    ip daddr ${plan.resolverIp} udp dport 53 counter accept`,
     `    ip daddr ${plan.resolverIp} tcp dport 53 counter accept`,
   ];

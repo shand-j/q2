@@ -498,7 +498,8 @@ export class FakeRailwayClient implements SandboxClient {
         });
         const reporterMatch = /--reporter=([A-Za-z0-9_,-]+)/.exec(session.command);
         const reporters = reporterMatch?.[1]?.split(",") ?? [];
-        const jsonOutput = /PLAYWRIGHT_JSON_OUTPUT_NAME='([^']+)'/.exec(session.command)?.[1];
+        const jsonMatch = /PLAYWRIGHT_JSON_OUTPUT_NAME=(?:'([^']+)'|([^'\s]+))/.exec(session.command);
+        const jsonOutput = jsonMatch?.[1] ?? jsonMatch?.[2];
         if (
           scenario.kind !== "missing_shard_result" &&
           reporters.includes("json") &&
