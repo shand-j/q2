@@ -34,10 +34,14 @@
         {
           "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n5_create_plan_enforces_explicit_instance_binding",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_nr3_create_plan_instance_binding_guard_disposition",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 8,
+      "passed": 9,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -48,7 +52,8 @@
         "tests/unit/evidence/test_evidence_qa_regressions.py::test_high1_uuid_identifiers_persist_across_full_bundle_lifecycle",
         "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium1_sql_upsert_preserves_staged_shards_and_rejects_cross_instance",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b2_finalize_bundle_with_null_data_snapshot_preserves_required_key",
-        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n5_create_plan_enforces_explicit_instance_binding"
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n5_create_plan_enforces_explicit_instance_binding",
+        "tests/unit/evidence/test_round4_remediation.py::test_nr3_create_plan_instance_binding_guard_disposition"
       ]
     },
     {
@@ -113,10 +118,98 @@
         {
           "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n3_s3_multipart_upload_uses_configured_sse",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_nr2_chunked_body_without_content_length_capped_streaming",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb1_finalize_and_bound_save_on_file_sql_multiple_fk_connections",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb1_shared_sql_helpers_enforce_foreign_keys",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb2_bind_unbound_positive_and_idempotent[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb2_bind_unbound_positive_and_idempotent[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb2_multi_id_bind_failure_atomic_and_specific[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb2_multi_id_bind_failure_atomic_and_specific[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[html-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[html-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[json-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[json-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[log-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[log-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[conflict_bytes-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[conflict_bytes-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[mixed_media-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[mixed_media-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[same_media-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[same_media-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_deterministic_interleaving_preserves_winner_blob[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb4_deterministic_interleaving_preserves_winner_blob[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb5_pg_run_row_for_update_emitted_before_bundle_check",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 15,
+      "passed": 37,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -134,7 +227,29 @@
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobber[sql]",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low3_s3_download_url_sanitizes_filename",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n2_chunk_size_limit_enforced_in_manager_and_router",
-        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n3_s3_multipart_upload_uses_configured_sse"
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n3_s3_multipart_upload_uses_configured_sse",
+        "tests/unit/evidence/test_round4_remediation.py::test_nr2_chunked_body_without_content_length_capped_streaming",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb1_finalize_and_bound_save_on_file_sql_multiple_fk_connections",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb1_shared_sql_helpers_enforce_foreign_keys",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb2_bind_unbound_positive_and_idempotent[memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb2_bind_unbound_positive_and_idempotent[sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb2_multi_id_bind_failure_atomic_and_specific[memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb2_multi_id_bind_failure_atomic_and_specific[sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[html-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[html-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[json-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[json-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[log-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb3_transformed_artifact_double_finalize_reconcile_restart[log-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[conflict_bytes-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[conflict_bytes-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[mixed_media-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[mixed_media-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[same_media-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[same_media-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_deterministic_interleaving_preserves_winner_blob[memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb4_deterministic_interleaving_preserves_winner_blob[sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb5_pg_run_row_for_update_emitted_before_bundle_check"
       ]
     },
     {
@@ -167,10 +282,46 @@
         {
           "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_shard_attempt_exit_code_and_unplanned_shard_guards",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high3_restore_rejects_plan_overwrite_and_poisoned_digest[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high3_restore_rejects_plan_overwrite_and_poisoned_digest[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high4_restore_rejects_forged_passing_and_unlisted_artifacts[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high4_restore_rejects_forged_passing_and_unlisted_artifacts[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_missing_defects_not_written_when_bundle_save_fails[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_missing_defects_not_written_when_bundle_save_fails[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_registry_assert_passing_rejects_unpersisted_bundle_edits",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_nr1_live_assert_passing_and_idempotent_release[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_nr1_live_assert_passing_and_idempotent_release[sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 7,
+      "passed": 16,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -180,7 +331,16 @@
         "tests/unit/evidence/test_at_005_03_completeness.py::test_required_shard_without_terminal_result_cannot_pass",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_shard[nonzero_exit]",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_shard[rogue_shard]",
-        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_shard_attempt_exit_code_and_unplanned_shard_guards"
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_shard_attempt_exit_code_and_unplanned_shard_guards",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high3_restore_rejects_plan_overwrite_and_poisoned_digest[memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high3_restore_rejects_plan_overwrite_and_poisoned_digest[sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high4_restore_rejects_forged_passing_and_unlisted_artifacts[memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high4_restore_rejects_forged_passing_and_unlisted_artifacts[sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_missing_defects_not_written_when_bundle_save_fails[memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_missing_defects_not_written_when_bundle_save_fails[sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_registry_assert_passing_rejects_unpersisted_bundle_edits",
+        "tests/unit/evidence/test_round4_remediation.py::test_nr1_live_assert_passing_and_idempotent_release[memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_nr1_live_assert_passing_and_idempotent_release[sql]"
       ]
     },
     {
@@ -281,10 +441,86 @@
         {
           "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16]",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_quarantine_policy_catches_nonascii_and_bom_tokens",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[tar_trailing_token-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[tar_trailing_token-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_accent-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_accent-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_bom_fffe-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_bom_fffe-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_cjk-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_cjk-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_jpeg_eoi-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_jpeg_eoi-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bin_ff-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bin_ff-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bom_fffe-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bom_fffe-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_jwt_ffd9-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_jwt_ffd9-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_trailing_token-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_trailing_token-sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 24,
+      "passed": 43,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -311,7 +547,26 @@
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_bom_prefixed_binary_still_scans_raw_ascii_tokens",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16-be]",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16-le]",
-        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16]"
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_quarantine_policy_catches_nonascii_and_bom_tokens",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[tar_trailing_token-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[tar_trailing_token-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_accent-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_accent-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_bom_fffe-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_bom_fffe-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_cjk-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_cjk-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_jpeg_eoi-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[top_jpeg_eoi-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bin_ff-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bin_ff-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bom_fffe-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_bom_fffe-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_jwt_ffd9-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_jwt_ffd9-sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_trailing_token-memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium2_secret_boundary_and_trailing_vectors_never_leak_verified[zip_trailing_token-sql]"
       ]
     },
     {
@@ -484,10 +739,130 @@
         {
           "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n4_restore_cleans_up_partial_rows_on_mid_restore_failure",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high2_restore_cannot_downgrade_or_forge_proposal_status[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high2_restore_cannot_downgrade_or_forge_proposal_status[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_malformed_export_models_return_typed_4xx_not_500[audit_model]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_malformed_export_models_return_typed_4xx_not_500[manifest_extra]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_malformed_export_models_return_typed_4xx_not_500[manifest_negative]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium1_intra_export_duplicate_ids_rejected_before_write",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium3_export_audit_scoped_and_partial_remap_safe[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium3_export_audit_scoped_and_partial_remap_safe[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium3_restore_rejects_unscoped_audit_targets_before_writes",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_nr4_tar_bundle_member_prefix_strict",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[defect-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[defect-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[plan-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[plan-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[retention-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[retention-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_exact_same_store_repeat_restore_unchanged[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_exact_same_store_repeat_restore_unchanged[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[defect-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[defect-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[plan_upsert-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[plan_upsert-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[proposal-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[proposal-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[retention-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[retention-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[save_bundle-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[save_bundle-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 42,
+      "passed": 72,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -532,7 +907,37 @@
         "tests/unit/evidence/test_round3_export_restore_security.py::test_n4_restore_reverifies_stored_artifact_digests_and_rolls_back",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low4_failed_physical_delete_persists_pending_deletion_status",
         "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n1_post_finalize_quarantine_hold_revocation_and_release",
-        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n4_restore_cleans_up_partial_rows_on_mid_restore_failure"
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n4_restore_cleans_up_partial_rows_on_mid_restore_failure",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high2_restore_cannot_downgrade_or_forge_proposal_status[memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_high2_restore_cannot_downgrade_or_forge_proposal_status[sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_malformed_export_models_return_typed_4xx_not_500[audit_model]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_malformed_export_models_return_typed_4xx_not_500[manifest_extra]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_low_malformed_export_models_return_typed_4xx_not_500[manifest_negative]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium1_intra_export_duplicate_ids_rejected_before_write",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium3_export_audit_scoped_and_partial_remap_safe[memory]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium3_export_audit_scoped_and_partial_remap_safe[sql]",
+        "tests/unit/evidence/test_round4_qa_remediation.py::test_qa_medium3_restore_rejects_unscoped_audit_targets_before_writes",
+        "tests/unit/evidence/test_round4_remediation.py::test_nr4_tar_bundle_member_prefix_strict",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[defect-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[defect-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[plan-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[plan-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[retention-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_conflicting_preexisting_rows_rejected_before_any_write[retention-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_exact_same_store_repeat_restore_unchanged[memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_exact_same_store_repeat_restore_unchanged[sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[defect-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[defect-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[plan_upsert-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[plan_upsert-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[proposal-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[proposal-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[retention-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[retention-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[save_bundle-memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[save_bundle-sql]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[memory]",
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[sql]"
       ]
     }
   ],
