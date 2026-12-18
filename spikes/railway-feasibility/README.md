@@ -194,15 +194,24 @@ NOT sweep the host UID:
   synthetic `/tmp/pw-probe.html` page and asserts both `<title>synthetic-ok</title>` and JS-rendered
   `pw-js-42` (Chromium's inner sandbox is disabled because `max_user_namespaces=0` and
   `no_new_privs=1` already confine it inside the disposable microVM).
-- **Explicit `ExecHandle.kill()` semantics & OOM probing:** `railway@3.22.1`'s `handle.kill(signal)`
-  sends a **single** signal with no automatic KILL escalation; calling it right after `sessionName`
-  can race process `exec` and let the command run to natural completion. Callers must gate on
-  payload readiness and escalate TERM→KILL after a grace period (or rely on `run-bounded.sh` /
-  `timeoutSec`). Likewise, lazy `bytearray(64MB)` `mmap` allocations stall in kernel reclaim under
-  host CPU throttling; `SPIKE-04` touches every 4 KiB page so cgroup `memory.max` triggers
-  `oom_kill >= 1` deterministically (~4s when idle; supervisor budget `timeoutSec=60` allows
-  slow direct reclaim under host memory contention while the assertion still strictly
-  requires `timedOut=false` and `oom_kill >= 1`).
+- **Explicit `ExecHandle.kill()` semantics & deterministic OOM probing (`SPIKE-04`):**
+  `railway@3.22.1`'s `handle.kill(signal)` sends a **single** signal with no automatic KILL
+  escalation; calling it right after `sessionName` can race process `exec` and let the command run
+  to natural completion. Callers must gate on payload readiness and escalate TERM→KILL after a grace
+  period (or rely on `run-bounded.sh` / `timeoutSec`).
+  Railway's Cloud Hypervisor microVMs boot with ~467 MiB RAM and **demand-driven `virtio_mem`
+  hotplug** (~256 MiB per ~500ms under load) plus 256 MiB of **zram swap**, while Railway manages
+  cgroup `memory.high` (~93% of plugged RAM, or `7/8 × memory.max` once RAM exceeds `memory.max`).
+  An unpinned anonymous allocator (even with 4 KiB page touching) can cross `memory.high` while
+  `virtio_mem` is still plugging RAM and get trapped in >30–40s of `memory.high` reclaim + zram
+  swap thrashing until `tcp-proxy` drops the session (`raw.exitCode=-1`, no fresh result). Pacing
+  allocation does not help (it settles into a `memory.high` swap live-lock). Instead, `SPIKE-04`
+  passes trusted `QAAS_RUNNER_MEMLOCK_BYTES=1073741824` (validated `1..1073741824`, applied by root
+  `bootstrap-runner.sh` via `prlimit --memlock` before `seccomp-exec`/`setpriv`, still hard-capped
+  by cgroup `memory.max`) and calls `mlockall(MCL_CURRENT|MCL_FUTURE)` (failing closed on error).
+  Unevictable pages cannot be swapped to zram, so reclaim immediately reports `all_unreclaimable`
+  and the OOM killer terminates the payload in <1s (`exitCode=137`, `timedOut=false`,
+  `memory.events oom_kill >= 1`). Every `SPIKE-04` assertion predicate is unchanged.
 - **Durable-session detach/reattach (`SPIKE-09`):** detaching immediately after `sessionName` can
   race server-side session registration (`sessions()` listing / log replay). The probe waits for
   the first `tick-1` stdout chunk before `detach()` and polls `sessions()` (up to ~10s) for the
@@ -227,12 +236,16 @@ NOT sweep the host UID:
   call generates a fresh `QAAS_EXEC_ID` (`randomUUID()`) and sets
   `QAAS_RESULT_PATH=/run/qaas/out/result-<QAAS_EXEC_ID>.json` (forced after `opts.env` and
   `opts.exec.env` so callers cannot override them). `bootstrap-runner.sh` writes `"execId"` into
-  `/run/qaas/isolation.json` immediately before `exec setpriv` privilege drop; `run-bounded.sh` writes
-  `"execId"` into `QAAS_RESULT_PATH` after the payload finishes. After `sandbox.exec` returns,
+  `/run/qaas/isolation.json` immediately before `exec setpriv` privilege drop; `run-bounded.sh`
+  **atomically** publishes `"execId"` into `QAAS_RESULT_PATH` (via `${RESULT_PATH}.tmp.$$` + `mv -f`)
+  after the payload finishes so readers never observe partial JSON. After `sandbox.exec` returns,
   `execHardened` requires **both** a readable result JSON at that unique path with `result.execId === execId`
   and numeric `result.exitCode` **and** `isolation.json` with `isolation.execId === execId`. It throws a
   descriptive error (including `raw.exitCode`, `raw.timedOut`, and stderr tail) on missing files,
   invalid JSON, missing/mismatched `execId`, non-numeric `exitCode`, bootstrap exit `78`/`2`, or any
+  session loss — explicitly distinguishing **bootstrap failed before privilege drop** (stale/missing
+  `isolation.execId`) from **bootstrap completed but session ended before `run-bounded.sh` finalized
+  `result.json`** (matching `isolation.execId`, e.g. `tcp-proxy` `raw.exitCode=-1`), or any
   other pre-`run-bounded.sh` failure — it **never** falls back to a stale default `result.json`
   reporting `exitCode: 0`. Payload runs that genuinely reach `run-bounded.sh` and exit non-zero
   (e.g. `exit 42`, timeout `124`/`137`, OOM `137`) have fresh matching `result.json` and return normally
@@ -250,7 +263,8 @@ NOT sweep the host UID:
 - **Reserved `QAAS_*` control environment:** `execHardened` `opts.env` is trusted broker control input
   (used for `QAAS_BOOTSTRAP_ALLOW_TCP`, `QAAS_READONLY_PATHS`, etc.) merged over `qaasEnv` — variables
   such as `QAAS_RUNNER_UID`, `QAAS_ALLOW_UNRESTRICTED_USERNS`, `QAAS_SECCOMP_ALLOW_USERNS`,
-  `QAAS_ALLOW_ROOT_UID_SWEEP`, and `QAAS_READONLY_PATHS` alter security behavior. Brokers must never
+  `QAAS_ALLOW_ROOT_UID_SWEEP`, `QAAS_READONLY_PATHS`, and `QAAS_RUNNER_MEMLOCK_BYTES` alter security
+  or resource-limit behavior (both `opts.env` and `opts.exec.env` are trusted control input). Brokers must never
   pass untrusted RunSpec env straight into `opts.env`: allowlist task keys (e.g. `QAAS_TASK_*`) and
   strip reserved `QAAS_*` control variables first. `QAAS_EXEC_ID` and `QAAS_RESULT_PATH` are always
   forced last by `execHardened`.
