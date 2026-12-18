@@ -1,0 +1,5 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1797369344904,"min_protocol_version":"1.5"}
+{"type":"goal.create","agentId":"main","goalId":"22222222-3333-4444-8555-666666666666","objective":"Synthetic monthly quota pause fixture","time":1797369344904}
+{"type":"goal.update","agentId":"main","tokensUsed":1200,"time":1797369345828}
+{"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"code":"provider.api_error","message":"You've reached your monthly quota. Your quota will reset at the start of the next billing cycle.","name":"APIProviderQuotaExhaustedError","details":{"requestId":null,"statusCode":429},"retryable":false},"durationMs":12000,"continuation":"none","time":1797371000000}
+{"type":"goal.update","agentId":"main","status":"paused","reason":"Paused after provider API error: You've reached your monthly quota. Your quota will reset at the start of the next billing cycle.","wallClockMs":12000,"actor":"runtime","time":1797371000010}

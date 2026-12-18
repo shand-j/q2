@@ -1,0 +1,25 @@
+{
+  "code": 0,
+  "msg": "success",
+  "data": {
+    "kind": "ok",
+    "quota": {
+      "usages": {
+        "limit5h": {
+          "usedRatio": 0.1771,
+          "resetAt": "2026-12-16T05:31:35Z"
+        },
+        "monthTotal": {
+          "usedRatio": 0.6211,
+          "resetAt": "2026-12-20T00:00:00Z"
+        },
+        "monthCode": {
+          "usedRatio": 0.3143,
+          "resetAt": "2026-12-20T00:00:00Z"
+        }
+      },
+      "extraUsage": null
+    }
+  },
+  "request_id": "01M9YB29S41Y2JYNEHBM11YG6H"
+}
