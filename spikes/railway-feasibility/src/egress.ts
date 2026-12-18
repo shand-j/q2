@@ -14,6 +14,7 @@ export interface EgressPolicy {
   deniedControlHosts: string[];
   pinHosts: boolean;
   enableNftLog?: boolean;
+  preservePlatformAgent?: boolean;
 }
 
 export interface RenderedEgress {
@@ -136,7 +137,21 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
 
   const template = fs.readFileSync(templatePath, "utf8");
   const logStmt = (prefix: string): string => (policy.enableNftLog ? `log prefix "${prefix}"` : "");
+  const platformAgentExemption = policy.preservePlatformAgent
+    ? [
+        "",
+        "        # Railway microVM core agent (rlwy-init, uid=0 in init_user_ns) health/control/DNS channel.",
+        "        # Mirrors Railway's built-in railway_idle \"core\" exemption; guest cgroupv2 path lookup is unavailable.",
+        "        # Scope: placed AFTER IPv4 metadata denies but BEFORE IPv6 ULA (fc00::/7, incl. fd00:ec2::254 and fd12::10),",
+        "        # Railway control-plane, and private_v4 denies — so uid=0 on eth0 (rlwy-init AND raw sandbox.exec()) bypasses",
+        "        # those later denies. Untrusted payloads must never run as raw uid=0 exec; bootstrap-runner.sh + setpriv",
+        "        # runs them as uid=10001 with no_new_privs and max_user_namespaces=0, so uid=10001 never matches skuid=0.",
+        "        meta skuid 0 oifname \"eth0\" counter accept comment \"railway core init (rlwy-init)\"",
+        "",
+      ].join("\n")
+    : "";
   const replacements: Record<string, string> = {
+    "{{PLATFORM_AGENT_EXEMPTION}}": platformAgentExemption,
     "{{ALLOWED_TCP_V4}}": nftSetLiteral([...allowedTcpV4], "192.0.2.254 . 9"),
     "{{ALLOWED_UDP_V4}}": nftSetLiteral([...allowedUdpV4], "192.0.2.254 . 9"),
     "{{ALLOWED_TCP_V6}}": nftSetLiteral([...allowedTcpV6], "2001:db8::254 . 9"),
@@ -178,16 +193,22 @@ export async function renderEgressRuleset(templatePath: string, policy: EgressPo
   };
 }
 
+export function renderCountersOnlyRuleset(ruleset: string): string {
+  return ruleset
+    .replace(/[ \t]*log prefix "[^"]*"/g, "")
+    .replace(/\}[ \t]*\}/g, "}\n}");
+}
+
 export function parseHostPort(value: string, defaultPort: number): DestinationPort {
   const trimmed = value.trim();
   const m = /^(.+):(\d{1,5})$/.exec(trimmed);
-  if (m) {
-    const port = Number(m[2]);
-    assertValidPort(port);
-    return { host: m[1]!, port };
+  const host = m ? m[1]! : trimmed;
+  const port = m ? Number(m[2]) : defaultPort;
+  assertValidPort(port);
+  if (!net.isIP(host) && !IPV4_RE.test(host) && !IPV6_RE.test(host) && !HOSTNAME_RE.test(host)) {
+    throw new Error(`Invalid host in target: ${host}`);
   }
-  assertValidPort(defaultPort);
-  return { host: trimmed, port: defaultPort };
+  return { host, port };
 }
 
 export function runnerAssetPaths(): { bootstrap: string; bounded: string; template: string; seccompSource: string } {

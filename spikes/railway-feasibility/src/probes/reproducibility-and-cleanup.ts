@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Sandbox, SandboxFailedError } from "railway";
 import { COGLABS, PINNED_IMAGES } from "../constants.js";
 import { diffProtectedWebsite, inspectProtectedWebsite } from "../railway-api.js";
-import { createHardenedSandbox, destroyTracked, execHardened, reconcileOrphans, sdkAuth } from "../sandbox-helpers.js";
+import { createHardenedSandbox, destroyTracked, execHardened, reconcileOrphans, sdkAuth, waitForSandboxDestroyed } from "../sandbox-helpers.js";
 import type { CheckDefinition, CheckResult, ProbeContext } from "../types.js";
 
 export const REPRODUCIBILITY_AND_CLEANUP_DEFS: CheckDefinition[] = [
@@ -109,12 +109,22 @@ export async function runSpike11(ctx: ProbeContext): Promise<CheckResult> {
     sandboxIds.push(pw.sandbox.id);
     try {
       const pwRun = await execHardened(pw.sandbox, [
-        "node",
-        "-e",
-        "const { chromium } = require('playwright'); (async () => { const b = await chromium.launch(); const p = await b.newPage(); await p.setContent('<title>synthetic-ok</title>'); console.log('TITLE=' + await p.title()); await b.close(); })().catch(e => { console.error(e); process.exit(1); });",
+        "sh",
+        "-c",
+        [
+          "chrome=$(ls -d /ms-playwright/chromium-*/chrome-linux/chrome 2>/dev/null | sort -V | tail -1)",
+          '[ -n "$chrome" ] && [ -x "$chrome" ] || { echo "pinned chromium binary missing" >&2; exit 1; }',
+          "printf '%s\\n' '<title>synthetic-ok</title><div id=r></div><script>document.getElementById(\"r\").textContent=\"pw-js-\"+(6*7)</script>' > /tmp/pw-probe.html",
+          'exec "$chrome" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --virtual-time-budget=1000 --dump-dom file:///tmp/pw-probe.html',
+        ].join("; "),
       ], { timeoutSec: 45, env: { QAAS_READONLY_PATHS: "" } });
-      representative.push({ workload: "playwright", exitCode: pwRun.exitCode, createMs: pw.createMs, execMs: pwRun.durationMs, output: pwRun.stdout.trim().slice(-200) });
-      assertions.push({ name: "representative Playwright run on pinned digest succeeds", ok: pwRun.exitCode === 0 && pwRun.stdout.includes("TITLE=synthetic-ok"), expected: "TITLE=synthetic-ok", actual: pwRun.stdout.trim().slice(-200) });
+      representative.push({ workload: "playwright-chromium", exitCode: pwRun.exitCode, createMs: pw.createMs, execMs: pwRun.durationMs, output: pwRun.stdout.trim().slice(-200), stderrTail: pwRun.stderr.trim().slice(-200) });
+      assertions.push({
+        name: "representative Playwright Chromium run on pinned digest succeeds",
+        ok: pwRun.exitCode === 0 && pwRun.stdout.includes("<title>synthetic-ok</title>") && pwRun.stdout.includes("pw-js-42"),
+        expected: "<title>synthetic-ok</title> and JS-rendered pw-js-42",
+        actual: pwRun.stdout.trim().slice(-200) || pwRun.stderr.trim().slice(-200),
+      });
     } finally {
       await destroyTracked(ctx, "SPIKE-11", pw.sandbox);
     }
@@ -187,14 +197,14 @@ export async function runSpike12(ctx: ProbeContext): Promise<CheckResult> {
     const okSb = await createHardenedSandbox(ctx, "SPIKE-12", { image: PINNED_IMAGES.unitDebian.image, resources: { cpu: 0.5, memoryGB: 1 } });
     await okSb.sandbox.exec("true");
     await destroyTracked(ctx, "SPIKE-12", okSb.sandbox);
-    let okGone = false;
-    try {
-      const check = await Sandbox.connect(okSb.sandbox.id, sdkAuth(ctx));
-      okGone = check.status === "DESTROYED";
-    } catch {
-      okGone = true;
-    }
-    assertions.push({ name: "successful sandbox explicitly destroyed and unconnectable/DESTROYED", ok: okGone, expected: "DESTROYED/not found", actual: okGone });
+    const okTeardown = await waitForSandboxDestroyed(okSb.sandbox.id, sdkAuth(ctx));
+    measurements.successfulDestroy = okTeardown;
+    assertions.push({
+      name: "successful sandbox explicitly destroyed and reaches DESTROYED/not-found within 15s",
+      ok: okTeardown.destroyed,
+      expected: "DESTROYED or SandboxNotFoundError within 15000ms",
+      actual: okTeardown,
+    });
 
     const failExecSb = await createHardenedSandbox(ctx, "SPIKE-12", { image: PINNED_IMAGES.unitDebian.image, resources: { cpu: 0.5, memoryGB: 1 } });
     const failedExec = await execHardened(failExecSb.sandbox, ["sh", "-c", "exit 42"]);

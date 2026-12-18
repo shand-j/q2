@@ -10,6 +10,7 @@ KILL_AFTER_SEC="${QAAS_KILL_AFTER_SEC:-5}"
 MAX_OUTPUT_BYTES="${QAAS_MAX_OUTPUT_BYTES:-65536}"
 MAX_ARTIFACT_BYTES="${QAAS_MAX_ARTIFACT_BYTES:-8388608}"
 WORK_DIR="${QAAS_WORK_DIR:-/run/qaas/out}"
+SCRATCH_DIR="${QAAS_SCRATCH_DIR:-$WORK_DIR}"
 RESULT_PATH="${QAAS_RESULT_PATH:-$WORK_DIR/result.json}"
 
 if [ "$#" -lt 1 ]; then
@@ -23,13 +24,14 @@ fi
 
 KILL_AFTER_MS=$(awk -v s="$KILL_AFTER_SEC" 'BEGIN { if (s ~ /^[0-9]+([.][0-9]+)?$/) printf "%d", s * 1000; else print 5000 }')
 
-mkdir -p "$WORK_DIR" || { echo "run-bounded: cannot create $WORK_DIR" >&2; exit 70; }
-FIFO_OUT="$WORK_DIR/.stdout.raw.fifo"
-FIFO_ERR="$WORK_DIR/.stderr.raw.fifo"
-FIFO_OUT_FULL="$WORK_DIR/.stdout.full.fifo"
-FIFO_ERR_FULL="$WORK_DIR/.stderr.full.fifo"
-FIFO_OUT_BOUND="$WORK_DIR/.stdout.bound.fifo"
-FIFO_ERR_BOUND="$WORK_DIR/.stderr.bound.fifo"
+mkdir -p "$WORK_DIR" "$SCRATCH_DIR" || { echo "run-bounded: cannot create $WORK_DIR or $SCRATCH_DIR" >&2; exit 70; }
+rm -f "$RESULT_PATH" "$WORK_DIR/result.json" "$WORK_DIR/stdout.captured" "$WORK_DIR/stderr.captured" 2>/dev/null || true
+FIFO_OUT="$SCRATCH_DIR/.stdout.raw.fifo"
+FIFO_ERR="$SCRATCH_DIR/.stderr.raw.fifo"
+FIFO_OUT_FULL="$SCRATCH_DIR/.stdout.full.fifo"
+FIFO_ERR_FULL="$SCRATCH_DIR/.stderr.full.fifo"
+FIFO_OUT_BOUND="$SCRATCH_DIR/.stdout.bound.fifo"
+FIFO_ERR_BOUND="$SCRATCH_DIR/.stderr.bound.fifo"
 rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND"
 mkfifo "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" || exit 70
 
@@ -51,6 +53,9 @@ CHILD_PID=""
 READER_OUT_PID=""
 READER_ERR_PID=""
 ESCALATOR_PID=""
+WATCHDOG_PID=""
+TIMEOUT_FLAG="$SCRATCH_DIR/.deadline-expired"
+rm -f "$TIMEOUT_FLAG" 2>/dev/null || true
 RESULT_WRITTEN=0
 CANCELLED=0
 CANCEL_RC=0
@@ -79,7 +84,7 @@ add_descendants() {
 
 build_excluded_pids() {
   get_self_pid
-  excluded=" 1 $GOT_SELF_PID $SELF_PID $PPID $BASELINE_PIDS $READER_OUT_PID $READER_ERR_PID $ESCALATOR_PID "
+  excluded=" 1 $GOT_SELF_PID $SELF_PID $PPID $BASELINE_PIDS $READER_OUT_PID $READER_ERR_PID $ESCALATOR_PID $WATCHDOG_PID "
   be_p="$SELF_PID"
   while [ -n "$be_p" ] && [ "$be_p" -gt 1 ] 2>/dev/null; do
     case "$excluded" in *" $be_p "*) ;; *) excluded="$excluded $be_p " ;; esac
@@ -90,7 +95,7 @@ build_excluded_pids() {
       case "$excluded" in *" $be_c "*) ;; *) excluded="$excluded $be_c " ;; esac
     fi
   done
-  add_descendants "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"
+  add_descendants "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID" "$WATCHDOG_PID"
 }
 
 list_runner_pids() {
@@ -160,7 +165,7 @@ signal_runner_processes() {
 
 kill_tree() {
   signal_runner_processes KILL
-  for kt_pid in "$CHILD_PID" "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID"; do
+  for kt_pid in "$CHILD_PID" "$READER_OUT_PID" "$READER_ERR_PID" "$ESCALATOR_PID" "$WATCHDOG_PID"; do
     [ -n "$kt_pid" ] || continue
     for kt_child in $(cat "/proc/$kt_pid/task/$kt_pid/children" 2>/dev/null || true); do
       kill -KILL -- "-$kt_child" 2>/dev/null || kill -KILL "$kt_child" 2>/dev/null || true
@@ -177,8 +182,8 @@ write_result() {
   DURATION_MS=$((END_MS - START_MS))
   if [ "$DURATION_MS" -lt 0 ] 2>/dev/null; then DURATION_MS=0; fi
 
-  STDOUT_HEAD_BYTES=$(wc -c < "$WORK_DIR/stdout.head" 2>/dev/null | tr -d ' ' || echo 0)
-  STDERR_HEAD_BYTES=$(wc -c < "$WORK_DIR/stderr.head" 2>/dev/null | tr -d ' ' || echo 0)
+  STDOUT_HEAD_BYTES=$(wc -c < "$SCRATCH_DIR/stdout.head" 2>/dev/null | tr -d ' ' || echo 0)
+  STDERR_HEAD_BYTES=$(wc -c < "$SCRATCH_DIR/stderr.head" 2>/dev/null | tr -d ' ' || echo 0)
   STDOUT_FULL_STORED=$(wc -c < "$WORK_DIR/stdout.full" 2>/dev/null | tr -d ' ' || echo 0)
   STDERR_FULL_STORED=$(wc -c < "$WORK_DIR/stderr.full" 2>/dev/null | tr -d ' ' || echo 0)
   : "${STDOUT_HEAD_BYTES:=0}" "${STDERR_HEAD_BYTES:=0}" "${STDOUT_FULL_STORED:=0}" "${STDERR_FULL_STORED:=0}"
@@ -186,17 +191,17 @@ write_result() {
   TRUNCATED_OUT=0
   if [ "$STDOUT_HEAD_BYTES" -gt "$MAX_OUTPUT_BYTES" ] 2>/dev/null; then
     TRUNCATED_OUT=1
-    head -c "$MAX_OUTPUT_BYTES" "$WORK_DIR/stdout.head" > "$WORK_DIR/stdout.captured" 2>/dev/null || true
+    head -c "$MAX_OUTPUT_BYTES" "$SCRATCH_DIR/stdout.head" > "$WORK_DIR/stdout.captured" 2>/dev/null || true
   else
-    cp "$WORK_DIR/stdout.head" "$WORK_DIR/stdout.captured" 2>/dev/null || : > "$WORK_DIR/stdout.captured" 2>/dev/null || true
+    cp "$SCRATCH_DIR/stdout.head" "$WORK_DIR/stdout.captured" 2>/dev/null || : > "$WORK_DIR/stdout.captured" 2>/dev/null || true
   fi
 
   TRUNCATED_ERR=0
   if [ "$STDERR_HEAD_BYTES" -gt "$MAX_OUTPUT_BYTES" ] 2>/dev/null; then
     TRUNCATED_ERR=1
-    head -c "$MAX_OUTPUT_BYTES" "$WORK_DIR/stderr.head" > "$WORK_DIR/stderr.captured" 2>/dev/null || true
+    head -c "$MAX_OUTPUT_BYTES" "$SCRATCH_DIR/stderr.head" > "$WORK_DIR/stderr.captured" 2>/dev/null || true
   else
-    cp "$WORK_DIR/stderr.head" "$WORK_DIR/stderr.captured" 2>/dev/null || : > "$WORK_DIR/stderr.captured" 2>/dev/null || true
+    cp "$SCRATCH_DIR/stderr.head" "$WORK_DIR/stderr.captured" 2>/dev/null || : > "$WORK_DIR/stderr.captured" 2>/dev/null || true
   fi
 
   ARTIFACT_TRUNCATED_OUT=0
@@ -217,8 +222,10 @@ write_result() {
   : "${STDOUT_CAPTURED_BYTES:=0}" "${STDERR_CAPTURED_BYTES:=0}" "${STDOUT_FULL_BYTES:=0}" "${STDERR_FULL_BYTES:=0}"
 
   TIMED_OUT=0
-  if [ "$CANCELLED" -eq 0 ] && { [ "$CHILD_RC" -eq 124 ] || [ "$CHILD_RC" -eq 137 ]; }; then
-    TIMED_OUT=1
+  if [ "$CANCELLED" -eq 0 ] && [ "${TIMEOUT_SEC:-0}" -gt 0 ] 2>/dev/null; then
+    if [ "$CHILD_RC" -eq 124 ] || [ -f "$TIMEOUT_FLAG" ]; then
+      TIMED_OUT=1
+    fi
   fi
 
   TRUNCATED=0
@@ -235,11 +242,18 @@ write_result() {
   CAP_BND=$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null || echo unknown)
   UID_NOW=$(id -u)
 
-  rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" 2>/dev/null || true
+  rm -f "$FIFO_OUT" "$FIFO_ERR" "$FIFO_OUT_FULL" "$FIFO_ERR_FULL" "$FIFO_OUT_BOUND" "$FIFO_ERR_BOUND" "$TIMEOUT_FLAG" 2>/dev/null || true
 
-  cat > "$RESULT_PATH" 2>/dev/null <<EOF
-{"exitCode":$CHILD_RC,"timedOut":$([ "$TIMED_OUT" -eq 1 ] && echo true || echo false),"cancelled":$([ "$CANCELLED" -eq 1 ] && echo true || echo false),"truncated":$([ "$TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutTruncated":$([ "$TRUNCATED_OUT" -eq 1 ] && echo true || echo false),"stderrTruncated":$([ "$TRUNCATED_ERR" -eq 1 ] && echo true || echo false),"artifactTruncated":$([ "$ARTIFACT_TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutCapturedBytes":$STDOUT_CAPTURED_BYTES,"stderrCapturedBytes":$STDERR_CAPTURED_BYTES,"stdoutHeadBytes":$STDOUT_HEAD_BYTES,"stderrHeadBytes":$STDERR_HEAD_BYTES,"stdoutFullBytes":$STDOUT_FULL_BYTES,"stderrFullBytes":$STDERR_FULL_BYTES,"durationMs":$DURATION_MS,"uid":$UID_NOW,"noNewPrivs":"$NO_NEW_PRIVS","capEff":"$CAP_EFF","capBnd":"$CAP_BND"}
+  RESULT_TMP="${RESULT_PATH}.tmp.$$"
+  rm -f "$RESULT_TMP" 2>/dev/null || true
+  if cat > "$RESULT_TMP" 2>/dev/null <<EOF
+{"execId":"${QAAS_EXEC_ID:-}","exitCode":$CHILD_RC,"timedOut":$([ "$TIMED_OUT" -eq 1 ] && echo true || echo false),"cancelled":$([ "$CANCELLED" -eq 1 ] && echo true || echo false),"truncated":$([ "$TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutTruncated":$([ "$TRUNCATED_OUT" -eq 1 ] && echo true || echo false),"stderrTruncated":$([ "$TRUNCATED_ERR" -eq 1 ] && echo true || echo false),"artifactTruncated":$([ "$ARTIFACT_TRUNCATED" -eq 1 ] && echo true || echo false),"stdoutCapturedBytes":$STDOUT_CAPTURED_BYTES,"stderrCapturedBytes":$STDERR_CAPTURED_BYTES,"stdoutHeadBytes":$STDOUT_HEAD_BYTES,"stderrHeadBytes":$STDERR_HEAD_BYTES,"stdoutFullBytes":$STDOUT_FULL_BYTES,"stderrFullBytes":$STDERR_FULL_BYTES,"durationMs":$DURATION_MS,"uid":$UID_NOW,"noNewPrivs":"$NO_NEW_PRIVS","capEff":"$CAP_EFF","capBnd":"$CAP_BND"}
 EOF
+  then
+    mv -f "$RESULT_TMP" "$RESULT_PATH" 2>/dev/null || rm -f "$RESULT_TMP" 2>/dev/null || true
+  else
+    rm -f "$RESULT_TMP" 2>/dev/null || true
+  fi
 }
 
 on_signal() {
@@ -308,13 +322,25 @@ bound_reader() {
   wait "$tee_pid" 2>/dev/null || true
 }
 
-bound_reader "$FIFO_OUT" "$FIFO_OUT_FULL" "$FIFO_OUT_BOUND" "$WORK_DIR/stdout.full" "$WORK_DIR/stdout.head" "$MAX_OUTPUT_BYTES" "$MAX_ARTIFACT_BYTES" &
+bound_reader "$FIFO_OUT" "$FIFO_OUT_FULL" "$FIFO_OUT_BOUND" "$WORK_DIR/stdout.full" "$SCRATCH_DIR/stdout.head" "$MAX_OUTPUT_BYTES" "$MAX_ARTIFACT_BYTES" &
 READER_OUT_PID=$!
-bound_reader "$FIFO_ERR" "$FIFO_ERR_FULL" "$FIFO_ERR_BOUND" "$WORK_DIR/stderr.full" "$WORK_DIR/stderr.head" "$MAX_OUTPUT_BYTES" "$MAX_ARTIFACT_BYTES" &
+bound_reader "$FIFO_ERR" "$FIFO_ERR_FULL" "$FIFO_ERR_BOUND" "$WORK_DIR/stderr.full" "$SCRATCH_DIR/stderr.head" "$MAX_OUTPUT_BYTES" "$MAX_ARTIFACT_BYTES" &
 READER_ERR_PID=$!
+
+if command -v prlimit >/dev/null 2>&1; then
+  set -- prlimit --fsize="$MAX_ARTIFACT_BYTES" -- "$@"
+else
+  fsize_blocks=$(( (MAX_ARTIFACT_BYTES + 1023) / 1024 ))
+  set -- sh -c 'ulimit -f "$1" 2>/dev/null || true; shift; exec "$@"' sh "$fsize_blocks" "$@"
+fi
 
 CHILD_RC=0
 if [ "$TIMEOUT_SEC" -gt 0 ] 2>/dev/null; then
+  (
+    sleep "$TIMEOUT_SEC" 2>/dev/null || sleep 1
+    : > "$TIMEOUT_FLAG" 2>/dev/null || true
+  ) &
+  WATCHDOG_PID=$!
   timeout --signal=TERM --kill-after="${KILL_AFTER_SEC}s" "${TIMEOUT_SEC}s" "$@" > "$FIFO_OUT" 2> "$FIFO_ERR" &
   CHILD_PID=$!
 else
@@ -327,6 +353,11 @@ if [ -n "${QAAS_READY_FILE:-}" ]; then
 fi
 
 wait "$CHILD_PID" 2>/dev/null || CHILD_RC=$?
+if [ -n "$WATCHDOG_PID" ]; then
+  kill -KILL "$WATCHDOG_PID" 2>/dev/null || true
+  wait "$WATCHDOG_PID" 2>/dev/null || true
+  WATCHDOG_PID=""
+fi
 if [ "$CANCELLED" -eq 1 ]; then
   CHILD_RC="$CANCEL_RC"
   signal_runner_processes TERM

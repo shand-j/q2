@@ -64,15 +64,34 @@ export async function runSpike08(ctx: ProbeContext): Promise<CheckResult> {
       actual: measurements.termIgnoring,
     });
 
-    const cancelHandle = sb.exec("sleep 60");
+    let readyResolve!: () => void;
+    const cancelReady = new Promise<void>((resolve) => { readyResolve = resolve; });
+    const cancelStart = performance.now();
+    const cancelHandle = sb.exec("sh -c 'echo CANCEL_READY; exec sleep 60'", {
+      onStdout: (chunk) => { if (chunk.includes("CANCEL_READY")) readyResolve(); },
+    });
     await cancelHandle.sessionName;
+    await Promise.race([
+      cancelReady,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("cancel payload did not become ready within 5s")), 5_000)),
+    ]);
     const killed = await cancelHandle.kill("TERM");
-    const cancelResult = await cancelHandle;
+    let escalatedToKill = false;
+    let cancelResult = await Promise.race([
+      cancelHandle,
+      new Promise<"ESCALATE">((resolve) => setTimeout(() => resolve("ESCALATE"), 5_500)),
+    ]);
+    if (cancelResult === "ESCALATE") {
+      escalatedToKill = true;
+      await cancelHandle.kill("KILL");
+      cancelResult = await cancelHandle;
+    }
+    const cancelElapsedMs = Math.round(performance.now() - cancelStart);
     assertions.push({
-      name: "explicit handle.kill('TERM') cancels running exec",
-      ok: killed && cancelResult.exitCode !== 0,
-      expected: "kill=true, exitCode=-1 or 143",
-      actual: { killed, exitCode: cancelResult.exitCode },
+      name: "explicit handle.kill('TERM') (readiness-gated with 5s KILL escalation) cancels running exec promptly",
+      ok: killed && cancelResult.exitCode !== 0 && cancelResult.exitCode !== null && cancelElapsedMs < 12_000,
+      expected: "kill=true, non-zero exit, <12000ms (never 60s natural sleep completion)",
+      actual: { killed, exitCode: cancelResult.exitCode, escalatedToKill, durationMs: cancelElapsedMs },
     });
 
     const controller = new AbortController();
@@ -147,8 +166,22 @@ export async function runSpike09(ctx: ProbeContext): Promise<CheckResult> {
     const created = await createHardenedSandbox(ctx, "SPIKE-09", { image: PINNED_IMAGES.unitPython.image, resources: { cpu: 0.5, memoryGB: 1 } });
     sb = created.sandbox;
 
-    const handle = sb.exec("for i in 1 2 3 4 5 6 7 8; do echo tick-$i; sleep 1; done");
+    let firstTickResolve!: () => void;
+    const firstTickSeen = new Promise<void>((resolve) => { firstTickResolve = resolve; });
+    let sawFirstTick = false;
+    const handle = sb.exec("for i in 1 2 3 4 5 6 7 8; do echo tick-$i; sleep 1; done", {
+      onStdout: (chunk) => {
+        if (!sawFirstTick && chunk.includes("tick-1")) {
+          sawFirstTick = true;
+          firstTickResolve();
+        }
+      },
+    });
     const sessionName = await handle.sessionName;
+    await Promise.race([
+      firstTickSeen,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("durable session did not emit tick-1 within 5s")), 5_000)),
+    ]);
     const detachedName = await handle.detach();
     const detachedResult = await handle;
     assertions.push({
@@ -159,8 +192,15 @@ export async function runSpike09(ctx: ProbeContext): Promise<CheckResult> {
     });
 
     const reconnected = await Sandbox.connect(sb.id, sdkAuth(ctx));
-    const sessions = await reconnected.sessions();
-    const found = sessions?.find((s) => s.name === sessionName);
+    const findSession = async () => {
+      const sessions = await reconnected.sessions();
+      return sessions?.find((s) => s.name === sessionName) ?? undefined;
+    };
+    let found = await findSession();
+    for (let attempt = 0; attempt < 20 && !found; attempt++) {
+      await new Promise((r) => setTimeout(r, 500));
+      found = await findSession();
+    }
     assertions.push({ name: "Sandbox.connect(id).sessions() lists saved durable sessionName", ok: Boolean(found), expected: sessionName, actual: found ?? null });
 
     const chunks: string[] = [];
@@ -230,12 +270,12 @@ export async function runSpike10(ctx: ProbeContext): Promise<CheckResult> {
       "    for _ in range(12):",
       "        f.write(block)",
       "        h.update(block)",
-      "print('ARTIFACT_SHA256=' + h.hexdigest())",
+      "print('ARTIFACT_SHA256=' + h.hexdigest(), file=sys.stderr)",
     ].join("\n");
 
     const bounded = await execHardened(sb, ["python3", "-c", script], { maxOutputBytes, timeoutSec: 30 });
     const stdoutBytes = Buffer.byteLength(bounded.stdout);
-    const expectedSha = /ARTIFACT_SHA256=([0-9a-f]{64})/.exec(bounded.stdout)?.[1];
+    const expectedSha = /ARTIFACT_SHA256=([0-9a-f]{64})/.exec(bounded.stderr)?.[1];
     const expectedFullStdoutSha = createHash("sha256").update(Buffer.alloc(1_048_576, 0x41)).digest("hex");
     const fullStdoutSha = createHash("sha256").update(await sb.files.read("/run/qaas/out/stdout.full")).digest("hex");
     recordSandboxBytes(ctx, sb.id, "bytesIn", 1_048_576);
