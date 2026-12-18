@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import AsyncIterator
-from contextlib import suppress
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,7 @@ from qaas.contracts.common import CONTRACT_VERSION, DataClassification, ErrorCla
 from qaas.contracts.redaction import redact_payload
 from qaas.evidence.errors import (
     ArtifactTooLargeError,
+    DigestMismatchError,
     EvidenceError,
     EvidenceImmutableError,
     UnsupportedMediaTypeError,
@@ -56,7 +57,11 @@ from qaas.evidence.specs import (
     utc_now,
 )
 from qaas.evidence.storage import ArtifactBlobStore, normalize_storage_key
-from qaas.evidence.store import EvidenceStore, _check_reupload_compatible
+from qaas.evidence.store import (
+    EvidenceStore,
+    _check_reupload_compatible,
+    _check_spec_against_artifact,
+)
 from qaas.evidence.telemetry import DEFAULT_METRICS, EvidenceMetrics, trace_operation
 
 
@@ -319,6 +324,7 @@ class ResumableUploadManager:
             or identity.run_id != session.run_id
             or identity.attempt != session.attempt
             or identity.idempotency_key != session.idempotency_key
+            or (bool(identity.shard_id) and identity.shard_id != session.shard_id)
         ):
             msg = "finalize identity does not match original upload identity"
             raise UploadConflictError(msg)
@@ -329,22 +335,37 @@ class ResumableUploadManager:
         existing_artifact = await self.store.get_artifact(
             session.instance_id, session.spec.artifact_id
         )
+        if session.state == UploadState.SUCCEEDED:
+            if existing_artifact is None:
+                raise UploadStateError("finalized upload missing artifact record")
+            _check_spec_against_artifact(existing_artifact, session)
+            if (
+                existing_bundle is not None
+                and existing_artifact.evidence_id is not None
+                and existing_artifact.evidence_id != existing_bundle.evidence_id
+            ):
+                raise EvidenceImmutableError(
+                    "finalized artifact is bound to another bundle"
+                )
+            return existing_artifact
         if existing_artifact is not None:
             _check_reupload_compatible(existing_artifact, session)
-            if session.state == UploadState.SUCCEEDED or existing_bundle is not None:
-                if session.state != UploadState.SUCCEEDED:
-                    await self.store.update_upload(
-                        session.model_copy(
-                            update={
-                                "state": UploadState.SUCCEEDED,
-                                "updated_at": utc_now(),
-                            }
-                        )
+            if existing_bundle is not None:
+                if existing_artifact.evidence_id not in (
+                    None,
+                    existing_bundle.evidence_id,
+                ):
+                    raise EvidenceImmutableError("artifact is bound to another bundle")
+                await self.store.update_upload(
+                    session.model_copy(
+                        update={
+                            "state": UploadState.SUCCEEDED,
+                            "updated_at": utc_now(),
+                        }
                     )
-                    await self._cleanup_parts(upload_id)
+                )
+                await self._cleanup_parts(upload_id)
                 return existing_artifact
-        if session.state == UploadState.SUCCEEDED:
-            raise UploadStateError("finalized upload missing artifact record")
         if existing_bundle is not None:
             raise EvidenceImmutableError(
                 "cannot finalize a new artifact after the attempt bundle is finalized"
@@ -397,9 +418,13 @@ class ResumableUploadManager:
                 f"{folder}/{session.instance_id}/{session.run_id}/{session.attempt}/"
                 f"{session.spec.artifact_id}/{safe_name}"
             )
-            blob_preexisting = await self.blobs.exists(storage_key)
-            info = await self.blobs.write_stream(
-                storage_key,
+            staging_final_key = normalize_storage_key(
+                f"staging/{session.instance_id}/{session.run_id}/{session.attempt}/"
+                f"{upload_id}/sanitized-{new_id()}-"
+                f"{inspection.stored_digest.removeprefix('sha256:')[:16]}"
+            )
+            await self.blobs.write_stream(
+                staging_final_key,
                 _single_chunk(inspection.content),
                 max_bytes=max(inspection.stored_size_bytes, 1),
                 expected_digest=inspection.stored_digest,
@@ -413,7 +438,7 @@ class ResumableUploadManager:
                 attempt=session.attempt,
                 shard_id=session.shard_id,
                 artifact_type=session.spec.artifact_type,
-                uri=info.uri,
+                uri=self.blobs.uri_for(storage_key),
                 storage_key=storage_key,
                 filename=safe_name,
                 media_type=inspection.media_type,
@@ -435,14 +460,19 @@ class ResumableUploadManager:
             )
             try:
                 stored = await self.store.put_artifact(artifact)
-            except BaseException:
-                if not blob_preexisting:
-                    with suppress(Exception):
-                        await self.blobs.delete(storage_key)
-                raise
-            if stored.storage_key != storage_key and not blob_preexisting:
-                with suppress(Exception):
-                    await self.blobs.delete(storage_key)
+                if stored.storage_key == storage_key:
+                    await self.blobs.write_stream(
+                        storage_key,
+                        self.blobs.iter_bytes(staging_final_key),
+                        max_bytes=max(stored.size_bytes, 1),
+                        expected_digest=stored.digest,
+                        media_type=stored.media_type,
+                    )
+                    await self._verify_final_blob(
+                        storage_key, stored.digest, stored.size_bytes
+                    )
+            finally:
+                await self.blobs.delete(staging_final_key)
             for finding in inspection.findings:
                 await self._record_defect(
                     session,
@@ -500,6 +530,21 @@ class ResumableUploadManager:
         await self.store.update_upload(failed)
         await self._cleanup_parts(session.upload_id)
         self.metrics.artifacts_rejected.add(1, {"reason": exc.code})
+
+    async def _verify_final_blob(
+        self, storage_key: str, expected_digest: str, expected_size: int
+    ) -> None:
+        hasher = hashlib.sha256()
+        size = 0
+        async for chunk in self.blobs.iter_bytes(storage_key):
+            size += len(chunk)
+            if size > expected_size:
+                msg = "published artifact exceeds committed size"
+                raise DigestMismatchError(msg)
+            hasher.update(chunk)
+        if size != expected_size or f"sha256:{hasher.hexdigest()}" != expected_digest:
+            msg = "published artifact failed post-publish SHA-256 verification"
+            raise DigestMismatchError(msg)
 
     async def _cleanup_parts(self, upload_id: str) -> None:
         keys = await self.store.delete_upload_parts(upload_id)
