@@ -68,7 +68,8 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
   and pre-existing same-UID processes), concurrent bounded pipes (no SIGPIPE, no >64 KiB pipe
   deadlock), disk-bounded artifact capture (ENOSPC-safe result file), actual captured byte counts,
   exact exit-code preservation, `"execId":"$QAAS_EXEC_ID"` in the result JSON, startup removal of
-  stale `result*.json` / `stdout.captured` / `stderr.captured` in `QAAS_WORK_DIR`, and optional
+  its own `QAAS_RESULT_PATH`, legacy default `result.json`, and shared `stdout.captured` /
+  `stderr.captured` in `QAAS_WORK_DIR` (never another exec's `result-<other-id>.json`), and optional
   `QAAS_READY_FILE` notification once traps are armed and the payload is spawned. `QAAS_RESULT_PATH`
   defaults to `$QAAS_WORK_DIR/result.json` (used by direct/local-proof callers); `execHardened`
   always supplies a unique per-exec path. Assumes one active `run-bounded.sh` per `uid=10001` at a
@@ -83,7 +84,7 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
 ```bash
 npm ci
 npm run typecheck
-npm test                 # 23 unit tests (21 pass + 2 conditional skips on shared/non-gcc hosts — see below)
+npm test                 # 24 unit tests (22 pass + 2 conditional skips on shared/non-gcc hosts — see below)
 
 # Fail-closed preflight (exit 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS when no token is set)
 npm run preflight
@@ -97,8 +98,10 @@ export SPIKE_ENVIRONMENT_ID="<validation-environment-uuid>"
 # Required for SPIKE-07 (returns blocked without an unapproved peer target):
 # export SPIKE_ALLOW_PRIVATE_PROBE=1
 # export SPIKE_UNAPPROVED_PRIVATE_TARGET="unapproved-peer.railway.internal:80"
-# Optional approved private target + precompiled static seccomp-exec upload:
+# Optional approved PRIVATE-mode target (applied only to SPIKE-07, never ISOLATED SPIKE-06):
 # export SPIKE_PRIVATE_TARGET_HOST="approved-target.railway.internal:8080"
+# Keep SPIKE_UNAPPROVED_PRIVATE_TARGET set to a DIFFERENT unapproved host:port when running SPIKE-07.
+# Optional precompiled static seccomp-exec upload:
 # export SPIKE_SECCOMP_EXEC_PATH="/path/to/seccomp-exec"
 npm run probe -- --json results/live-report.json
 ```
@@ -229,8 +232,9 @@ NOT sweep the host UID:
   with that `exitCode`. `stdout.captured`, `stderr.captured`, `stdout.full`, and `stderr.full` keep their
   existing `/run/qaas/out/` paths (read only after freshness verification; `SPIKE-10` continues to read
   `/run/qaas/out/stdout.full` directly). Per-exec `result-<uuid>.json` files are removed after reading
-  (best effort via `files.remove`) and cleaned at each `run-bounded.sh` startup alongside stale
-  `result.json`/`stdout.captured`/`stderr.captured`.
+  (best effort via `files.remove`); `run-bounded.sh` startup also removes its own
+  `QAAS_RESULT_PATH`, legacy `result.json`, and prior shared `stdout.captured`/`stderr.captured` before
+  spawning the payload so an early pre-supervisor failure cannot leave fresh-looking artifacts.
 - **Disk caps are per-file, not aggregate:** `prlimit --fsize=$QAAS_MAX_ARTIFACT_BYTES` bounds each
   individual file created by the payload, but `/run/qaas/out` and `/tmp` live on root ext4 — a payload
   can write many `<= MAX_ARTIFACT_BYTES` files until rootfs ENOSPC. PRD-004's broker must enforce
