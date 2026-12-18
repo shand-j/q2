@@ -26,10 +26,18 @@
         {
           "nodeid": "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium1_sql_upsert_preserves_staged_shards_and_rejects_cross_instance",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b2_finalize_bundle_with_null_data_snapshot_preserves_required_key",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n5_create_plan_enforces_explicit_instance_binding",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 6,
+      "passed": 8,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -38,7 +46,9 @@
         "tests/unit/evidence/test_at_005_01_lineage.py::test_multi_shard_bundle_binds_exact_runspec_environment_and_digests",
         "tests/unit/evidence/test_at_005_01_lineage.py::test_retry_attempt_links_previous_attempt_and_preserves_prior_bundle",
         "tests/unit/evidence/test_evidence_qa_regressions.py::test_high1_uuid_identifiers_persist_across_full_bundle_lifecycle",
-        "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium1_sql_upsert_preserves_staged_shards_and_rejects_cross_instance"
+        "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium1_sql_upsert_preserves_staged_shards_and_rejects_cross_instance",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b2_finalize_bundle_with_null_data_snapshot_preserves_required_key",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n5_create_plan_enforces_explicit_instance_binding"
       ]
     },
     {
@@ -67,10 +77,46 @@
         {
           "nodeid": "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium2_sql_write_chunk_atomic_progress_and_retry_count",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b3_sql_upload_provenance_survives_reload",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_bundle_save_and_artifact_binding_are_atomic_in_sql",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_finalize_upload_racing_bundle_finalization_never_leaves_unbound[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_finalize_upload_racing_bundle_finalization_never_leaves_unbound[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobber[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobber[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low3_s3_download_url_sanitizes_filename",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n2_chunk_size_limit_enforced_in_manager_and_router",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n3_s3_multipart_upload_uses_configured_sse",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 6,
+      "passed": 15,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -79,7 +125,16 @@
         "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_s3_backend_multipart_path_style_and_presigned_download",
         "tests/unit/evidence/test_at_005_02_upload_resilience.py::test_upload_conflicts_size_type_limits_cancel_and_reconcile",
         "tests/unit/evidence/test_evidence_qa_regressions.py::test_low2_s3_head_never_labels_composite_checksum_as_object_sha256",
-        "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium2_sql_write_chunk_atomic_progress_and_retry_count"
+        "tests/unit/evidence/test_evidence_qa_regressions.py::test_medium2_sql_write_chunk_atomic_progress_and_retry_count",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b3_sql_upload_provenance_survives_reload",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_bundle_save_and_artifact_binding_are_atomic_in_sql",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_finalize_upload_racing_bundle_finalization_never_leaves_unbound[memory]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_finalize_upload_racing_bundle_finalization_never_leaves_unbound[sql]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobber[memory]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobber[sql]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low3_s3_download_url_sanitizes_filename",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n2_chunk_size_limit_enforced_in_manager_and_router",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n3_s3_multipart_upload_uses_configured_sse"
       ]
     },
     {
@@ -100,17 +155,32 @@
         {
           "nodeid": "tests/unit/evidence/test_at_005_03_completeness.py::test_required_shard_without_terminal_result_cannot_pass",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_shard[nonzero_exit]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_shard[rogue_shard]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_shard_attempt_exit_code_and_unplanned_shard_guards",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 4,
+      "passed": 7,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/evidence/test_at_005_03_completeness.py::test_completeness_evaluation_is_deterministic_and_complete_run_qualifies",
         "tests/unit/evidence/test_at_005_03_completeness.py::test_green_test_status_with_missing_screenshot_is_incomplete_and_unqualified",
         "tests/unit/evidence/test_at_005_03_completeness.py::test_quarantined_required_artifact_does_not_satisfy_completeness",
-        "tests/unit/evidence/test_at_005_03_completeness.py::test_required_shard_without_terminal_result_cannot_pass"
+        "tests/unit/evidence/test_at_005_03_completeness.py::test_required_shard_without_terminal_result_cannot_pass",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_shard[nonzero_exit]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_shard[rogue_shard]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low2_shard_attempt_exit_code_and_unplanned_shard_guards"
       ]
     },
     {
@@ -151,10 +221,70 @@
         {
           "nodeid": "tests/unit/evidence/test_evidence_qa_regressions.py::test_high2_zip_embedded_secret_log_is_redacted_and_repacked",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[\\x89PNG\\r\\n\\x1a\\n<html><script>alert(1)</script>-image/png-fake.png]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data0-application/octet-stream-dos.exe]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data1-application/octet-stream-corrupt.exe]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data2-application/octet-stream-pe.exe]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data3-image/png-fake.png]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium3_multimember_gzip_enforces_max_archive_entries",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_numeric_json_credentials_redacted_and_refs_preserved",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_rejection_audit_and_router_errors_never_persist_raw_secrets",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_tokens_appended_to_raster_never_verified[png]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_tokens_appended_to_raster_never_verified[tar]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_tokens_appended_to_raster_never_verified[zip]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_bom_prefixed_binary_still_scans_raw_ascii_tokens",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16-be]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16-le]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 9,
+      "passed": 24,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -166,7 +296,22 @@
         "tests/unit/evidence/test_at_005_04_hostile_artifacts.py::test_synthetic_credentials_are_redacted_with_safe_audit_defect",
         "tests/unit/evidence/test_evidence_qa_regressions.py::test_high2_tar_and_gzip_embedded_secrets_redacted_and_quarantine_policy",
         "tests/unit/evidence/test_evidence_qa_regressions.py::test_high2_unscannable_oversized_member_and_nested_executable",
-        "tests/unit/evidence/test_evidence_qa_regressions.py::test_high2_zip_embedded_secret_log_is_redacted_and_repacked"
+        "tests/unit/evidence/test_evidence_qa_regressions.py::test_high2_zip_embedded_secret_log_is_redacted_and_repacked",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[\\x89PNG\\r\\n\\x1a\\n<html><script>alert(1)</script>-image/png-fake.png]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data0-application/octet-stream-dos.exe]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data1-application/octet-stream-corrupt.exe]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data2-application/octet-stream-pe.exe]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium2_dos_mz_and_fake_png_sniffing_rejected[data3-image/png-fake.png]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium3_multimember_gzip_enforces_max_archive_entries",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_numeric_json_credentials_redacted_and_refs_preserved",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_rejection_audit_and_router_errors_never_persist_raw_secrets",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_tokens_appended_to_raster_never_verified[png]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_tokens_appended_to_raster_never_verified[tar]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_tokens_appended_to_raster_never_verified[zip]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_bom_prefixed_binary_still_scans_raw_ascii_tokens",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16-be]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16-le]",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_medium4_utf16_logs_inside_zip_redacted_or_quarantined[utf-16]"
       ]
     },
     {
@@ -243,10 +388,106 @@
         {
           "nodeid": "tests/unit/evidence/test_evidence_qa_regressions.py::test_low1_allure_container_children_are_scoped_per_shard",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_direct_exporter_and_restorer_fail_closed_without_root",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-../../outside/secret.bin]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-ABSOLUTE]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-objects/other/secret.bin]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-objects/sha256/../../outside/secret.bin]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-../../outside/foreign-bundle.json]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-./bundles/foreign-bundle.json]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-ABSOLUTE]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-bundles/../../outside/foreign-bundle.json]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-bundles\\\\foreign-bundle.json]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-elsewhere/foreign-bundle.json]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_restore_rejects_parent_symlinks_and_hardlinks[audit_symlink]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_restore_rejects_parent_symlinks_and_hardlinks[hardlink]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_restore_rejects_parent_symlinks_and_hardlinks[parent_symlink]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_high2_restore_cannot_release_or_overwrite_active_legal_hold[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_high2_restore_cannot_release_or_overwrite_active_legal_hold[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_high3_router_restore_binds_caller_instance",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_low1_fifo_restore_source_rejected_without_blocking_or_path_leak",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_medium1_export_write_anchored_against_symlink_swap_toctou[directory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_medium1_export_write_anchored_against_symlink_swap_toctou[tar]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_export_restore_security.py::test_n4_restore_reverifies_stored_artifact_digests_and_rolls_back",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low4_failed_physical_delete_persists_pending_deletion_status",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n1_post_finalize_quarantine_hold_revocation_and_release",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n4_restore_cleans_up_partial_rows_on_mid_restore_failure",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 18,
+      "passed": 42,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -267,7 +508,31 @@
         "tests/unit/evidence/test_evidence_export_confinement.py::test_f4_symlink_and_dangling_link_escapes_are_rejected",
         "tests/unit/evidence/test_evidence_export_confinement.py::test_f4_symlinked_export_root_resolves_canonically",
         "tests/unit/evidence/test_evidence_export_confinement.py::test_f4_valid_relative_paths_inside_export_root_succeed",
-        "tests/unit/evidence/test_evidence_qa_regressions.py::test_low1_allure_container_children_are_scoped_per_shard"
+        "tests/unit/evidence/test_evidence_qa_regressions.py::test_low1_allure_container_children_are_scoped_per_shard",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_direct_exporter_and_restorer_fail_closed_without_root",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-../../outside/secret.bin]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-ABSOLUTE]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-objects/other/secret.bin]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[artifact-objects/sha256/../../outside/secret.bin]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-../../outside/foreign-bundle.json]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-./bundles/foreign-bundle.json]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-ABSOLUTE]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-bundles/../../outside/foreign-bundle.json]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-bundles\\\\foreign-bundle.json]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_manifest_paths_cannot_escape_export_root[bundle-elsewhere/foreign-bundle.json]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_restore_rejects_parent_symlinks_and_hardlinks[audit_symlink]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_restore_rejects_parent_symlinks_and_hardlinks[hardlink]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_b1_high1_directory_restore_rejects_parent_symlinks_and_hardlinks[parent_symlink]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_high2_restore_cannot_release_or_overwrite_active_legal_hold[memory]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_high2_restore_cannot_release_or_overwrite_active_legal_hold[sql]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_high3_router_restore_binds_caller_instance",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_low1_fifo_restore_source_rejected_without_blocking_or_path_leak",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_medium1_export_write_anchored_against_symlink_swap_toctou[directory]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_medium1_export_write_anchored_against_symlink_swap_toctou[tar]",
+        "tests/unit/evidence/test_round3_export_restore_security.py::test_n4_restore_reverifies_stored_artifact_digests_and_rolls_back",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_low4_failed_physical_delete_persists_pending_deletion_status",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n1_post_finalize_quarantine_hold_revocation_and_release",
+        "tests/unit/evidence/test_round3_integrity_and_safety.py::test_n4_restore_cleans_up_partial_rows_on_mid_restore_failure"
       ]
     }
   ],
