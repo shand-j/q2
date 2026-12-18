@@ -47,19 +47,68 @@ def test_consultancy_and_client_profiles_render_independently(
         assert rendered.service_env["workflow-worker"]["AGENT_AUTHORING"] == "false"
         assert rendered.service_env["sandbox-broker"]["AGENT_AUTHORING"] == "false"
 
-        images = [
-            node["config"]["source"]["image"]
-            for node in rendered.graph["resources"]
-            if node["kind"] == "service"
+        services = [
+            node for node in rendered.graph["resources"] if node["kind"] == "service"
         ]
-        assert len(images) == 6
-        assert all("@sha256:" in img for img in images)
+        assert len(services) == 6
+
+        image_sources = [
+            node["config"]["source"]["image"]
+            for node in services
+            if node["config"].get("source", {}).get("type") == "image"
+        ]
+        assert len(image_sources) == 6
+        assert all("@sha256:" in img for img in image_sources)
+
+        github_sources = [
+            node["config"]["source"]
+            for node in services
+            if node["config"].get("source", {}).get("type") == "github"
+        ]
+        assert github_sources == []
 
         assert "RAILWAY_TOKEN" in rendered.service_env["sandbox-broker"]
         for svc, env in rendered.service_env.items():
             if svc != "sandbox-broker":
                 assert "RAILWAY_TOKEN" not in env
         assert "BROKER_SIGNING_KEYS_JSON" in rendered.service_env["sandbox-broker"]
+
+
+@pytest.mark.at("AT-002-01")
+def test_internal_orchestrator_and_platform_credentials_absent_from_engagements(
+    consultancy_config: dict[str, Any], client_config: dict[str, Any]
+) -> None:
+    """B2: per-engagement blueprints never carry the internal control plane.
+
+    The consultancy's q2-team-orchestrator is an internal control-plane service
+    deployed in its own Railway project. Neither consultancy-hosted nor
+    client-hosted engagement renders may include the service, its q2-state
+    volume, or the platform GitHub App / Lark credentials.
+    """
+    orchestrator_secrets = {
+        "GITHUB_APP_ID",
+        "GITHUB_APP_INSTALLATION_ID",
+        "GITHUB_APP_PRIVATE_KEY",
+        "LARK_APP_SECRET",
+    }
+    for config in (consultancy_config, client_config):
+        rendered = render_instance(config)
+        service_names = {
+            node["name"]
+            for node in rendered.graph["resources"]
+            if node["kind"] == "service"
+        }
+        assert "q2-team-orchestrator" not in service_names
+        assert rendered.service_env.keys() == service_names
+
+        addresses = {r.address for r in rendered.resources}
+        assert "volume.q2-state" not in addresses
+        assert not any(
+            address.startswith("variable.q2-team-orchestrator/")
+            for address in addresses
+        )
+        for env in rendered.service_env.values():
+            assert orchestrator_secrets.isdisjoint(env.keys())
 
 
 @pytest.mark.at("AT-002-01")
