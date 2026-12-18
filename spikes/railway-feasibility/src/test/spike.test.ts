@@ -20,6 +20,19 @@ import type { CheckResult, RunSpecInput, SpikeId } from "../types.js";
 
 const execFileAsync = promisify(execFile);
 
+const HOST_SAFE_RUNNER_UID = "59999";
+const HOST_SWEEP_SKIP_REASON =
+  "skipped: host-wide UID reaper test requires isolated single-tenant container; verified in local:proof Docker and live Railway SPIKE probes";
+
+function boundedChildEnv(work: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    ...extra,
+    QAAS_WORK_DIR: work,
+    QAAS_RUNNER_UID: HOST_SAFE_RUNNER_UID,
+  };
+}
+
 const baseSpec: RunSpecInput = {
   image: PINNED_IMAGES.unitPython.image,
   command: ["pytest", "-q", "/tests"],
@@ -411,14 +424,20 @@ test("run-bounded.sh bounds output without SIGPIPE, preserves exit codes, and es
     const run = async (args: string[], env: Record<string, string>) => {
       const work = fs.mkdtempSync(path.join(tmp, "case-"));
       fs.chmodSync(work, 0o777);
+      const outFd = fs.openSync(path.join(work, ".test-stdout.log"), "w");
+      const errFd = fs.openSync(path.join(work, ".test-stderr.log"), "w");
       try {
-        await execFileAsync(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, ...args], {
-          env: { ...process.env, ...env, QAAS_WORK_DIR: work, QAAS_RESULT_PATH: path.join(work, "result.json") },
-          maxBuffer: 4 * 1024 * 1024,
+        // Numeric stdio fds avoid waiting on pipe EOF held by orphaned watchdog subshell sleeps when
+        // QAAS_RUNNER_UID is a synthetic non-host UID (no host-wide UID sweep).
+        const r = spawnSync(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, ...args], {
+          env: boundedChildEnv(work, { ...env, QAAS_RESULT_PATH: path.join(work, "result.json") }),
+          stdio: ["ignore", outFd, errFd],
+          timeout: 20_000,
         });
-      } catch (error) {
-        const e = error as { code?: number };
-        assert.notEqual(e.code, undefined);
+        assert.equal(r.error, undefined, r.error?.message);
+      } finally {
+        fs.closeSync(outFd);
+        fs.closeSync(errFd);
       }
       return JSON.parse(fs.readFileSync(path.join(work, "result.json"), "utf8")) as {
         exitCode: number;
@@ -480,7 +499,7 @@ test("run-bounded.sh bounds output without SIGPIPE, preserves exit codes, and es
       const work = fs.mkdtempSync(path.join(tmp, "sig-"));
       fs.chmodSync(work, 0o777);
       const child = spawn(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", payload], {
-        env: { ...process.env, QAAS_WORK_DIR: work, QAAS_TIMEOUT_SEC: "60", QAAS_KILL_AFTER_SEC: "1", QAAS_MAX_ARTIFACT_BYTES: "262144" },
+        env: boundedChildEnv(work, { QAAS_TIMEOUT_SEC: "60", QAAS_KILL_AFTER_SEC: "1", QAAS_MAX_ARTIFACT_BYTES: "262144" }),
         stdio: "ignore",
       });
       await new Promise((r) => setTimeout(r, 300));
@@ -507,16 +526,16 @@ test("run-bounded.sh keeps result.json in WORK_DIR when SCRATCH_DIR is separate 
   fs.mkdirSync(work);
   fs.mkdirSync(scratch);
   try {
-    await execFileAsync("sh", [bounded, "sh", "-c", "dd if=/dev/zero of=\"$QAAS_WORK_DIR/huge.bin\" bs=1024 count=256 2>/dev/null; echo done"], {
-      env: {
-        ...process.env,
-        QAAS_WORK_DIR: work,
+    spawnSync("sh", [bounded, "sh", "-c", "dd if=/dev/zero of=\"$QAAS_WORK_DIR/huge.bin\" bs=1024 count=256 2>/dev/null; echo done"], {
+      env: boundedChildEnv(work, {
         QAAS_SCRATCH_DIR: scratch,
         QAAS_TIMEOUT_SEC: "5",
         QAAS_MAX_OUTPUT_BYTES: "1024",
         QAAS_MAX_ARTIFACT_BYTES: "4096",
-      },
-    }).catch(() => undefined);
+      }),
+      stdio: "ignore",
+      timeout: 15_000,
+    });
 
     const result = JSON.parse(fs.readFileSync(path.join(work, "result.json"), "utf8")) as { exitCode: number; stdoutCapturedBytes: number };
     assert.equal(fs.existsSync(path.join(scratch, "result.json")), false);
@@ -530,7 +549,11 @@ test("run-bounded.sh keeps result.json in WORK_DIR when SCRATCH_DIR is separate 
   }
 });
 
-test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, timeout, and normal exit", async () => {
+test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, timeout, and normal exit", async (t) => {
+  if (process.env.SPIKE_ALLOW_HOST_UID_SWEEP !== "1") {
+    t.skip(HOST_SWEEP_SKIP_REASON);
+    return;
+  }
   const { bounded } = runnerAssetPaths();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-bounded-setsid-"));
   fs.chmodSync(tmp, 0o755);
@@ -559,7 +582,7 @@ test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, ti
       const work = fs.mkdtempSync(path.join(tmp, "cancel-"));
       fs.chmodSync(work, 0o777);
       const child = spawn(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", c.payload], {
-        env: { ...process.env, QAAS_WORK_DIR: work, QAAS_TIMEOUT_SEC: c.timeoutSec, QAAS_KILL_AFTER_SEC: c.killAfterSec, QAAS_MAX_ARTIFACT_BYTES: "262144" },
+        env: { ...boundedChildEnv(work, { QAAS_TIMEOUT_SEC: c.timeoutSec, QAAS_KILL_AFTER_SEC: c.killAfterSec, QAAS_MAX_ARTIFACT_BYTES: "262144" }), QAAS_RUNNER_UID: String(runnerUid) },
         stdio: "ignore",
       });
       await new Promise((r) => setTimeout(r, 300));
@@ -582,7 +605,7 @@ test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, ti
       const t0 = Date.now();
       await new Promise<void>((resolve, reject) => {
         const child = spawn(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", payload], {
-          env: { ...process.env, QAAS_WORK_DIR: work, QAAS_TIMEOUT_SEC: "1", QAAS_KILL_AFTER_SEC: "1", QAAS_MAX_ARTIFACT_BYTES: "262144" },
+          env: { ...boundedChildEnv(work, { QAAS_TIMEOUT_SEC: "1", QAAS_KILL_AFTER_SEC: "1", QAAS_MAX_ARTIFACT_BYTES: "262144" }), QAAS_RUNNER_UID: String(runnerUid) },
           stdio: "ignore",
         });
         child.on("exit", (rc) => (rc === 124 ? resolve() : reject(new Error(`unexpected timeout rc=${rc}`))));
@@ -599,7 +622,7 @@ test("run-bounded.sh reaps setsid/daemonized grandchildren on SIGTERM cancel, ti
     const normalWork = fs.mkdtempSync(path.join(tmp, "normal-"));
     fs.chmodSync(normalWork, 0o777);
     await execFileAsync(prefix[0] ?? "sh", [...prefix.slice(1), stagedScript, "sh", "-c", 'setsid sh -c "sleep 25" </dev/null >/dev/null 2>&1 & exit 0'], {
-      env: { ...process.env, QAAS_WORK_DIR: normalWork, QAAS_TIMEOUT_SEC: "10", QAAS_MAX_ARTIFACT_BYTES: "262144" },
+      env: { ...boundedChildEnv(normalWork, { QAAS_TIMEOUT_SEC: "10", QAAS_MAX_ARTIFACT_BYTES: "262144" }), QAAS_RUNNER_UID: String(runnerUid) },
     });
     assertZeroSurvivors("normal exit with detached background process");
   } finally {
@@ -1004,4 +1027,176 @@ test("execHardened never returns stale result.json on bootstrap failure and veri
   await assert.rejects(execHardened(mockSandbox, ["true"]), /isolation|execId/i);
 
   assert.ok(removed.some((p) => p.includes("result-")), "per-exec result file cleaned up after read");
+});
+
+
+test("local test harness never runs run-bounded.sh without a safe synthetic QAAS_RUNNER_UID", () => {
+  assert.equal(boundedChildEnv("/tmp/w", { QAAS_RUNNER_UID: "1001" }).QAAS_RUNNER_UID, "59999");
+  assert.equal(boundedChildEnv("/tmp/w", { QAAS_RUNNER_UID: "0" }).QAAS_RUNNER_UID, "59999");
+  assert.notEqual(boundedChildEnv("/tmp/w").QAAS_RUNNER_UID, String(process.getuid?.() ?? -1));
+
+  const compiledHere = path.dirname(new URL(import.meta.url).pathname);
+  const srcCandidate = path.resolve(compiledHere, "..", "..", "src", "test", "spike.test.ts");
+  const selfPath = fs.existsSync(srcCandidate) ? srcCandidate : path.join(compiledHere, "spike.test.js");
+  const fullSrc = fs.readFileSync(selfPath, "utf8");
+  const guardStart = fullSrc.indexOf('test("local test harness never runs run-bounded.sh');
+  assert.ok(guardStart > 0, "guard test block located in source");
+  const src = fullSrc.slice(0, guardStart);
+
+  const uidAssignRe = /QAAS_RUNNER_UID:\s*([^,}\n]+)/g;
+  const uidLiteral1001Re = /QAAS_RUNNER_UID:\s*['"]?1001\b/;
+  const uidAssignments = [...src.matchAll(uidAssignRe)].map((m) => m[1]!.trim());
+  assert.ok(uidAssignments.length >= 4);
+  for (const val of uidAssignments) {
+    assert.ok(
+      val === "HOST_SAFE_RUNNER_UID" || val === "String(runnerUid)",
+      `unexpected QAAS_RUNNER_UID assignment in tests: ${val}`,
+    );
+  }
+  assert.doesNotMatch(src, uidLiteral1001Re);
+
+  const callRe = /\b(?:spawn|spawnSync|execFileAsync|execFile)\(/g;
+  let m: RegExpExecArray | null;
+  let boundedCalls = 0;
+  const optInGateIdx = src.indexOf('process.env.SPIKE_ALLOW_HOST_UID_SWEEP !== "1"');
+  assert.ok(optInGateIdx > 0);
+  while ((m = callRe.exec(src)) !== null) {
+    const start = m.index;
+    let depth = 0;
+    let end = -1;
+    for (let i = src.indexOf("(", start); i < src.length; i++) {
+      if (src[i] === "(") depth++;
+      else if (src[i] === ")") {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    assert.ok(end > start, "unbalanced call parens in test source");
+    const span = src.slice(start, end);
+    callRe.lastIndex = end;
+    if (!span.includes("stagedScript") && !span.includes("[bounded,")) continue;
+    boundedCalls++;
+    assert.ok(
+      span.includes("boundedChildEnv(") || span.includes("QAAS_RUNNER_UID:"),
+      `run-bounded.sh spawned without explicit QAAS_RUNNER_UID: ${span.slice(0, 200)}`,
+    );
+    if (span.includes("QAAS_RUNNER_UID: String(runnerUid)")) {
+      assert.ok(start > optInGateIdx, "real-UID runnerUid env only allowed inside SPIKE_ALLOW_HOST_UID_SWEEP gated test");
+    }
+  }
+  assert.ok(boundedCalls >= 6, `expected at least 6 run-bounded.sh subprocess calls covered, saw ${boundedCalls}`);
+});
+
+test("execHardened sequential repeat and failure paths with real run-bounded.sh never read stale result or stdout artifacts", async () => {
+  const { bounded } = runnerAssetPaths();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "qaas-exec-seq-integ-"));
+  const workDir = path.join(tmp, "out");
+  const runDir = path.join(tmp, "run");
+  const scratchDir = path.join(tmp, "scratch");
+  for (const d of [workDir, runDir, scratchDir]) fs.mkdirSync(d, { recursive: true });
+
+  let failNext: { rc: number; stderr: string } | null = null;
+  const lastExecIds: string[] = [];
+
+  const mockSandbox = {
+    exec: async (command: string, options: { env?: Record<string, string> } = {}) => {
+      const env = { ...(options.env ?? {}) };
+      lastExecIds.push(env.QAAS_EXEC_ID ?? "");
+      if (failNext) {
+        const f = failNext;
+        failNext = null;
+        return { exitCode: f.rc, stdout: "", stderr: f.stderr, timedOut: false, truncated: false };
+      }
+      fs.writeFileSync(path.join(runDir, "isolation.json"), JSON.stringify({
+        execId: env.QAAS_EXEC_ID,
+        bootstrapUid: 0,
+        runnerUid: 10001,
+      }));
+      const marker = "sh /run/qaas/run-bounded.sh ";
+      const idx = command.indexOf(marker);
+      assert.ok(idx >= 0, `unexpected hardened command: ${command}`);
+      const tail = command.slice(idx + marker.length);
+      const argv = [...tail.matchAll(/'([^']*)'/g)].map((m) => m[1]!);
+      const outPath = path.join(tmp, "child.stdout.log");
+      const errPath = path.join(tmp, "child.stderr.log");
+      const outFd = fs.openSync(outPath, "w");
+      const errFd = fs.openSync(errPath, "w");
+      let status: number | null;
+      try {
+        const r = spawnSync("sh", [bounded, ...argv], {
+          env: {
+            ...env,
+            QAAS_WORK_DIR: workDir,
+            QAAS_RUN_DIR: runDir,
+            QAAS_SCRATCH_DIR: scratchDir,
+            QAAS_RUNNER_UID: HOST_SAFE_RUNNER_UID,
+            QAAS_TIMEOUT_SEC: env.QAAS_TIMEOUT_SEC ?? "5",
+          },
+          stdio: ["ignore", outFd, errFd],
+          timeout: 20_000,
+        });
+        status = r.status;
+      } finally {
+        fs.closeSync(outFd);
+        fs.closeSync(errFd);
+      }
+      return {
+        exitCode: status,
+        stdout: fs.readFileSync(outPath, "utf8"),
+        stderr: fs.readFileSync(errPath, "utf8"),
+        timedOut: false,
+        truncated: false,
+      };
+    },
+    files: {
+      read: async (p: string) => fs.promises.readFile(p, "utf8"),
+      stat: async (p: string) => {
+        const s = await fs.promises.stat(p);
+        return { name: path.basename(p), size: s.size, mode: s.mode, isDir: s.isDirectory(), modTime: s.mtime.toISOString() };
+      },
+      remove: async (p: string) => fs.promises.unlink(p),
+    },
+  } as unknown as Sandbox;
+
+  try {
+    const opts = { timeoutSec: 3, env: { QAAS_WORK_DIR: workDir, QAAS_RUN_DIR: runDir, QAAS_RUNNER_UID: HOST_SAFE_RUNNER_UID } };
+    const r1 = await execHardened(mockSandbox, ["sh", "-c", "printf RUN1_STDOUT"], opts);
+    assert.equal(r1.exitCode, 0);
+    assert.equal(r1.stdout, "RUN1_STDOUT");
+    const execId1 = r1.result.execId as string;
+    assert.ok(execId1.length > 0);
+    assert.equal(fs.existsSync(path.join(workDir, `result-${execId1}.json`)), false, "execHardened removed its per-exec result file");
+    assert.equal(fs.existsSync(path.join(workDir, "result.json")), false, "no shared default result.json written");
+
+    // Call 2: bootstrap exits 2 before run-bounded.sh; stale stdout.captured and isolation.json are still on disk.
+    failNext = { rc: 2, stderr: "/run/qaas/bootstrap-runner.sh: cannot create /etc/hosts: Read-only file system" };
+    await assert.rejects(
+      execHardened(mockSandbox, ["sh", "-c", "printf SHOULD_NOT_RUN"], opts),
+      /fresh|exitCode=2/i,
+    );
+    assert.equal(fs.readFileSync(path.join(workDir, "stdout.captured"), "utf8"), "RUN1_STDOUT", "negative control: stale stdout.captured really remained on disk");
+
+    // Call 3: bootstrap exits 78 fail-closed; still must not fall back to prior exitCode 0 or stale stdout.
+    failNext = { rc: 78, stderr: "bootstrap-runner: FAIL_CLOSED: simulated failure" };
+    await assert.rejects(
+      execHardened(mockSandbox, ["sh", "-c", "printf SHOULD_NOT_RUN"], opts),
+      /fresh|exitCode=78/i,
+    );
+    assert.equal(r1.stdout, "RUN1_STDOUT", "prior run's returned result object unchanged in memory");
+    assert.equal(r1.result.execId, execId1);
+
+    // Call 4: valid sequential exec on same VM with non-zero payload exit 42 gets fresh matching result.
+    const r4 = await execHardened(mockSandbox, ["sh", "-c", "printf RUN4_STDOUT; exit 42"], opts);
+    assert.equal(r4.exitCode, 42);
+    assert.equal(r4.stdout, "RUN4_STDOUT");
+    assert.ok(typeof r4.result.execId === "string" && r4.result.execId !== execId1);
+    assert.equal(r1.stdout, "RUN1_STDOUT");
+    assert.equal(new Set(lastExecIds).size, lastExecIds.length, "all execIds distinct");
+    assert.deepEqual(fs.readdirSync(workDir).filter((f) => f.startsWith("result")), [], "no per-exec result files leaked on rootfs");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -83,7 +83,7 @@ GitHub Issue `shand-j/q2#16` (`RAILWAY-SPIKE`), plus a local Docker network-name
 ```bash
 npm ci
 npm run typecheck
-npm test                 # 21 unit tests (policy, tuples, counters-only fallback, platform-agent single skuid rule & order, hypervisor CPU cap, egress script, helpers, 9.9 MB scrollback bytes, x32 seccomp [skips without gcc], async destroy polling, PARTIAL, pagination, supervisor + scratch/fsize + setsid, repeat bootstrap staged /etc/hosts + scratch 0700 + exit 78, execHardened stale-result/execId freshness)
+npm test                 # 23 unit tests (21 pass + 2 conditional skips on shared/non-gcc hosts — see below)
 
 # Fail-closed preflight (exit 20 BLOCKED_MISSING_RAILWAY_CREDENTIALS when no token is set)
 npm run preflight
@@ -102,6 +102,24 @@ export SPIKE_ENVIRONMENT_ID="<validation-environment-uuid>"
 # export SPIKE_SECCOMP_EXEC_PATH="/path/to/seccomp-exec"
 npm run probe -- --json results/live-report.json
 ```
+
+### Local unit-test host safety
+
+`run-bounded.sh` production behavior is unchanged: its `/proc` UID-wide reaper targets `QAAS_RUNNER_UID`
+(defaults to `10001` on Railway after `setpriv`, or supervisor UID when run directly). On a **shared**
+development host (where the agent's own UID — e.g. `1001` — has unrelated processes), unit tests MUST
+NOT sweep the host UID:
+- Every local `run-bounded.sh` subprocess spawned by `src/test/spike.test.ts` goes through
+  `boundedChildEnv()` which forces `QAAS_RUNNER_UID="59999"` (an unused synthetic UID, never the
+  supervisor UID) — unit-tested and guarded by a static source check.
+- The host-wide UID-sweep `setsid`/daemon-reaper unit test (`reaps setsid/daemonized grandchildren`)
+  is **skipped by default** unless explicitly opted in with `SPIKE_ALLOW_HOST_UID_SWEEP=1` on a
+  dedicated single-tenant container/VM. On shared hosts run it via `npm run local:proof` in Docker
+  (which explicitly tests `C1..C5` cancel and `T1/T2` `setsid` reaping in isolated namespaces) and on
+  Railway via `SPIKE-08` (live TERM/KILL timeout escalation, `leftoverProcesses === ""` post-KILL
+  process check, and explicit cancel assertions). Local tests also use numeric-fd or `ignore` stdio
+  so orphaned watchdog-subshell `sleep` children never hold test stdout/stderr pipes open.
+- The optional C `seccomp-exec` compile test skips when no host C compiler (`gcc`) is installed.
 
 ## Exit codes
 
