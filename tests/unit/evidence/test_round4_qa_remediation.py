@@ -1078,3 +1078,25 @@ async def test_qa_medium1_intra_export_duplicate_ids_rejected_before_write(
     )
     assert 400 <= resp.status_code < 500, resp.text
     assert await store.list_retention_decisions(INSTANCE_ID) == []
+
+
+def test_qa_high1_fk_integrity_error_classified_separately_from_conflicts() -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from qaas.evidence.errors import EvidenceImmutableError
+    from qaas.evidence.store import _bundle_integrity_error
+
+    fk_exc = IntegrityError("UPDATE", {}, Exception("FOREIGN KEY constraint failed"))
+    mapped_fk = _bundle_integrity_error(fk_exc)
+    assert not isinstance(mapped_fk, EvidenceImmutableError)
+    assert mapped_fk.code == "bundle_foreign_key_violation"
+
+    class _PgFkError(Exception):
+        sqlstate = "23503"
+
+    pg_fk = _bundle_integrity_error(IntegrityError("UPDATE", {}, _PgFkError("fk")))
+    assert pg_fk.code == "bundle_foreign_key_violation"
+
+    unique_exc = IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+    mapped_uq = _bundle_integrity_error(unique_exc)
+    assert isinstance(mapped_uq, EvidenceImmutableError)
