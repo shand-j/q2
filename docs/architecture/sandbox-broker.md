@@ -237,9 +237,10 @@ and asserts at build time that no `*synthetic*` or `*test-only*` file exists in
 ## 8. Verification and Remaining Gates
 
 - `npm run --workspace services/sandbox-broker typecheck`
-- `npm run --workspace services/sandbox-broker test` (30 offline tests)
-- `uv run pytest --cov=qaas --cov-fail-under=80 --at-report=docs/release/at-004-report.json`
-  (25 Python SPI/startup/interop tests covering AT-004-01..05)
+- `npm run --workspace services/sandbox-broker test` (33 offline tests)
+- `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
+  (27 Python SPI/startup/interop tests; `at-004-report.json` contains only
+  AT-004-01..05)
 - Local Docker build verified: runtime image contains zero synthetic keys or
   profiles and exits `1` at startup in `railway` mode without a production keyring.
 

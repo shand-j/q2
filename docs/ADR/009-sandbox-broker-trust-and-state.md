@@ -168,6 +168,37 @@ to the Lead without modifying shared contracts:
    policy actor as `"policy_service"` (underscore). SPI v1 constrains
    `checked_by` only to 1..128 characters, so the broker validates the schema
    without hardcoding a principal allowlist that would reject either producer.
+6. **PRD-003 (`a114543`) Temporal ↔ broker SPI seam (read-only audit):**
+   - *Compatible:* canonical `RunSpec` wire mapping, `run_spec_sha256`
+     (PRD-003 `run.input_digest == run_spec_sha256(run_spec)` matches
+     `identity.request_sha256`), `PolicyDecision` (`allow`, `1.1.0` matching
+     `policy_ref`), canonical/HMAC vectors, and constant-time bearer auth.
+   - *Gap A — no HTTP `EffectProvider` client yet:* PRD-003 merged the
+     `EffectProvider` Protocol and `DeterministicFakeProvider`
+     (`src/qaas/orchestration/ports.py`) but no HTTP client calling
+     `/execution/start`, `/execution/status`, `/execution/cancel`, or
+     `/v1/executions` (`src/qaas/orchestration/**` has no broker HTTP caller).
+   - *Gap B — 0-based vs 1-based shard ordinals (blocking for a future HTTP
+     bridge):* `DeterministicRunWorkflow._ShardPoolState.next_ordinal` starts at
+     `0` (`temporal_workflows.py`), and `provision_shard` passes that 0-based
+     `ordinal` directly into `compute_shard_key(...)` while formatting
+     `shard_id` as `shard-{ordinal + 1:03d}-...`. Canonical
+     `contracts/v1/test-vectors/runspec-v1-vector.json` (`ordinal: 1`) and the
+     broker (`1..total` contiguous ordinals) are **1-based**. Passing PRD-003's
+     0-based `shard_key` in `payload.shard_keys` would fail broker validation.
+   - *Gap C — lifecycle granularity:* PRD-003 drives per-shard
+     `provision_sandbox -> issue_credentials -> start_command -> execute_tests
+     -> finalize_artifacts -> revoke/destroy` and expects `sandbox_vm_id` and
+     `command_handle` handles. Broker `/execution/start` is execution-scoped
+     (`run_spec` + `shard_keys`) and returns `provider_handle = exec_<id>` after
+     internally managing VMs, credentials, runner exec, and teardown;
+     `/sandbox/start` admits only an already policy-checked execution.
+   - *Gap D — cancel/status mapping:* SPI `cancelRequest` has no
+     `provider_handle`, so `/execution/cancel` resolves by the original
+     `compute_shard_idempotency_key` identity (not Temporal's `:exec`/`:test`
+     sub-keys). The bridge must also map SPI `operationResult.state`
+     (`accepted|running|waiting|...`) to PRD-003 `EffectOutcome.state`
+     (`succeeded|failed|unknown`) by polling `/execution/status`.
 
 ### 7. PolicyDecision Channel Trust (Security Finding F2 / Issue #35)
 
@@ -240,11 +271,14 @@ the field.
 - Copy-and-flip synthetic keys, renamed keyrings, fake-mode downgrade in
   production, mount-check bypasses, symlinked state paths, and split-brain lock
   stealing all fail closed at startup or mutation time.
+- Empty or unset broker target allowlists fail closed in strict mode, and
+  conflicting/unversioned `PolicyDecision` snapshots are rejected before VM
+  creation.
 - Broker crashes at any point in the VM lifecycle converge to a safe state:
   no duplicate command execution, no silent log loss, no leaked orphan VMs, and
   no false `passed` or false `failed` classifications.
-- Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all 30
-  TypeScript tests and 25 Python SPI/startup tests run offline in seconds.
+- Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all 33
+  TypeScript tests and 27 Python SPI/startup tests run offline in seconds.
 
 ### Negative / Trade-offs
 
@@ -261,9 +295,10 @@ the field.
 ## Verification
 
 - `npm run --workspace services/sandbox-broker typecheck`
-- `npm run --workspace services/sandbox-broker test` (30/30 passing)
-- `uv run pytest --cov=qaas --cov-fail-under=80 --at-report=docs/release/at-004-report.json`
-  (311 passing, 91.69% branch coverage; AT-004-01..05 passing)
+- `npm run --workspace services/sandbox-broker test` (33/33 passing)
+- `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
+  (27 passing; scoped AT-004-01..05 evidence only — full-suite coverage runs
+  write to a separate `--at-report` path so `at-001`..`at-003` stay untouched)
 - Local Docker build + runtime inspection + fail-closed startup check.
 
 ## References
