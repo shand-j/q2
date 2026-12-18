@@ -40,7 +40,9 @@ async def test_required_shard_without_terminal_result_cannot_pass(
     evidence_fixtures: Path,
 ) -> None:
     plan = build_plan(run_spec_dict, evidence_fixtures)
-    await service.create_plan(plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan, instance_id=plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     await service.record_shard_result(
         instance_id=INSTANCE_ID,
         run_id=plan.run_id,
@@ -95,7 +97,9 @@ async def test_green_test_status_with_missing_screenshot_is_incomplete_and_unqua
     evidence_fixtures: Path,
 ) -> None:
     plan = build_plan(run_spec_dict, evidence_fixtures)
-    await service.create_plan(plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan, instance_id=plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     for key, artifact_type, filename, media_type, payload in (
         (
             "unit_junit",
@@ -172,7 +176,9 @@ async def test_quarantined_required_artifact_does_not_satisfy_completeness(
     evidence_fixtures: Path,
 ) -> None:
     plan = build_plan(run_spec_dict, evidence_fixtures)
-    await service.create_plan(plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan, instance_id=plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     screenshot = png_bytes()
     artifact = await upload_artifact(
         service,

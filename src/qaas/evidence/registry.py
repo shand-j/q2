@@ -21,6 +21,7 @@ from qaas.evidence.completeness import (
     assert_passing_qualification,
 )
 from qaas.evidence.errors import (
+    CompletenessViolationError,
     CrossInstanceAccessError,
     DigestMismatchError,
     EvidenceError,
@@ -80,10 +81,10 @@ class EvidenceRegistry:
         self.metrics = metrics
 
     async def create_plan(
-        self, plan: RunEvidencePlan, *, instance_id: str | None = None
+        self, plan: RunEvidencePlan, *, instance_id: str
     ) -> RunEvidencePlan:
-        """Register a run attempt plan after verifying its exact RunSpec digest."""
-        if instance_id is not None and plan.instance_id != instance_id:
+        """Register a run attempt plan after verifying caller instance and digest."""
+        if plan.instance_id != instance_id:
             raise CrossInstanceAccessError("plan instance_id differs from caller")
         actual_digest = run_spec_sha256(plan.run_spec)
         if actual_digest != plan.run_spec_sha256:
@@ -154,7 +155,7 @@ class EvidenceRegistry:
         if existing is not None:
             model = self._verify_record(existing)
             if requested_status == RunStatus.PASSED:
-                assert_passing_qualification(model)
+                await self.assert_passing(model)
             return model
 
         plan = await self._require_plan(instance_id, run_id, attempt)
@@ -499,8 +500,37 @@ class EvidenceRegistry:
             )
 
     async def assert_passing(self, bundle: EvidenceBundle) -> None:
-        """Gate qualification on complete, verified, all-passed evidence."""
+        """Gate qualification on immutable pass criteria plus live revocation state."""
         assert_passing_qualification(bundle)
+        artifact_ids = {item.artifact_id for item in bundle.artifacts}
+        for manifest in bundle.artifacts:
+            live = await self.store.get_artifact(
+                bundle.instance_id, manifest.artifact_id
+            )
+            if (
+                live is None
+                or live.status != ArtifactStatus.VERIFIED
+                or live.evidence_id != bundle.evidence_id
+            ):
+                raise CompletenessViolationError(
+                    f"artifact {manifest.artifact_id} live status revokes "
+                    "passing qualification"
+                )
+        active_holds = await self.store.list_holds(bundle.instance_id, active_only=True)
+        for hold in active_holds:
+            if hold.hold_type != HoldType.QUARANTINE or not hold.active:
+                continue
+            if (
+                (
+                    hold.scope == HoldScope.BUNDLE
+                    and hold.target_id == bundle.evidence_id
+                )
+                or (hold.scope == HoldScope.RUN and hold.target_id == bundle.run_id)
+                or (hold.scope == HoldScope.ARTIFACT and hold.target_id in artifact_ids)
+            ):
+                raise CompletenessViolationError(
+                    "active quarantine hold revokes passing qualification"
+                )
 
     async def _require_plan(
         self, instance_id: str, run_id: str, attempt: int

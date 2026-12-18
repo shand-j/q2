@@ -95,7 +95,9 @@ async def test_retry_attempt_links_previous_attempt_and_preserves_prior_bundle(
     evidence_fixtures: Path,
 ) -> None:
     attempt1 = build_plan(run_spec_dict, evidence_fixtures, attempt=1)
-    await service.create_plan(attempt1, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        attempt1, instance_id=attempt1.instance_id, permissions=ALL_PERMISSIONS
+    )
     await service.record_shard_result(
         instance_id=attempt1.instance_id,
         run_id=attempt1.run_id,
@@ -142,7 +144,11 @@ async def test_lineage_rejects_wrong_runspec_digest_cross_instance_and_tampering
         update={"run_spec_sha256": "sha256:" + "f" * 64}
     )
     with pytest.raises(DigestMismatchError):
-        await service.create_plan(wrong_digest_plan, permissions=ALL_PERMISSIONS)
+        await service.create_plan(
+            wrong_digest_plan,
+            instance_id=wrong_digest_plan.instance_id,
+            permissions=ALL_PERMISSIONS,
+        )
 
     bundle = await register_complete_run(service, sample_plan, evidence_fixtures)
 

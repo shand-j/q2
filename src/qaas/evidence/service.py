@@ -108,7 +108,7 @@ class EvidenceService:
         self,
         plan: RunEvidencePlan,
         *,
-        instance_id: str | None = None,
+        instance_id: str,
         permissions: frozenset[str],
     ) -> RunEvidencePlan:
         """Register a run evidence plan bound to the caller's instance."""

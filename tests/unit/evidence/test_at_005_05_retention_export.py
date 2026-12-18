@@ -68,7 +68,9 @@ async def test_retention_deletes_only_eligible_and_protects_proposals_and_holds(
     await service.registry.link_proposal(_accepted_proposal([bundle1.evidence_id]))
 
     plan2 = build_plan(run_spec_dict, evidence_fixtures, attempt=2)
-    await service.create_plan(plan2, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan2, instance_id=plan2.instance_id, permissions=ALL_PERMISSIONS
+    )
     routine = await upload_artifact(
         service,
         make_spec(
@@ -229,7 +231,9 @@ async def test_export_and_restore_into_fresh_store_preserves_digests_without_rep
     tmp_path: Path,
 ) -> None:
     plan = build_plan(run_spec_dict, evidence_fixtures)
-    await service.create_plan(plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan, instance_id=plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     key_payload = b"-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n"
     quarantined = await upload_artifact(
         service,
@@ -447,7 +451,11 @@ async def test_allure_projection_links_immutable_artifacts_and_never_passes_inco
 
     # Incomplete bundle projects as broken, never passed.
     incomplete_plan = build_plan(run_spec_dict, evidence_fixtures, attempt=2)
-    await service.create_plan(incomplete_plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        incomplete_plan,
+        instance_id=incomplete_plan.instance_id,
+        permissions=ALL_PERMISSIONS,
+    )
     from helpers import shard_result
 
     await service.record_shard_result(

@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
@@ -162,6 +162,18 @@ class EvidenceRoute(APIRoute):
                 return _error_response(exc)
 
         return _handler
+
+
+async def _read_bounded_chunk_body(request: Request, max_chunk_bytes: int) -> bytes:
+    """Stream an upload body with an early byte cap, including chunked bodies."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_chunk_bytes:
+            raise ArtifactTooLargeError("upload chunk exceeds maximum chunk size")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _error_response(exc: EvidenceError) -> JSONResponse:
@@ -337,11 +349,14 @@ def build_evidence_router(
     @router.put("/uploads/{upload_id}/chunks")
     async def write_chunk(
         upload_id: str,
+        request: Request,
         actor: PrincipalDep,
-        data: Annotated[bytes, Body(media_type="application/octet-stream")],
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> dict[str, Any]:
         """Append a contiguous chunk to an in-progress upload."""
+        data = await _read_bounded_chunk_body(
+            request, service.uploads.policy.max_chunk_bytes
+        )
         progress = await service.write_chunk(
             instance_id=actor.instance_id,
             upload_id=upload_id,

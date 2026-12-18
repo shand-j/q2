@@ -374,7 +374,9 @@ async def register_complete_run(
     include_browser_artifacts: bool = True,
     previous_attempt_id: str | None = None,
 ) -> EvidenceBundle:
-    await service.create_plan(plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan, instance_id=plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     for key, shard_id, artifact_type, filename, media_type, payload in (
         (
             "unit_junit",

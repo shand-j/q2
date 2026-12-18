@@ -5,12 +5,17 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import io
+import json
+import tarfile
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
+from fastapi import FastAPI
 from helpers import (
     ALL_PERMISSIONS,
     ARTIFACT_IDS,
@@ -34,8 +39,10 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 
 from qaas.contracts.adapter_spi import ReconcileRequest
-from qaas.contracts.canonical import sha256_digest
+from qaas.contracts.canonical import canonical_sha256, sha256_digest
+from qaas.evidence.completeness import assert_passing_qualification
 from qaas.evidence.errors import (
+    CompletenessViolationError,
     CrossInstanceAccessError,
     ExportIntegrityError,
     UploadConflictError,
@@ -48,8 +55,12 @@ from qaas.evidence.models import (
     DefectType,
     EvidenceBundleRow,
     EvidenceRunRow,
+    HoldScope,
+    HoldType,
     RetentionAction,
 )
+from qaas.evidence.registry import EvidenceRegistry
+from qaas.evidence.router import Principal, build_evidence_router
 from qaas.evidence.service import EvidenceService
 from qaas.evidence.specs import (
     BundleRecord,
@@ -1373,3 +1384,238 @@ async def test_rb6_rollback_and_blob_cleanup_failures_not_suppressed(
                 assert (
                     await store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is None
                 ), "row rollback did not run or complete when blob cleanup failed"
+
+
+@pytest.mark.at("AT-005-03")
+@pytest.mark.parametrize("backend", ["memory", "sql"])
+async def test_nr1_live_assert_passing_and_idempotent_release(
+    backend: str,
+    tmp_path: Path,
+    run_spec_dict: dict[str, Any],
+    evidence_fixtures: Path,
+) -> None:
+    async with open_backend_store(backend) as store:
+        blobs = LocalFilesystemBlobStore(tmp_path / f"nr1-blobs-{backend}")
+        svc = EvidenceService(store, blobs, export_root=tmp_path / f"nr1-exp-{backend}")
+        plan = build_plan(run_spec_dict, evidence_fixtures)
+        bundle = await register_complete_run(svc, plan, evidence_fixtures)
+        await svc.assert_passing(bundle)
+
+        target = bundle.artifacts[0].artifact_id
+        hold = await svc.registry.place_hold(
+            instance_id=INSTANCE_ID,
+            scope=HoldScope.ARTIFACT,
+            target_id=target,
+            hold_type=HoldType.QUARANTINE,
+            reason="live qualification revocation test",
+            created_by="r4-author",
+        )
+        live = await store.get_artifact(INSTANCE_ID, target)
+        assert live is not None and live.status == ArtifactStatus.QUARANTINED
+        still_bundle = await svc.get_bundle(
+            instance_id=INSTANCE_ID,
+            evidence_id=bundle.evidence_id,
+            permissions=ALL_PERMISSIONS,
+        )
+        assert still_bundle.bundle_sha256 == bundle.bundle_sha256
+        assert_passing_qualification(bundle)
+        with pytest.raises(CompletenessViolationError):
+            await svc.assert_passing(bundle)
+        with pytest.raises(CompletenessViolationError):
+            await svc.finalize_run(
+                instance_id=INSTANCE_ID,
+                run_id=bundle.run_id,
+                attempt=bundle.attempt,
+                ended_at="2026-12-16T09:16:00Z",
+                requested_status="passed",
+                permissions=ALL_PERMISSIONS,
+            )
+        assert await svc.registry.verify_artifact_digest(
+            instance_id=INSTANCE_ID, artifact_id=target
+        )
+
+        released = await svc.registry.release_hold(
+            instance_id=INSTANCE_ID, hold_id=hold.hold_id, released_by="reviewer-1"
+        )
+        repeat = await store.release_hold(
+            INSTANCE_ID,
+            hold.hold_id,
+            released_by="reviewer-2",
+            released_at=utc_now() + timedelta(seconds=60),
+        )
+        assert repeat.active is False
+        assert repeat.released_by == released.released_by == "reviewer-1"
+        assert repeat.released_at == released.released_at
+        restored = await store.get_artifact(INSTANCE_ID, target)
+        assert restored is not None and restored.status == ArtifactStatus.VERIFIED
+        await svc.assert_passing(bundle)
+
+        bundle_hold = await svc.registry.place_hold(
+            instance_id=INSTANCE_ID,
+            scope=HoldScope.BUNDLE,
+            target_id=bundle.evidence_id,
+            hold_type=HoldType.QUARANTINE,
+            reason="bundle-scoped quarantine",
+            created_by="r4-author",
+        )
+        with pytest.raises(CompletenessViolationError):
+            await svc.assert_passing(bundle)
+        await svc.registry.release_hold(
+            instance_id=INSTANCE_ID,
+            hold_id=bundle_hold.hold_id,
+            released_by="reviewer-1",
+        )
+        await svc.assert_passing(bundle)
+
+
+@pytest.mark.at("AT-005-02")
+async def test_nr2_chunked_body_without_content_length_capped_streaming(
+    tmp_path: Path,
+) -> None:
+    store = InMemoryEvidenceStore()
+    blobs = LocalFilesystemBlobStore(tmp_path / "nr2-blobs")
+    svc = EvidenceService(store, blobs, export_root=tmp_path / "nr2-exports")
+    spec = make_spec(b"unused", artifact_id=new_id()).model_copy(
+        update={"size_bytes": 32 * 1024 * 1024}
+    )
+    started = await svc.uploads.start(
+        start_request(spec, idempotency_key="idem-nr2-chunked-0001")
+    )
+    assert started.provider_handle is not None
+    uid = started.provider_handle.removeprefix("upl_")
+
+    async def auth(_request: Any) -> Principal:
+        return Principal(
+            subject="u", instance_id=INSTANCE_ID, permissions=ALL_PERMISSIONS
+        )
+
+    app = FastAPI()
+    app.include_router(build_evidence_router(svc, authenticate=auth))
+
+    async def call_asgi(chunks: list[bytes]) -> tuple[int, int]:
+        state = {"received": 0}
+        sent: list[dict[str, Any]] = []
+        chunk_size = len(chunks[0]) if chunks else 1
+
+        async def receive() -> dict[str, Any]:
+            index = state["received"]
+            if index < len(chunks):
+                state["received"] += 1
+                return {
+                    "type": "http.request",
+                    "body": chunks[index],
+                    "more_body": index < len(chunks) - 1,
+                }
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "PUT",
+            "scheme": "http",
+            "path": f"/v1/evidence/uploads/{uid}/chunks",
+            "raw_path": f"/v1/evidence/uploads/{uid}/chunks".encode(),
+            "query_string": b"offset=0",
+            "headers": [
+                (b"transfer-encoding", b"chunked"),
+                (b"content-type", b"application/octet-stream"),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+            "root_path": "",
+        }
+        assert chunk_size > 0
+        await app(scope, receive, send)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        return int(start["status"]), state["received"]
+
+    status_code, reads = await call_asgi([b"x" * (4 * 1024 * 1024)] * 6)
+    assert status_code == 413
+    assert reads == 3, f"body reader did not abort at byte cap (read {reads} chunks)"
+    assert await store.list_upload_parts(uid) == []
+
+    small_status, small_reads = await call_asgi([b"abc", b"def"])
+    assert small_status == 200 and small_reads == 2
+    parts = await store.list_upload_parts(uid)
+    assert len(parts) == 1 and parts[0].size_bytes == 6
+
+
+@pytest.mark.at("AT-005-01")
+async def test_nr3_create_plan_requires_explicit_instance_id(
+    service: EvidenceService, sample_plan: RunEvidencePlan
+) -> None:
+    for method in (EvidenceService.create_plan, EvidenceRegistry.create_plan):
+        param = inspect.signature(method).parameters["instance_id"]
+        assert param.default is inspect.Parameter.empty
+
+    create_without: Any = service.create_plan
+    with pytest.raises(TypeError):
+        await create_without(sample_plan, permissions=ALL_PERMISSIONS)
+    with pytest.raises(CrossInstanceAccessError):
+        await service.create_plan(
+            sample_plan, instance_id=OTHER_INSTANCE_ID, permissions=ALL_PERMISSIONS
+        )
+    with pytest.raises(CrossInstanceAccessError):
+        await service.registry.create_plan(sample_plan, instance_id=OTHER_INSTANCE_ID)
+    created = await service.create_plan(
+        sample_plan, instance_id=INSTANCE_ID, permissions=ALL_PERMISSIONS
+    )
+    assert created.instance_id == INSTANCE_ID
+
+
+@pytest.mark.at("AT-005-05")
+async def test_nr4_tar_bundle_member_prefix_strict(
+    tmp_path: Path,
+    run_spec_dict: dict[str, Any],
+    evidence_fixtures: Path,
+) -> None:
+    root = tmp_path / "exports"
+    root.mkdir()
+    src_store = InMemoryEvidenceStore()
+    src_blobs = LocalFilesystemBlobStore(tmp_path / "src-blobs")
+    src_svc = EvidenceService(src_store, src_blobs, export_root=root)
+    plan = build_plan(run_spec_dict, evidence_fixtures)
+    await register_complete_run(src_svc, plan, evidence_fixtures)
+    bundle = await src_store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1)
+    assert bundle is not None
+    exporter = EvidenceExporter(src_store, src_blobs, export_root=root)
+    tar_path = root / "valid.tar"
+    await exporter.export_tar(
+        instance_id=INSTANCE_ID,
+        evidence_ids=[bundle.evidence_id],
+        destination=tar_path,
+    )
+
+    forged_tar = root / "forged-prefix.tar"
+    with (
+        tarfile.open(tar_path, "r:") as src,
+        tarfile.open(forged_tar, "w", format=tarfile.PAX_FORMAT) as dst,
+    ):
+        for member in src:
+            extracted = src.extractfile(member)
+            assert extracted is not None
+            data = extracted.read()
+            if member.name == "manifest.json":
+                raw_manifest = json.loads(data)
+                raw_manifest["bundles"][0]["path"] = "audit/plans.json"
+                unsigned = {
+                    k: v for k, v in raw_manifest.items() if k != "manifest_sha256"
+                }
+                raw_manifest["manifest_sha256"] = canonical_sha256(unsigned)
+                data = json.dumps(raw_manifest).encode()
+            info = tarfile.TarInfo(member.name)
+            info.size = len(data)
+            dst.addfile(info, io.BytesIO(data))
+
+    target_store = InMemoryEvidenceStore()
+    target_blobs = LocalFilesystemBlobStore(tmp_path / "target-blobs")
+    restorer = EvidenceRestorer(target_store, target_blobs, export_root=root)
+    with pytest.raises(ExportIntegrityError, match="unexpected path prefix"):
+        await restorer.restore_tar(forged_tar)
+    assert await target_store.list_artifacts(INSTANCE_ID) == []
+    assert await target_store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is None
+    assert [p for p in target_blobs.root.rglob("*") if p.is_file()] == []

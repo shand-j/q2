@@ -40,7 +40,9 @@ async def test_large_trace_interrupted_twice_resumes_to_single_artifact(
     sample_plan: RunEvidencePlan,
     tmp_path: Path,
 ) -> None:
-    await service.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        sample_plan, instance_id=sample_plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     import random
 
     rng = random.Random(42)

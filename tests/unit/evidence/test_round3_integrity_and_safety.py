@@ -200,7 +200,11 @@ async def test_b4_low3_artifact_id_collisions_rejected_without_orphans_or_clobbe
     async with open_backend_store(backend) as store:
         blobs = LocalFilesystemBlobStore(tmp_path / f"blobs-{backend}")
         svc = EvidenceService(store, blobs, export_root=tmp_path)
-        await svc.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+        await svc.create_plan(
+            sample_plan,
+            instance_id=sample_plan.instance_id,
+            permissions=ALL_PERMISSIONS,
+        )
 
         original = b"original verified bytes\n"
         art1 = await upload_artifact(
@@ -366,7 +370,11 @@ async def test_b4_finalize_upload_racing_bundle_finalization_never_leaves_unboun
     async with open_backend_store(backend) as store:
         blobs = LocalFilesystemBlobStore(tmp_path / f"race-blobs-{backend}")
         svc = EvidenceService(store, blobs, export_root=tmp_path)
-        await svc.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+        await svc.create_plan(
+            sample_plan,
+            instance_id=sample_plan.instance_id,
+            permissions=ALL_PERMISSIONS,
+        )
         late_spec = make_spec(b"late bytes\n", artifact_id=ARTIFACT_IDS["extra"])
         started = await svc.uploads.start(
             start_request(late_spec, idempotency_key="idem-race-late-0001")
@@ -402,7 +410,9 @@ async def test_low2_shard_attempt_exit_code_and_unplanned_shard_guards(
     sample_plan: RunEvidencePlan,
     evidence_fixtures: Path,
 ) -> None:
-    await service.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        sample_plan, instance_id=sample_plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     with pytest.raises(EvidenceError) as attempt_exc:
         await service.record_shard_result(
             instance_id=INSTANCE_ID,
@@ -473,7 +483,9 @@ async def test_low2_finalize_never_emits_passed_for_nonzero_exit_or_unplanned_sh
     from helpers import register_shard_results_only
 
     service = EvidenceService(store, blob_store, export_root=tmp_path)
-    await service.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        sample_plan, instance_id=sample_plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     for key, shard_id, atype, fname, mtype, payload in (
         (
             "unit_junit",
@@ -715,7 +727,9 @@ async def test_medium4_rejection_audit_and_router_errors_never_persist_raw_secre
     store: InMemoryEvidenceStore,
     sample_plan: RunEvidencePlan,
 ) -> None:
-    await service.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        sample_plan, instance_id=sample_plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     evil_zip = zip_bytes({f"../../{GH_TOKEN}.log": b"hello"})
     spec = make_spec(evil_zip, filename="evilname.zip", media_type="application/zip")
     with pytest.raises(HostileArtifactError) as exc_info:
@@ -947,7 +961,9 @@ async def test_n1_post_finalize_quarantine_hold_revocation_and_release(
     assert restored is not None and restored.status == ArtifactStatus.VERIFIED
 
     plan2 = build_plan(sample_plan.run_spec, evidence_fixtures, attempt=2)
-    await service.create_plan(plan2, permissions=ALL_PERMISSIONS)
+    await service.create_plan(
+        plan2, instance_id=plan2.instance_id, permissions=ALL_PERMISSIONS
+    )
     pem = b"-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n"
     q_art = await upload_artifact(
         service,
@@ -985,7 +1001,9 @@ async def test_n2_chunk_size_limit_enforced_in_manager_and_router(
 ) -> None:
     policy = UploadPolicy(max_chunk_bytes=64)
     svc = EvidenceService(store, blob_store, upload_policy=policy, export_root=tmp_path)
-    await svc.create_plan(sample_plan, permissions=ALL_PERMISSIONS)
+    await svc.create_plan(
+        sample_plan, instance_id=sample_plan.instance_id, permissions=ALL_PERMISSIONS
+    )
     spec = make_spec(b"x" * 256, artifact_id=ARTIFACT_IDS["extra"])
     started = await svc.uploads.start(
         start_request(spec, idempotency_key="idem-chunk-limit-0001")
