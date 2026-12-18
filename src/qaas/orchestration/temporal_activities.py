@@ -694,8 +694,16 @@ class OrchestrationActivities:
         if callable(register_plan):
             register_plan(run_id=run_id, attempt=attempt, shard_count=total)
 
+        resolve_profile = getattr(self._deps.provider, "resolve_profile_digest", None)
+        resolved_profile = (
+            await resolve_profile(spec) if callable(resolve_profile) else None
+        )
         shard_key, idem_key, shard_id = shard_identity_parts(
-            spec, attempt=attempt, ordinal=ordinal, total=total
+            spec,
+            attempt=attempt,
+            ordinal=ordinal,
+            total=total,
+            resolved_profile_digest=resolved_profile or None,
         )
 
         existing = await self._deps.store.get_shard(

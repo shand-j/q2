@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import uuid
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,7 @@ from .test_r2_reconcile_and_restart import _temporal_worker
 
 def _spec(base: dict[str, Any], shards: int = 1) -> dict[str, Any]:
     spec = {
-        **base,
+        **copy.deepcopy(base),
         "run_id": str(uuid.uuid4()),
         "intent_id": str(uuid.uuid4()),
         "resources": {**base["resources"], "max_concurrent_shards": shards},
