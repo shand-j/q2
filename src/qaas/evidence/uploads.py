@@ -22,6 +22,7 @@ from qaas.contracts.adapter_spi import (
 )
 from qaas.contracts.canonical import canonical_sha256, sha256_digest
 from qaas.contracts.common import CONTRACT_VERSION, DataClassification, ErrorClass
+from qaas.contracts.redaction import redact_payload
 from qaas.evidence.errors import (
     ArtifactTooLargeError,
     EvidenceError,
@@ -42,6 +43,7 @@ from qaas.evidence.safety import (
     DEFAULT_ALLOWED_MEDIA_TYPES,
     DEFAULT_MAX_ARTIFACT_BYTES,
     ArtifactSafetyInspector,
+    redact_diagnostic,
     sanitize_filename,
 )
 from qaas.evidence.specs import (
@@ -468,11 +470,12 @@ class ResumableUploadManager:
         self, session: UploadSession, exc: EvidenceError
     ) -> None:
         defect_type = _defect_type_for_code(exc.code)
+        safe_message = redact_diagnostic(str(exc))
         await self._record_defect(
             session,
             defect_type=defect_type,
             action=DefectAction.REJECTED,
-            detail={"code": exc.code, "message": str(exc)},
+            detail={"code": exc.code, "message": safe_message},
         )
         failed = session.model_copy(
             update={
@@ -480,7 +483,7 @@ class ResumableUploadManager:
                 "error": {
                     "error_class": exc.error_class.value,
                     "code": exc.code,
-                    "message": str(exc),
+                    "message": safe_message,
                     "retryable": exc.retryable,
                     "outcome_unknown": False,
                 },
@@ -516,7 +519,7 @@ class ResumableUploadManager:
                 defect_type=defect_type,
                 severity=severity,
                 action=action,
-                detail=detail,
+                detail=_redact_detail(detail),
                 created_at=utc_now(),
             )
         )
@@ -709,6 +712,14 @@ class ArtifactStorageAdapter:
 
 async def _single_chunk(data: bytes) -> AsyncIterator[bytes]:
     yield data
+
+
+def _redact_detail(detail: dict[str, Any]) -> dict[str, Any]:
+    redacted = redact_payload(detail)
+    return {
+        key: redact_diagnostic(value) if isinstance(value, str) else value
+        for key, value in redacted.items()
+    }
 
 
 def _defect_type_for_code(code: str) -> DefectType:

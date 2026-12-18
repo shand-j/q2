@@ -39,6 +39,7 @@ from qaas.evidence.export_restore import ExportManifest, RestoreReport
 from qaas.evidence.models import HoldScope, HoldType
 from qaas.evidence.registry import FINALIZE_PERMISSION
 from qaas.evidence.retention import RetentionReport
+from qaas.evidence.safety import redact_diagnostic
 from qaas.evidence.service import (
     BUNDLE_READ_PERMISSION,
     PLAN_PERMISSION,
@@ -180,7 +181,7 @@ def _error_response(exc: EvidenceError) -> JSONResponse:
         content={
             "error": {
                 "code": exc.code,
-                "message": str(exc),
+                "message": redact_diagnostic(str(exc)),
                 "error_class": exc.error_class.value,
                 "retryable": exc.retryable,
             }

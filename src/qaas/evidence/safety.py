@@ -11,6 +11,7 @@ import io
 import json
 import re
 import stat
+import struct
 import tarfile
 import tempfile
 import zipfile
@@ -188,6 +189,7 @@ _EXEC_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\xca\xfe\xba\xbe", "mach-o-or-java-class"),
     (b"\xbe\xba\xfe\xca", "mach-o-or-java-class"),
     (b"\x00asm", "wasm"),
+    (b"\xef\xbb\xbf#!", "shebang-script"),
     (b"#!", "shebang-script"),
     (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "ole2-compound"),
 )
@@ -362,10 +364,16 @@ def _redact_json_strings(node: Any, secrets: set[str]) -> Any:
                     ("secret://", "vault://", "env-ref://")
                 ):
                     result[key] = value
-                elif isinstance(value, (str, dict, list)) and value not in ("", [], {}):
+                elif isinstance(value, str):
+                    result[key] = redact_text(value, secrets) if not value else REDACTED
+                elif isinstance(value, (dict, list)):
+                    result[key] = (
+                        REDACTED if value else _redact_json_strings(value, secrets)
+                    )
+                elif isinstance(value, (int, float)) and not isinstance(value, bool):
                     result[key] = REDACTED
                 else:
-                    result[key] = _redact_json_strings(value, secrets)
+                    result[key] = value
             else:
                 result[key] = _redact_json_strings(value, secrets)
         return result
@@ -374,6 +382,16 @@ def _redact_json_strings(node: Any, secrets: set[str]) -> Any:
     if isinstance(node, str):
         return redact_text(node, secrets)
     return node
+
+
+def redact_diagnostic(text: str) -> str:
+    """Redact credential patterns and assignments from diagnostic/error text."""
+    cleaned, _ = redact_secrets(text, media_type="text/plain")
+    return cleaned
+
+
+def _safe_label(value: str) -> str:
+    return redact_diagnostic(value)[:256]
 
 
 def redact_secrets(text: str, *, media_type: str) -> tuple[str, list[str]]:
@@ -438,7 +456,8 @@ def _check_path_traversal(name: str) -> None:
         or re.match(r"^[A-Za-z]:", name)
         or any(part == ".." for part in PurePosixPath(name).parts)
     ):
-        msg = f"archive entry path traversal rejected: {name!r}"
+        safe = redact_diagnostic(name)[:256]
+        msg = f"archive entry path traversal rejected: {safe!r}"
         raise HostileArtifactError(msg, code="archive_traversal")
 
 
@@ -490,6 +509,37 @@ def _is_known_raster(data: bytes) -> bool:
     return len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
 
 
+def _decode_archive_text(content: bytes) -> tuple[str, str] | None:
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            text = content.decode("utf-16")
+        except UnicodeDecodeError:
+            return None
+        if "\x00" not in text:
+            return text, "utf-16"
+        return None
+    if b"\x00" in content:
+        sample = content[:4096]
+        odd_nulls = sample[1::2].count(0)
+        even_nulls = sample[0::2].count(0)
+        for encoding, null_count, other_count in (
+            ("utf-16-le", odd_nulls, even_nulls),
+            ("utf-16-be", even_nulls, odd_nulls),
+        ):
+            if null_count >= max(2, len(sample) // 8) and other_count == 0:
+                try:
+                    text = content.decode(encoding)
+                except UnicodeDecodeError:
+                    continue
+                if "\x00" not in text:
+                    return text, encoding
+        return None
+    try:
+        return content.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        return None
+
+
 def _scan_archive_member(
     name: str,
     content: bytes,
@@ -499,7 +549,7 @@ def _scan_archive_member(
     archive_digest: str,
 ) -> tuple[bytes, list[DefectFinding], bool, str | None]:
     """Scan one bounded archive member for secrets, recursing into nested archives."""
-    safe_name = name[:256]
+    safe_name = redact_diagnostic(name)[:256]
     if _looks_like_archive(content):
         if depth >= policy.max_archive_depth:
             msg = (
@@ -550,7 +600,9 @@ def _scan_archive_member(
         raise HostileArtifactError(msg, code="disguised_executable")
 
     if _is_known_raster(content):
-        if _has_private_key(content):
+        if content.startswith(b"\x89PNG\r\n\x1a\n"):
+            _validate_png(content)
+        if _has_binary_token(content):
             finding = DefectFinding(
                 defect_type=DefectType.SECRET_DETECTED,
                 severity=DefectSeverity.CRITICAL,
@@ -558,17 +610,15 @@ def _scan_archive_member(
                 detail={
                     "member": safe_name,
                     "archive_digest": archive_digest,
-                    "patterns": ["private_key_block"],
+                    "patterns": ["binary_credential_pattern"],
                 },
             )
             return content, [finding], True, "secret_detected"
         return content, [], False, None
 
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = None
-    if text is not None and "\x00" not in text:
+    decoded = _decode_archive_text(content)
+    if decoded is not None:
+        text, source_encoding = decoded
         redacted, hits = redact_secrets(text, media_type=_member_media_type(name))
         if hits:
             action = (
@@ -576,22 +626,25 @@ def _scan_archive_member(
                 if policy.secret_action == "redact"
                 else DefectAction.QUARANTINED
             )
+            detail: dict[str, Any] = {
+                "member": safe_name,
+                "archive_digest": archive_digest,
+                "patterns": hits,
+            }
+            if source_encoding != "utf-8":
+                detail["source_encoding"] = source_encoding
             finding = DefectFinding(
                 defect_type=DefectType.SECRET_DETECTED,
                 severity=DefectSeverity.CRITICAL,
                 action=action,
-                detail={
-                    "member": safe_name,
-                    "archive_digest": archive_digest,
-                    "patterns": hits,
-                },
+                detail=detail,
             )
             if policy.secret_action == "quarantine":
                 return content, [finding], True, "secret_detected"
             return redacted.encode("utf-8"), [finding], False, None
         return content, [], False, None
 
-    if _has_private_key(content) or _has_binary_token(content):
+    if _has_binary_token(content):
         finding = DefectFinding(
             defect_type=DefectType.SECRET_DETECTED,
             severity=DefectSeverity.CRITICAL,
@@ -611,8 +664,94 @@ def _has_private_key(data: bytes) -> bool:
 
 
 def _has_binary_token(data: bytes) -> bool:
+    if _has_private_key(data):
+        return True
     sample = data.decode("latin-1")
-    return any(pattern.search(sample) for pattern in TOKEN_VALUE_PATTERNS)
+    if any(pattern.search(sample) for pattern in TOKEN_VALUE_PATTERNS):
+        return True
+    if (
+        _SYNTHETIC_TOKEN_RE.search(sample)
+        or _JWT_RE.search(sample)
+        or _BASIC_RE.search(sample)
+    ):
+        return True
+    if b"\x00" in data:
+        for encoding in ("utf-16-le", "utf-16-be"):
+            decoded = data.decode(encoding, errors="ignore")
+            if any(pattern.search(decoded) for pattern in TOKEN_VALUE_PATTERNS):
+                return True
+    return False
+
+
+def _validate_png(data: bytes) -> None:
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        msg = "invalid PNG signature"
+        raise HostileArtifactError(msg, code="mime_mismatch")
+    pos = 8
+    seen_ihdr = False
+    seen_idat = False
+    seen_iend = False
+    chunks = 0
+    valid_depths: dict[int, frozenset[int]] = {
+        0: frozenset({1, 2, 4, 8, 16}),
+        2: frozenset({8, 16}),
+        3: frozenset({1, 2, 4, 8}),
+        4: frozenset({8, 16}),
+        6: frozenset({8, 16}),
+    }
+    while pos < len(data):
+        if seen_iend:
+            msg = "trailing data after PNG IEND chunk"
+            raise HostileArtifactError(msg, code="mime_mismatch")
+        if pos + 12 > len(data):
+            msg = "truncated PNG chunk"
+            raise HostileArtifactError(msg, code="mime_mismatch")
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        kind = data[pos + 4 : pos + 8]
+        end = pos + 12 + length
+        if end > len(data) or re.fullmatch(rb"[A-Za-z]{4}", kind) is None:
+            msg = "invalid PNG chunk bounds or type"
+            raise HostileArtifactError(msg, code="mime_mismatch")
+        body = data[pos + 8 : pos + 8 + length]
+        crc = int.from_bytes(data[pos + 8 + length : end], "big")
+        if (zlib.crc32(kind + body) & 0xFFFFFFFF) != crc:
+            msg = "PNG chunk CRC mismatch"
+            raise HostileArtifactError(msg, code="mime_mismatch")
+        if not seen_ihdr:
+            if kind != b"IHDR" or length != 13:
+                msg = "PNG must begin with a 13-byte IHDR chunk"
+                raise HostileArtifactError(msg, code="mime_mismatch")
+            width, height, depth, color, comp, filt, interlace = struct.unpack(
+                ">IIBBBBB", body
+            )
+            if (
+                not (1 <= width <= 0x7FFFFFFF and 1 <= height <= 0x7FFFFFFF)
+                or depth not in valid_depths.get(color, frozenset())
+                or comp != 0
+                or filt != 0
+                or interlace not in (0, 1)
+            ):
+                msg = "invalid PNG IHDR parameters"
+                raise HostileArtifactError(msg, code="mime_mismatch")
+            seen_ihdr = True
+        elif kind == b"IHDR":
+            msg = "duplicate PNG IHDR chunk"
+            raise HostileArtifactError(msg, code="mime_mismatch")
+        elif kind == b"IDAT":
+            seen_idat = True
+        elif kind == b"IEND":
+            if length != 0 or not seen_idat:
+                msg = "invalid PNG IEND chunk"
+                raise HostileArtifactError(msg, code="mime_mismatch")
+            seen_iend = True
+        chunks += 1
+        if chunks > 100_000:
+            msg = "PNG exceeds chunk count limit"
+            raise HostileArtifactError(msg, code="archive_bomb")
+        pos = end
+    if not (seen_ihdr and seen_idat and seen_iend):
+        msg = "incomplete PNG structure"
+        raise HostileArtifactError(msg, code="mime_mismatch")
 
 
 def _sniff_archive_kind(data: bytes) -> str:
@@ -664,20 +803,25 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanRe
             for info in infos:
                 _check_path_traversal(info.filename)
                 if info.flag_bits & 0x1:
-                    msg = f"encrypted zip entry rejected: {info.filename!r}"
+                    msg = (
+                        f"encrypted zip entry rejected: {_safe_label(info.filename)!r}"
+                    )
                     raise HostileArtifactError(msg, code="archive_bomb")
                 mode = (info.external_attr >> 16) & 0xFFFF
                 file_type = stat.S_IFMT(mode)
                 if file_type == stat.S_IFLNK:
-                    msg = f"zip symlink rejected: {info.filename!r}"
+                    msg = f"zip symlink rejected: {_safe_label(info.filename)!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
-                    msg = f"zip special file rejected: {info.filename!r}"
+                    msg = f"zip special file rejected: {_safe_label(info.filename)!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if info.is_dir():
                     continue
                 if info.file_size > policy.max_single_entry_bytes:
-                    msg = f"zip entry {info.filename!r} exceeds single-entry limit"
+                    msg = (
+                        f"zip entry {_safe_label(info.filename)!r} "
+                        "exceeds single-entry limit"
+                    )
                     raise HostileArtifactError(msg, code="archive_bomb")
                 total_uncompressed += info.file_size
                 total_compressed += max(info.compress_size, 1)
@@ -706,7 +850,7 @@ def _inspect_zip(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanRe
                         actual_total += len(chunk)
                         if entry_size > policy.max_single_entry_bytes:
                             msg = (
-                                f"zip entry {info.filename!r} "
+                                f"zip entry {_safe_label(info.filename)!r} "
                                 "exceeds single-entry limit"
                             )
                             raise HostileArtifactError(msg, code="archive_bomb")
@@ -761,8 +905,13 @@ def _inspect_gzip(
     total_out = 0
     remaining = data
     payloads: list[bytes] = []
+    member_count = 0
     try:
         while remaining:
+            member_count += 1
+            if member_count > policy.max_archive_entries:
+                msg = f"gzip exceeds {policy.max_archive_entries} entries"
+                raise HostileArtifactError(msg, code="archive_bomb")
             decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
             member_out = bytearray()
             offset = 0
@@ -880,26 +1029,29 @@ def _inspect_tar(data: bytes, policy: SafetyPolicy, depth: int) -> ArchiveScanRe
                     raise HostileArtifactError(msg, code="archive_bomb")
                 _check_path_traversal(member.name)
                 if member.issym() or member.islnk():
-                    msg = f"tar link rejected: {member.name!r}"
+                    msg = f"tar link rejected: {_safe_label(member.name)!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if member.isdev() or member.isfifo():
-                    msg = f"tar special device rejected: {member.name!r}"
+                    msg = f"tar special device rejected: {_safe_label(member.name)!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if member.isdir():
                     members.append((member, b""))
                     continue
                 if not member.isfile():
-                    msg = f"unsupported tar member type: {member.name!r}"
+                    msg = f"unsupported tar member type: {_safe_label(member.name)!r}"
                     raise HostileArtifactError(msg, code="archive_traversal")
                 if member.size > policy.max_single_entry_bytes:
-                    msg = f"tar member {member.name!r} exceeds single-entry limit"
+                    msg = (
+                        f"tar member {_safe_label(member.name)!r} "
+                        "exceeds single-entry limit"
+                    )
                     raise HostileArtifactError(msg, code="archive_bomb")
                 total += member.size
                 _check_expansion(total, len(data), policy, "tar")
                 extracted = archive.extractfile(member)
                 content = extracted.read(member.size + 1) if extracted else b""
                 if len(content) != member.size:
-                    msg = f"truncated tar member: {member.name!r}"
+                    msg = f"truncated tar member: {_safe_label(member.name)!r}"
                     raise HostileArtifactError(msg, code="mime_mismatch")
                 new_content, member_findings, quarantined, reason = (
                     _scan_archive_member(
@@ -954,14 +1106,15 @@ def _detect_executable(data: bytes) -> str | None:
                     and data[pe_offset : pe_offset + 4] == b"PE\x00\x00"
                 ):
                     return "pe-executable"
-                continue
             return label
     return None
 
 
 def _sniff_media_type(data: bytes, declared: str, filename: str) -> str:
     normalized = declared.split(";", 1)[0].strip().lower()
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+    if _detect_executable(data):
+        sniffed = "executable"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
         sniffed = "image/png"
     elif data.startswith(b"\xff\xd8\xff"):
         sniffed = "image/jpeg"
@@ -1100,6 +1253,8 @@ class ArtifactSafetyInspector:
             raise HostileArtifactError(msg, code="disguised_executable")
 
         media_type = _sniff_media_type(data, declared_media, spec.filename)
+        if media_type == "image/png":
+            _validate_png(data)
         if media_type not in self.policy.allowed_media_types:
             msg = f"sniffed media type {media_type!r} is not permitted"
             raise UnsupportedMediaTypeError(msg)
@@ -1121,10 +1276,10 @@ class ArtifactSafetyInspector:
             try:
                 text = data.decode("utf-8-sig")
             except UnicodeDecodeError as exc:
-                msg = f"text artifact {spec.filename!r} is not valid UTF-8"
+                msg = f"text artifact {_safe_label(spec.filename)!r} is not valid UTF-8"
                 raise HostileArtifactError(msg, code="mime_mismatch") from exc
             if "\x00" in text:
-                msg = f"text artifact {spec.filename!r} contains NUL bytes"
+                msg = f"text artifact {_safe_label(spec.filename)!r} contains NUL bytes"
                 raise HostileArtifactError(msg, code="mime_mismatch")
             if media_type == "text/html":
                 text, changed = sanitize_html(text)
@@ -1176,7 +1331,7 @@ class ArtifactSafetyInspector:
                     defect_type=DefectType.SECRET_DETECTED,
                     severity=DefectSeverity.CRITICAL,
                     action=DefectAction.QUARANTINED,
-                    detail={"patterns": ["private_key_block"]},
+                    detail={"patterns": ["binary_credential_pattern"]},
                 )
             )
             return self._quarantine_result(
@@ -1229,7 +1384,7 @@ class ArtifactSafetyInspector:
 
     @staticmethod
     def _scan_binary_secrets(data: bytes) -> int:
-        return (data.count(b"-----BEGIN ") and data.count(b"PRIVATE KEY-----")) or 0
+        return int(_has_binary_token(data))
 
     @staticmethod
     def _quarantine_result(
@@ -1271,6 +1426,7 @@ __all__ = [
     "SafetyPolicy",
     "build_safe_download_headers",
     "gzip_bytes",
+    "redact_diagnostic",
     "redact_secrets",
     "sanitize_filename",
     "sanitize_html",
