@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from qaas.contracts.common import DataClassification, parse_utc_timestamp
 from qaas.evidence.errors import (
     CrossInstanceAccessError,
+    EvidenceError,
     EvidenceImmutableError,
     EvidenceNotFoundError,
     UploadConflictError,
@@ -331,6 +332,17 @@ def _check_artifact_compatible(
             "run, attempt, shard, media type, filename, or digest"
         )
         raise UploadConflictError(msg)
+
+
+def _bundle_integrity_error(exc: IntegrityError) -> EvidenceError:
+    orig = exc.orig
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate == "23503" or "foreign key constraint failed" in str(exc).lower():
+        return EvidenceError(
+            "bundle foreign key reference violation",
+            code="bundle_foreign_key_violation",
+        )
+    return EvidenceImmutableError("concurrent bundle finalization conflict")
 
 
 def _check_spec_against_artifact(
@@ -1693,17 +1705,13 @@ class SqlAlchemyEvidenceStore:
             try:
                 await db.flush()
             except IntegrityError as exc:
-                raise EvidenceImmutableError(
-                    "concurrent bundle finalization conflict"
-                ) from exc
+                raise _bundle_integrity_error(exc) from exc
             for art_row in to_bind:
                 art_row.evidence_id = record.evidence_id
             try:
                 await db.flush()
             except IntegrityError as exc:
-                raise EvidenceImmutableError(
-                    "concurrent bundle finalization conflict"
-                ) from exc
+                raise _bundle_integrity_error(exc) from exc
             return record
 
     async def get_bundle(
