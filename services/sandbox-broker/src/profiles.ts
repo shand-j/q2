@@ -4,7 +4,7 @@ import { canonicalJson, computeProfileDigest, hmacSha256Hex, timingSafeEqualHex 
 import type { NetworkIsolation, ResourceSize, ToolchainProvenance, WorkloadKind } from "./contracts.js";
 import { BrokerError } from "./errors.js";
 import { isForbiddenControlOrMetadataHost } from "./egress.js";
-import type { KeyringOptions, ProfileKeyring } from "./keyring.js";
+import type { KeyringOptions, ProfileKeyring, ProfileSigningKey } from "./keyring.js";
 
 export const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 export const CANONICAL_PINNED_IMAGE_PATTERN =
@@ -523,6 +523,29 @@ export function parseRunnerProfile(raw: unknown): RunnerProfile {
   };
   validateProfileSemantics(profile);
   return profile;
+}
+
+export function signRunnerProfile(raw: unknown, key: ProfileSigningKey): RunnerProfile {
+  if (!key || key.testOnly || !/^[0-9a-f]{64}$/.test(key.secretHex)) {
+    throw new BrokerError(
+      "PROFILE_SIGNATURE_INVALID",
+      "Profile signing requires a non-test HMAC-SHA256 key with 256-bit lowercase hex secret",
+    );
+  }
+  const parsed = parseRunnerProfile(raw);
+  const unsigned = { ...parsed };
+  delete unsigned.signature;
+  const digest = computeProfileDigest(unsigned as unknown as Record<string, unknown>);
+  const value = hmacSha256Hex(key.secretHex, canonicalJson(unsigned));
+  return {
+    ...unsigned,
+    signature: {
+      algorithm: "HMAC-SHA256",
+      key_id: key.keyId,
+      digest,
+      value,
+    },
+  };
 }
 
 export function verifyRunnerProfile(

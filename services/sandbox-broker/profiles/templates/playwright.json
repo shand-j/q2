@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "playwright",
+  "version": "1.0.0",
+  "workload": "playwright",
+  "image": "mcr.microsoft.com/playwright:v1.49.1-noble@sha256:70e367e0cbf60340a5b5fd562f6247a34eb3196efab9f88a3dd56482d9fe09d2",
+  "command_template_id": "playwright-smoke-v1",
+  "command_templates": {
+    "playwright-smoke-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "node",
+        "-e",
+        "const fs=require('fs'),cp=require('child_process');const d=fs.readdirSync('/ms-playwright').filter(x=>/^chromium-\\d+$/.test(x)).sort().pop();const c='/ms-playwright/'+d+'/chrome-linux/chrome';if(!d||!fs.existsSync(c)){console.error('chromium missing');process.exit(1);}const h='/qaas/scratch/pw.html';fs.writeFileSync(h,'<title>qaas-pw-ok</title><div id=r></div><script>document.getElementById(\"r\").textContent=\"ok-\"+(6*7)</script>');const r=cp.spawnSync(c,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--virtual-time-budget=1000','--dump-dom','file://'+h],{encoding:'utf8',timeout:3e4});const s=r.stdout||'',ok=r.status===0&&s.includes('<title>qaas-pw-ok</title>')&&s.includes('ok-42');const out={stats:{expected:1,unexpected:ok?0:1,flaky:0,skipped:0},suites:[{title:'pw-smoke'}],errors:ok?[]:[{message:'pw-fail'}]};fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME||'/qaas/out/playwright-results.json',JSON.stringify(out));console.log('pw ok='+ok);process.exit(ok?0:1);"
+      ],
+      "env": {
+        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+        "PLAYWRIGHT_JSON_OUTPUT_NAME": "/qaas/out/playwright-results.json",
+        "HOME": "/qaas/scratch",
+        "CI": "1",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8"
+      }
+    }
+  },
+  "parameters": {
+    "shard_index": {
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "min": 1,
+      "max": 64
+    },
+    "shard_total": {
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "min": 1,
+      "max": 64
+    },
+    "workers": {
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "min": 1,
+      "max": 4
+    }
+  },
+  "resources": {
+    "cpu": 2,
+    "memoryGB": 4,
+    "resource_size": "small"
+  },
+  "timeout_sec": 300,
+  "max_output_bytes": 2097152,
+  "network_policy_ref": "netpol-playwright-v1",
+  "network_isolation": "ISOLATED",
+  "allow_private_network": false,
+  "egress_destinations": [],
+  "isolation_profile": "railway-sandbox-vm-isolated-v1",
+  "required_evidence": [
+    "result_json",
+    "playwright_json",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": {
+    "kind": "playwright",
+    "max_shards": 8,
+    "report_format": "blob"
+  },
+  "toolchain": {
+    "browser_version": "chromium",
+    "driver_version": "playwright-1.49.1",
+    "dependency_lock_digest": null,
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": null,
+    "runtime": "playwright-chromium",
+    "runtime_version": "1.49.1"
+  },
+  "ceilings": {
+    "browsers": 4,
+    "load_generators": 0,
+    "fuzzers": 0,
+    "targets": 0,
+    "max_vus": 0,
+    "max_rps": 0
+  }
+}

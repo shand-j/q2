@@ -101,6 +101,7 @@ async function handleRequest(
       network_isolation: p.profile.network_isolation,
       egress_policy_ref: p.profile.network_policy_ref,
       toolchain: p.profile.toolchain,
+      required_evidence: [...p.profile.required_evidence],
     }));
     sendJson(res, 200, { profiles });
     return;

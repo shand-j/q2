@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "unit-python",
+  "version": "1.0.0",
+  "workload": "unit",
+  "image": "python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34",
+  "command_template_id": "unit-python-smoke-v1",
+  "command_templates": {
+    "unit-python-smoke-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "python3",
+        "-c",
+        "import sys,unittest,xml.etree.ElementTree as ET\nclass QaasSmoke(unittest.TestCase):\n def test_math(self): self.assertEqual(6*7,42)\n def test_hash(self):\n  import hashlib; self.assertEqual(len(hashlib.sha256(b'qaas').digest()),32)\nr=unittest.TextTestRunner(stream=sys.stderr,verbosity=0).run(unittest.defaultTestLoader.loadTestsFromTestCase(QaasSmoke))\nf=len(r.failures); e=len(r.errors); n=r.testsRun\ns=ET.Element('testsuites',tests=str(n),failures=str(f),errors=str(e))\nt=ET.SubElement(s,'testsuite',name='qaas-smoke',tests=str(n),failures=str(f),errors=str(e))\nfor i in range(n): ET.SubElement(t,'testcase',classname='qaas.smoke',name='case_%d'%i)\nET.ElementTree(s).write('${junit_path}',encoding='utf-8',xml_declaration=True)\nprint('unit-python smoke tests=%d failures=%d errors=%d'%(n,f,e))\nsys.exit(0 if r.wasSuccessful() and n>0 else 1)\n"
+      ],
+      "env": {
+        "PYTHONHASHSEED": "${seed}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PIP_NO_INPUT": "1",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "HOME": "/qaas/scratch",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8"
+      }
+    }
+  },
+  "parameters": {
+    "junit_path": {
+      "type": "path",
+      "required": false,
+      "default": "/qaas/out/junit.xml",
+      "pattern": "^/qaas/out/[A-Za-z0-9_][A-Za-z0-9_./-]{0,180}\\.xml$"
+    },
+    "seed": {
+      "type": "integer",
+      "required": false,
+      "default": 42,
+      "min": 0,
+      "max": 4294967295
+    }
+  },
+  "resources": {
+    "cpu": 1,
+    "memoryGB": 2,
+    "resource_size": "small"
+  },
+  "timeout_sec": 600,
+  "max_output_bytes": 1048576,
+  "network_policy_ref": "netpol-unit-python-v1",
+  "network_isolation": "ISOLATED",
+  "allow_private_network": false,
+  "egress_destinations": [],
+  "isolation_profile": "railway-sandbox-vm-isolated-v1",
+  "required_evidence": [
+    "result_json",
+    "junit_xml",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": null,
+  "toolchain": {
+    "browser_version": null,
+    "driver_version": null,
+    "dependency_lock_digest": null,
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": null,
+    "runtime": "python",
+    "runtime_version": "3.11"
+  },
+  "ceilings": {
+    "browsers": 0,
+    "load_generators": 0,
+    "fuzzers": 0,
+    "targets": 0,
+    "max_vus": 0,
+    "max_rps": 0
+  }
+}
