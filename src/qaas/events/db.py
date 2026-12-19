@@ -62,14 +62,22 @@ def build_events_async_engine(url: str | URL, **kwargs: Any) -> AsyncEngine:
     ``StaticPool`` so every session shares the same attached ``:memory:`` schema.
     """
     parsed = make_url(url) if isinstance(url, str) else url
+    if parsed.drivername in ("sqlite", "sqlite+pysqlite"):
+        parsed = parsed.set(drivername="sqlite+aiosqlite")
+    elif parsed.drivername in ("postgres", "postgresql", "postgresql+psycopg2"):
+        parsed = parsed.set(drivername="postgresql+asyncpg")
     target = events_sidecar_target(parsed)
     engine_kwargs = dict(kwargs)
+    if parsed.drivername.startswith("sqlite"):
+        engine_kwargs.setdefault("pool_size", 2)
+        engine_kwargs.setdefault("max_overflow", 0)
+        engine_kwargs.setdefault(
+            "connect_args", {"check_same_thread": False, "timeout": 15}
+        )
     if target == ":memory:":
+        engine_kwargs.pop("pool_size", None)
+        engine_kwargs.pop("max_overflow", None)
         engine_kwargs.setdefault("poolclass", StaticPool)
-        if parsed.drivername.startswith("sqlite"):
-            engine_kwargs.setdefault(
-                "connect_args", {"check_same_thread": False, "timeout": 15}
-            )
     engine = create_async_engine(parsed, pool_pre_ping=True, **engine_kwargs)
     if target is not None:
 

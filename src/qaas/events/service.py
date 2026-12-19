@@ -324,6 +324,11 @@ class EventGatewayService:
             mapping = self.policy_bundle.find_mapping(
                 data.provider_event, data.provider_action
             )
+            effective_signed_at = (
+                signed_at
+                if signed_at is not None
+                else (received_at if method == "hmac_sha256" else None)
+            )
             envelope = build_event_envelope(
                 connection=connection,
                 data=data,
@@ -333,7 +338,7 @@ class EventGatewayService:
                 verification_method=method,
                 policy_version=self.policy_bundle.policy_version,
                 signature=signature_digest,
-                signed_at=signed_at,
+                signed_at=effective_signed_at,
                 payload_classification=(
                     mapping.data_classification
                     if mapping

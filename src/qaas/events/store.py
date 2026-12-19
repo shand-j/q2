@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, Literal
 
+from pydantic import model_validator
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from qaas.contracts.adapter_spi import StartRequest
 from qaas.contracts.canonical import canonical_sha256, sha256_digest
 from qaas.contracts.common import ContractModel
-from qaas.contracts.models import EventEnvelope
+from qaas.contracts.models import EventEnvelope, EventSubject
 from qaas.contracts.redaction import redact_text
 from qaas.events.config import StormPolicy
 from qaas.events.errors import EventConflictError, EventNotFoundError
@@ -57,6 +58,7 @@ class AcceptResult(ContractModel):
     """Outcome of transactional event acceptance."""
 
     disposition: AcceptDisposition
+    event_id: str | None = None
     envelope: EventEnvelope | None = None
     outbox_id: str | None = None
     intent_id: str | None = None
@@ -67,6 +69,30 @@ class AcceptResult(ContractModel):
     retryable: bool = False
     retry_after_seconds: float = 0.0
     dedupe_basis: str | None = None
+
+    @model_validator(mode="after")
+    def _populate_event_id(self) -> AcceptResult:
+        if self.event_id is None and self.envelope is not None:
+            self.event_id = self.envelope.event_id
+        return self
+
+
+def serialize_start_request(request: StartRequest) -> dict[str, Any]:
+    """Serialize an SPI ``StartRequest`` omitting unset optional fields.
+
+    Preserves the canonical ``RunSpec`` wire mapping verbatim (including its
+    explicit ``null`` defaults) while omitting unset ``deadline_at`` and
+    ``shard_id`` keys rejected by ``orchestration-adapter.json``.
+    """
+    return {
+        "contract_version": request.contract_version,
+        "identity": request.identity.model_dump(mode="json", exclude_none=True),
+        "deadline": request.deadline.model_dump(mode="json", exclude_none=True),
+        "payload": {
+            "intent_id": request.payload["intent_id"],
+            "run_spec": request.payload["run_spec"],
+        },
+    }
 
 
 class OutboxEntry(ContractModel):
@@ -477,13 +503,12 @@ class EventsStore:
                 )
             ).scalar_one_or_none()
             if by_delivery is not None:
-                incoming_subject = envelope.subject.model_dump(
-                    mode="json", exclude_none=True
+                existing_subject = EventSubject.model_validate(
+                    by_delivery.envelope.get("subject", {})
                 )
-                existing_subject = by_delivery.envelope.get("subject", {})
                 if (
                     by_delivery.payload_sha256 != envelope.payload_sha256
-                    or existing_subject != incoming_subject
+                    or existing_subject != envelope.subject
                 ):
                     msg = (
                         "provider_delivery_id reused with a different payload "
@@ -701,6 +726,7 @@ class EventsStore:
                     group_key = compute_storm_group_key(
                         instance_id=envelope.instance_id,
                         connection_id=connection.connection_id,
+                        event_type=envelope.event_type,
                         repository_or_project=envelope.source.repository_or_project,
                         subject=envelope.subject,
                         failure_signature=failure_signature,
@@ -1046,7 +1072,7 @@ class EventsStore:
                 intent_id=intent_id,
                 run_id=run_id,
                 idempotency_key=str(spec["idempotency_key"]),
-                start_request=start_request.model_dump(mode="json"),
+                start_request=serialize_start_request(start_request),
                 status=OutboxStatus.PENDING.value,
                 attempts=0,
                 max_attempts=max_attempts,
@@ -1526,7 +1552,7 @@ class EventsStore:
                     intent_id=intent_id,
                     run_id=run_id,
                     idempotency_key=idempotency_key,
-                    start_request=start_request.model_dump(mode="json"),
+                    start_request=serialize_start_request(start_request),
                     status=OutboxStatus.PENDING.value,
                     attempts=0,
                     max_attempts=self.policy_engine.bundle.max_outbox_attempts,
@@ -1546,7 +1572,7 @@ class EventsStore:
                     )
                     .values(
                         status=OutboxStatus.PENDING.value,
-                        start_request=start_request.model_dump(mode="json"),
+                        start_request=serialize_start_request(start_request),
                         next_attempt_at=now,
                         lease_owner=None,
                         lease_expires_at=None,

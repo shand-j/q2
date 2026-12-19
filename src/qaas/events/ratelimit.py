@@ -124,6 +124,7 @@ def compute_storm_group_key(
     *,
     instance_id: str,
     connection_id: str,
+    event_type: str,
     repository_or_project: str,
     subject: EventSubject,
     failure_signature: str | None,
@@ -139,13 +140,13 @@ def compute_storm_group_key(
         elif candidate == "deployment" and subject.deployment:
             dimension = f"deployment:{subject.deployment}"
         elif candidate == "pull_request" and subject.pull_request is not None:
-            dimension = f"pull_request:{subject.pull_request}"
+            dimension = f"pull_request:{event_type}:{subject.pull_request}"
         elif candidate == "revision" and subject.revision:
-            dimension = f"revision:{subject.revision}"
+            dimension = f"revision:{event_type}:{subject.revision.lower()}"
         elif candidate == "failure_signature" and failure_signature:
             dimension = f"failure:{failure_signature}"
         elif candidate == "repository":
-            dimension = f"repository:{repository_or_project}"
+            dimension = f"repository:{event_type}:{repository_or_project}"
         if dimension is not None:
             break
     if dimension is None:

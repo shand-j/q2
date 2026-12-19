@@ -12,6 +12,7 @@ from qaas.contracts.adapter_spi import (
     OperationResult,
     ReconcileRequest,
     StartRequest,
+    StatusRequest,
 )
 from qaas.contracts.common import CONTRACT_VERSION, ContractModel
 from qaas.events.store import EventsStore, OutboxEntry
@@ -45,6 +46,10 @@ class OrchestrationPort(Protocol):
 
     async def reconcile(self, request: ReconcileRequest) -> OperationResult:
         """Reconcile an unknown outcome by its original idempotency identity."""
+        ...
+
+    async def status(self, request: StatusRequest) -> OperationResult:
+        """Read durable operation state by original idempotency identity."""
         ...
 
 
@@ -129,7 +134,7 @@ class OutboxDispatcher:
                         attempt=attempt,
                         outcome="reconciling_unknown",
                     )
-                    reconciled = await self.orchestrator.reconcile(
+                    await self.orchestrator.reconcile(
                         ReconcileRequest(
                             contract_version=CONTRACT_VERSION,
                             identity=entry.start_request.identity,
@@ -137,16 +142,26 @@ class OutboxDispatcher:
                             reason="outbox retry reconciling unknown outcome",
                         )
                     )
-                    if reconciled.state in ("unknown", "failed"):
-                        msg = "orchestration outcome remains unresolved after reconcile"
+                    durable = await self.orchestrator.status(
+                        StatusRequest(
+                            contract_version=CONTRACT_VERSION,
+                            identity=entry.start_request.identity,
+                            provider_handle=result.provider_handle,
+                        )
+                    )
+                    if durable.state in ("accepted", "running", "waiting", "succeeded"):
+                        result = await self.orchestrator.start(
+                            entry.start_request,
+                            submitted_by="event_gateway",
+                            causation_id=f"event:{entry.event_id}",
+                        )
+                    elif durable.state in ("cancelled", "failed"):
+                        result = durable
+                    else:
+                        msg = "orchestration outcome remains unknown after reconcile"
                         raise UnknownOutcomeError(
                             msg, identity=entry.start_request.identity
                         )
-                    result = await self.orchestrator.start(
-                        entry.start_request,
-                        submitted_by="event_gateway",
-                        causation_id=f"event:{entry.event_id}",
-                    )
                 if result.state == "failed":
                     code = (
                         result.error.code
