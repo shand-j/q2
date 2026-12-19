@@ -103,6 +103,7 @@ export interface ReconcileResult {
   reconciled: Array<{ execution_id: string; shard_key: string; outcome: string | null }>;
   adopted_sandboxes: Array<{ execution_id: string; shard_key: string; sandbox_id: string }>;
   destroyed_orphans: string[];
+  destroyed_bound: Array<{ execution_id: string; shard_key: string; attempt: number; sandbox_id: string }>;
   still_unknown: Array<{ execution_id: string; shard_key: string }>;
 }
 
@@ -690,7 +691,17 @@ export class BrokerService {
       throw new BrokerError("CROSS_ENGAGEMENT", "Execution belongs to another engagement");
     }
     if (record.state === "terminal") {
-      return record;
+      for (const shard of record.shards) {
+        const attempt = latestAttempt(shard);
+        if (
+          (attempt?.sandbox_id ?? attempt?.provenance?.sandbox_id) &&
+          attempt?.provenance &&
+          !attempt.provenance.destroyed
+        ) {
+          await this.#reconcileShardSingleFlight(id, shard.shard_key, attempt.attempt);
+        }
+      }
+      return this.getExecution(id);
     }
     await this.store.updateExecution(id, (draft) => {
       draft.cancellation_requested = true;
@@ -796,6 +807,7 @@ export class BrokerService {
       reconciled: [],
       adopted_sandboxes: [],
       destroyed_orphans: [],
+      destroyed_bound: [],
       still_unknown: [],
     };
 
@@ -808,29 +820,51 @@ export class BrokerService {
     );
     for (const execution of refreshedTargets) {
       for (const shard of execution.shards) {
-        const attempt = latestAttempt(shard);
-        if (!attempt) continue;
-        if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) continue;
-        if (attempt.state === "unknown" || attempt.state === "reconciling" || attempt.outcome === "unknown") {
-          const pinnedAttempt = attempt.attempt;
-          await this.reconcileShard(execution.execution_id, shard.shard_key);
-          const updated = await this.getExecution(execution.execution_id);
-          const updatedShard = updated.shards.find((s) => s.shard_key === shard.shard_key);
-          const updatedAttempt = updatedShard?.attempts.find((a) => a.attempt === pinnedAttempt);
+        for (const attempt of shard.attempts) {
+          if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) {
+            const boundId = attempt.sandbox_id ?? attempt.provenance?.sandbox_id;
+            if (boundId && attempt.provenance && !attempt.provenance.destroyed) {
+              const pinnedAttempt = attempt.attempt;
+              await this.#reconcileShardSingleFlight(execution.execution_id, shard.shard_key, pinnedAttempt);
+              const settled = await this.store.getExecution(execution.execution_id);
+              const settledAttempt = settled?.shards
+                .find((s) => s.shard_key === shard.shard_key)
+                ?.attempts.find((a) => a.attempt === pinnedAttempt);
+              if (settledAttempt?.provenance?.destroyed === true) {
+                result.destroyed_bound.push({
+                  execution_id: execution.execution_id,
+                  shard_key: shard.shard_key,
+                  attempt: pinnedAttempt,
+                  sandbox_id: boundId,
+                });
+              }
+            }
+            continue;
+          }
           if (
-            !updatedShard ||
-            !updatedAttempt ||
-            updatedShard.state === "unknown" ||
-            updatedAttempt.state === "unknown" ||
-            updatedAttempt.outcome === "unknown"
+            attempt.attempt === shard.current_attempt &&
+            (attempt.state === "unknown" || attempt.state === "reconciling" || attempt.outcome === "unknown")
           ) {
-            result.still_unknown.push({ execution_id: execution.execution_id, shard_key: shard.shard_key });
-          } else {
-            result.reconciled.push({
-              execution_id: execution.execution_id,
-              shard_key: shard.shard_key,
-              outcome: updatedAttempt.outcome,
-            });
+            const pinnedAttempt = attempt.attempt;
+            await this.reconcileShard(execution.execution_id, shard.shard_key);
+            const updated = await this.getExecution(execution.execution_id);
+            const updatedShard = updated.shards.find((s) => s.shard_key === shard.shard_key);
+            const updatedAttempt = updatedShard?.attempts.find((a) => a.attempt === pinnedAttempt);
+            if (
+              !updatedShard ||
+              !updatedAttempt ||
+              updatedShard.state === "unknown" ||
+              updatedAttempt.state === "unknown" ||
+              updatedAttempt.outcome === "unknown"
+            ) {
+              result.still_unknown.push({ execution_id: execution.execution_id, shard_key: shard.shard_key });
+            } else {
+              result.reconciled.push({
+                execution_id: execution.execution_id,
+                shard_key: shard.shard_key,
+                outcome: updatedAttempt.outcome,
+              });
+            }
           }
         }
       }
@@ -1153,8 +1187,12 @@ export class BrokerService {
     let execution = await this.getExecution(executionId);
     let shard = execution.shards.find((s) => s.shard_key === shardKey);
     let attempt = shard?.attempts.find((a) => a.attempt === attemptNumber);
-    if (!shard || !attempt || shard.current_attempt !== attemptNumber) return;
-    if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) return;
+    if (!shard || !attempt) return;
+    if (isTerminalState(attempt.state) || isTerminalOutcome(attempt.outcome)) {
+      await this.#retryTerminalDestroy(executionId, shardKey, attemptNumber);
+      return;
+    }
+    if (shard.current_attempt !== attemptNumber) return;
 
     if (!attempt.sandbox_id) {
       if (execution.cancellation_requested) {
@@ -1197,6 +1235,7 @@ export class BrokerService {
         reconciled: [],
         adopted_sandboxes: [],
         destroyed_orphans: [],
+        destroyed_bound: [],
         still_unknown: [],
       };
       await this.#reconcileRemoteSandboxes(
@@ -1509,6 +1548,50 @@ export class BrokerService {
             );
           }
         }
+      }
+    }
+  }
+
+  async #retryTerminalDestroy(executionId: string, shardKey: string, attemptNumber: number): Promise<void> {
+    if (this.#storeClosed) return;
+    const execution = await this.store.getExecution(executionId);
+    const shard = execution?.shards.find((s) => s.shard_key === shardKey);
+    const attempt = shard?.attempts.find((a) => a.attempt === attemptNumber);
+    if (!execution || !shard || !attempt) return;
+    if (!isTerminalState(attempt.state) && !isTerminalOutcome(attempt.outcome)) return;
+    const sandboxId = attempt.sandbox_id ?? attempt.provenance?.sandbox_id ?? null;
+    if (!sandboxId || !attempt.provenance || attempt.provenance.destroyed) return;
+
+    try {
+      const sandbox = await this.client.connect(sandboxId);
+      await this.#destroySandbox(executionId, shardKey, attemptNumber, sandbox);
+    } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        await this.#markSandboxDestroyedById(sandboxId);
+        await this.#log(
+          executionId,
+          shardKey,
+          attemptNumber,
+          "broker",
+          `sandbox ${sandboxId} confirmed absent during terminal teardown retry`,
+        );
+      } else {
+        this.#logger({
+          level: "warn",
+          event: "terminal_destroy_retry_failed",
+          execution_id: executionId,
+          shard_key: shardKey,
+          attempt: attemptNumber,
+          sandbox_id: sandboxId,
+          error: safeErrorMessage(error),
+        });
+        await this.#log(
+          executionId,
+          shardKey,
+          attemptNumber,
+          "broker",
+          `sandbox ${sandboxId} terminal destroy retry failed; teardown still unconfirmed: ${safeErrorMessage(error)}`,
+        );
       }
     }
   }

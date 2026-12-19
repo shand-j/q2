@@ -10,8 +10,8 @@ function failDestroyFor(client: FakeRailwayClient, shouldFail: (sandboxId: strin
   let attempts = 0;
   const origDestroy = client._destroy.bind(client);
   client._destroy = (record: Parameters<FakeRailwayClient["_destroy"]>[0]) => {
+    attempts += 1;
     if (shouldFail(record.id)) {
-      attempts += 1;
       return Promise.reject(new RailwayConnectionError(`injected destroy transport failure for ${record.id}`));
     }
     return origDestroy(record);
