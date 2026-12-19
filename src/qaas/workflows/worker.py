@@ -24,6 +24,7 @@ from temporalio.worker import Worker
 
 from qaas.api.config import (
     RuntimeSettings,
+    build_evidence_runtime_for_settings,
     build_orchestration_service,
     load_broker_provider_config,
     load_runtime_settings,
@@ -34,6 +35,10 @@ from qaas.api.config import (
 )
 from qaas.deployment.errors import ConfigValidationError, MissingScopedTokenError
 from qaas.orchestration.db import build_async_engine
+from qaas.orchestration.evidence_bridge import (
+    EVIDENCE_MODE_REQUIRED,
+    EvidenceRuntime,
+)
 from qaas.orchestration.ports import EffectProvider
 from qaas.orchestration.service import (
     TemporalClientWorkflowStarter,
@@ -64,6 +69,7 @@ class WorkerRuntime:
     client: Any
     worker: Any
     task_queue: str
+    evidence_runtime: EvidenceRuntime | None = None
 
 
 def orchestration_activity_handlers(
@@ -117,7 +123,18 @@ async def build_worker_runtime(
         load_broker_provider_config(settings, source)
     resolved_engine = engine or build_async_engine(settings.database_url)
     task_queue = resolve_task_queue(source)
+    evidence_runtime: EvidenceRuntime | None = None
     try:
+        if settings.evidence_mode == EVIDENCE_MODE_REQUIRED:
+            # Build evidence runtime (S3 client with explicit creds, SQL store,
+            # recorder) before Temporal connect so bad S3/export config fails
+            # closed fast without opening Temporal connections.
+            evidence_runtime = build_evidence_runtime_for_settings(
+                settings,
+                engine=resolved_engine,
+                env=source,
+                provider=provider,
+            )
         resolved_client = (
             client
             if client is not None
@@ -135,6 +152,7 @@ async def build_worker_runtime(
                 resolved_client,
                 task_queue=task_queue,
             ),
+            evidence_runtime=evidence_runtime,
         )
         worker = worker_factory(
             resolved_client,
@@ -143,6 +161,8 @@ async def build_worker_runtime(
             activities=orchestration_activity_handlers(service.activities),
         )
     except BaseException:
+        if evidence_runtime is not None:
+            await evidence_runtime.aclose()
         if engine is None:
             await resolved_engine.dispose()
         raise
@@ -154,6 +174,7 @@ async def build_worker_runtime(
         client=resolved_client,
         worker=worker,
         task_queue=task_queue,
+        evidence_runtime=evidence_runtime,
     )
 
 
@@ -239,6 +260,8 @@ async def run_worker(
             await runtime.worker.shutdown()
         for sig in installed_signals:
             loop.remove_signal_handler(sig)
+        if runtime.evidence_runtime is not None:
+            await runtime.evidence_runtime.aclose()
         if runtime.dispose_engine:
             await runtime.engine.dispose()
         aclose = getattr(runtime.service.provider, "aclose", None)
