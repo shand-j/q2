@@ -591,4 +591,166 @@ async def test_r4_medium2_default_export_post_finalize_quarantined_roundtrips(
             assert full_report.artifacts_restored == 6
 
 
+@pytest.mark.at("AT-005-05")
+async def test_r4_medium1_cross_process_audit_insert_race_converges(
+    tmp_path: Path,
+    sample_plan: RunEvidencePlan,
+    evidence_fixtures: Path,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from qaas.evidence.specs import EvidenceDefect, utc_now
+    from qaas.evidence.store import (
+        _ACTIVE_RESTORE_JOURNAL,
+        InMemoryEvidenceStore,
+    )
+
+    src_exp = tmp_path / "audit-race-exp"
+    src_exp.mkdir()
+    src_blobs = LocalFilesystemBlobStore(tmp_path / "audit-race-src-blobs")
+    src_svc = EvidenceService(InMemoryEvidenceStore(), src_blobs, export_root=src_exp)
+    bundle = await register_complete_run(src_svc, sample_plan, evidence_fixtures)
+    await src_svc.registry.place_hold(
+        instance_id=INSTANCE_ID,
+        scope=HoldScope.BUNDLE,
+        target_id=bundle.evidence_id,
+        hold_type=HoldType.LEGAL,
+        reason="audit race legal hold",
+        created_by="legal",
+    )
+    await src_svc.store.add_defect(
+        EvidenceDefect(
+            instance_id=INSTANCE_ID,
+            run_id=RUN_ID,
+            attempt=1,
+            evidence_id=bundle.evidence_id,
+            defect_type="mime_mismatch",
+            severity="warning",
+            action="recorded_missing",
+            detail={"reason": "synthetic audit race defect"},
+            created_at=utc_now(),
+        )
+    )
+    await src_svc.export_bundles(
+        instance_id=INSTANCE_ID,
+        evidence_ids=[bundle.evidence_id],
+        destination=Path("audit-race-dir"),
+        permissions=ALL_PERMISSIONS,
+    )
+
+    async with open_backend_store("sql") as store:
+        dst_blobs = LocalFilesystemBlobStore(tmp_path / "audit-race-dst-blobs")
+        restorer = EvidenceRestorer(store, dst_blobs, export_root=src_exp)
+        orig_add_defect = store.add_defect
+        calls = 0
+
+        async def cross_process_add_defect(defect: EvidenceDefect) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                token = _ACTIVE_RESTORE_JOURNAL.set(None)
+                try:
+                    await orig_add_defect(defect)
+                finally:
+                    _ACTIVE_RESTORE_JOURNAL.reset(token)
+                raise UploadConflictError("concurrent conflicting defect insert")
+            await orig_add_defect(defect)
+
+        store.add_defect = cross_process_add_defect  # type: ignore[method-assign]
+        report = await restorer.restore_directory(Path("audit-race-dir"))
+        assert report.status == "verified"
+        assert calls >= 2
+        assert len(await store.list_defects(INSTANCE_ID)) >= 1
+        assert len(await store.list_holds(INSTANCE_ID)) == 1
+        for art in await store.list_artifacts(INSTANCE_ID):
+            assert await store.storage_keys_in_use([art.storage_key]) == {
+                art.storage_key
+            }
+            assert await dst_blobs.exists(art.storage_key)
+
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=None)
+    session.scalar = AsyncMock(return_value=None)
+    session.add = MagicMock()
+    session.flush = AsyncMock(
+        side_effect=__import__(
+            "sqlalchemy.exc", fromlist=["IntegrityError"]
+        ).IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+    )
+
+    class _Ctx:
+        async def __aenter__(self) -> Any:
+            return session
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+    factory = MagicMock(return_value=_Ctx())
+    factory.begin = MagicMock(return_value=_Ctx())
+    factory.kw = {}
+    from qaas.evidence.specs import RetentionDecision
+    from qaas.evidence.store import SqlAlchemyEvidenceStore
+
+    sql_db = SqlAlchemyEvidenceStore(factory)
+    now = utc_now()
+    with pytest.raises(UploadConflictError, match="concurrent conflicting"):
+        await sql_db.add_defect(
+            EvidenceDefect(
+                instance_id=INSTANCE_ID,
+                run_id=RUN_ID,
+                attempt=1,
+                defect_type="mime_mismatch",
+                severity="critical",
+                action="rejected",
+                detail={},
+                created_at=now,
+            )
+        )
+    with pytest.raises(UploadConflictError, match="concurrent conflicting"):
+        await sql_db.add_retention_decision(
+            RetentionDecision(
+                artifact_id=ARTIFACT_IDS["extra"],
+                instance_id=INSTANCE_ID,
+                action="retained",
+                reason="r",
+                policy="90d",
+                evaluated_at=now,
+            )
+        )
+
+    from sqlalchemy.exc import IntegrityError
+
+    from qaas.evidence.models import HoldScope as _HoldScope
+    from qaas.evidence.models import HoldType as _HoldType
+    from qaas.evidence.specs import EvidenceHold
+
+    commit_exc = IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+
+    class _CommitFailCtx:
+        async def __aenter__(self) -> Any:
+            session.flush = AsyncMock()
+            return session
+
+        async def __aexit__(self, exc_type: Any, *args: Any) -> None:
+            if exc_type is None:
+                raise commit_exc
+
+    commit_factory = MagicMock(return_value=_CommitFailCtx())
+    commit_factory.begin = MagicMock(return_value=_CommitFailCtx())
+    commit_factory.kw = {}
+    commit_db = SqlAlchemyEvidenceStore(commit_factory)
+    with pytest.raises(UploadConflictError, match="concurrent conflicting"):
+        await commit_db.put_hold(
+            EvidenceHold(
+                instance_id=INSTANCE_ID,
+                scope=_HoldScope.BUNDLE,
+                target_id=bundle.evidence_id,
+                hold_type=_HoldType.LEGAL,
+                reason="legal",
+                created_by="legal",
+                created_at=now,
+            )
+        )
+
+
 __all__ = ["ExportIntegrityError"]
