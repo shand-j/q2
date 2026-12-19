@@ -1253,6 +1253,7 @@ export class BrokerService {
     let reattachController: AbortController | null = null;
     let onActiveAbort: (() => void) | null = null;
     let linkedActiveSignal: AbortSignal | null = null;
+    let cancelledDuringReconcile = Boolean(execution.cancellation_requested);
     const activeHandleKey = `${executionId}:${shardKey}`;
     const reattachKey = JSON.stringify([executionId, shardKey, attemptNumber]);
 
@@ -1282,7 +1283,7 @@ export class BrokerService {
         ? sessions?.find((s) => s.name === effectiveSessionName)
         : sessions?.find((s) => s.command.includes("# qaas-runner-exec-v1"));
       let result: ExecResult | null = null;
-      let cancelledDuringReconcile = Boolean(execution.cancellation_requested);
+      cancelledDuringReconcile = Boolean(execution.cancellation_requested);
       const active = this.#activeHandles.get(activeHandleKey);
       if (active && active.attempt === attemptNumber && (active.cancelled || active.controller.signal.aborted)) {
         cancelledDuringReconcile = true;
@@ -1307,13 +1308,23 @@ export class BrokerService {
           );
         }
         const profile = this.policyContext.profiles.get(execution.profile_id)?.profile;
-        const reattachTimeoutSec = Math.max(5, Math.min(profile?.timeout_sec ?? 60, 180));
+        const runnerTimeoutSec = profile?.timeout_sec ?? 60;
+        const startedMs = Date.parse(attempt.started_at);
+        const runnerDeadlineMs = Number.isFinite(startedMs)
+          ? startedMs + runnerTimeoutSec * 1000
+          : Date.now() + runnerTimeoutSec * 1000;
+        const execDeadlineMs = execution.deadline_at ? Date.parse(execution.deadline_at) : NaN;
+        const effectiveDeadlineMs = Number.isFinite(execDeadlineMs)
+          ? Math.min(runnerDeadlineMs, execDeadlineMs)
+          : runnerDeadlineMs;
+        const remainingMs = effectiveDeadlineMs - Date.now();
+        const reattachTimeoutSec = Math.max(5, Math.ceil(remainingMs / 1000));
         const handle = sandbox.reattach(session.name, {
           resumeFromLastRead: true,
           captureOutput: true,
           maxOutputBytes: 1024 * 1024,
           timeoutSec: reattachTimeoutSec,
-          idleTimeoutMs: Math.min(reattachTimeoutSec * 1000, 120_000),
+          idleTimeoutMs: Math.max(reattachTimeoutSec * 1000, 120_000),
           signal: reattachController.signal,
         });
         if (reattachController.signal.aborted || cancelledDuringReconcile) {
@@ -1429,6 +1440,25 @@ export class BrokerService {
           },
           { onlyIfNonTerminal: true, requireCurrentAttempt: true },
         );
+      } else if (error instanceof ExecInterruptedError && error.timedOut) {
+        if (error.stdout) await this.#log(executionId, shardKey, attemptNumber, "stdout", error.stdout);
+        if (error.stderr) await this.#log(executionId, shardKey, attemptNumber, "stderr", error.stderr);
+        await this.#setShardOutcome(
+          executionId,
+          shardKey,
+          attemptNumber,
+          {
+            state: "infrastructure_failed",
+            outcome: "infrastructure_failed",
+            classification: "infrastructure_failure",
+            error_code: "INFRASTRUCTURE_FAILURE",
+            message: "Reattached command deadline exceeded (TERM then KILL); sandbox destroyed",
+            retryable: true,
+            timed_out: true,
+            exit_code: null,
+          },
+          { onlyIfNonTerminal: true, requireCurrentAttempt: true },
+        );
       } else {
         await this.#setShardOutcome(
           executionId,
@@ -1452,6 +1482,33 @@ export class BrokerService {
       this.#reattachControllers.delete(reattachKey);
       if (sandbox) {
         await this.#destroySandbox(executionId, shardKey, attemptNumber, sandbox);
+        if (!this.#storeClosed && !cancelledDuringReconcile) {
+          const settledExec = await this.getExecution(executionId);
+          const settledShard = settledExec.shards.find((s) => s.shard_key === shardKey);
+          const settledAttempt = settledShard?.attempts.find((a) => a.attempt === attemptNumber);
+          if (
+            !settledExec.cancellation_requested &&
+            settledShard?.current_attempt === attemptNumber &&
+            settledAttempt?.state === "unknown" &&
+            settledAttempt.provenance?.destroyed === true
+          ) {
+            await this.#setShardOutcome(
+              executionId,
+              shardKey,
+              attemptNumber,
+              {
+                state: "infrastructure_failed",
+                outcome: "infrastructure_failed",
+                classification: "infrastructure_failure",
+                error_code: "INFRASTRUCTURE_FAILURE",
+                message: "Reconciliation could not recover a result before broker destroyed the sandbox; safe to retry",
+                retryable: true,
+                exit_code: null,
+              },
+              { onlyIfNonTerminal: true, requireCurrentAttempt: true },
+            );
+          }
+        }
       }
     }
   }
