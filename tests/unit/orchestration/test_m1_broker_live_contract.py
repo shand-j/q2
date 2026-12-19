@@ -206,13 +206,6 @@ async def test_per_runspec_bounded_parameters_and_spi_fallback() -> None:
         "workers": 2,
         "headed": False,
         "ratio": 0.5,
-        "bad_list": ["x", "y"],
-        "bad_dict": {"nested": 1},
-        "bad_none": None,
-        "bad key!": "x",
-        "bad_float": float("nan"),
-        "too_long": "x" * 2000,
-        "bigint": 2**60,
     }
     run_spec_a.__dict__["shard_parameters"] = {
         1: {"workers": 3},
@@ -228,25 +221,51 @@ async def test_per_runspec_bounded_parameters_and_spi_fallback() -> None:
     assert p0["workers"] == 3
     assert p0["headed"] is False
     assert p0["ratio"] == 0.5
-    for dropped in (
-        "bad_list",
-        "bad_dict",
-        "bad_none",
-        "bad key!",
-        "bad_float",
-        "too_long",
-        "bigint",
-    ):
-        assert dropped not in p0
     assert shards_body_a[1]["parameters"]["workers"] == 4
     assert shards_body_a[2]["parameters"]["workers"] == 2
     assert shards_body_a[2]["parameters"] is not shards_body_a[0]["parameters"]
 
-    # Count cap is bounded to at most 64 parameters per shard.
-    run_spec_many = RunSpec.model_validate(spec_a)
-    run_spec_many.__dict__["parameters"] = {f"p_{i:03d}": i for i in range(200)}
-    _u, many_shards = provider._resolve_shard_parameters(run_spec_many, 1)
-    assert len(many_shards[0]["parameters"]) <= 64
+    # Invalid values/keys and >64-key maps are rejected non-retryably (never
+    # silently dropped into a default SPI run).
+    for bad_params in (
+        {"bad_list": ["x", "y"]},
+        {"bad_dict": {"nested": 1}},
+        {"bad_none": None},
+        {"bad key!": "x"},
+        {"bad_float": float("nan")},
+        {"bad_inf": float("inf")},
+        {"too_long": "x" * 2000},
+        {"bigint": 2**60},
+        {f"p_{i:03d}": i for i in range(65)},
+    ):
+        bad_spec = RunSpec.model_validate(spec_a)
+        bad_spec.__dict__["parameters"] = bad_params
+        with pytest.raises(ValueError, match="parameter"):
+            provider._resolve_shard_parameters(bad_spec, 3)
+        rejected = await provider.provision_sandbox(
+            identity=_shard_identity(spec_a, 1, 3),
+            run_spec=bad_spec,
+            shard_id="",
+        )
+        assert rejected.state == "failed"
+        assert rejected.error is not None
+        assert rejected.error.error_class == ErrorClass.MALFORMED_RESPONSE
+        assert rejected.error.code == "invalid_shard_parameters"
+        assert rejected.error.retryable is False
+    bad_provider = _provider(
+        broker, shard_parameters={"unit-python": {"suite_path": None}}
+    )
+    rejected_cfg = await bad_provider.provision_sandbox(
+        identity=_shard_identity(spec_a, 1, 3),
+        run_spec=spec_a,
+        shard_id="",
+    )
+    assert rejected_cfg.state == "failed"
+    assert rejected_cfg.error is not None
+    assert rejected_cfg.error.code == "invalid_shard_parameters"
+    assert rejected_cfg.error.retryable is False
+    await bad_provider.aclose()
+    assert broker.start_bodies == []
 
     # End-to-end REST dispatch via _ensure_execution for two distinct RunSpecs.
     r_a = await provider._ensure_execution(

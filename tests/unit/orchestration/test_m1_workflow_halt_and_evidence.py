@@ -54,7 +54,10 @@ from ._m1_evidence_fake import (
 from .conftest import OrchestrationRig, make_run_spec, make_start_payload
 
 PROFILE_DIGEST = "sha256:" + "7" * 64
-PROFILE_IMAGE = "ghcr.io/synthetic/qe-unit-runner@sha256:" + "e" * 64
+PROFILE_IMAGE = (
+    "python:3.11-slim-bookworm@sha256:"
+    "ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1"
+)
 
 
 async def _start_temporal_run(

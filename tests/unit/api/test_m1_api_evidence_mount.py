@@ -377,7 +377,7 @@ def test_auth_status_codes_and_cross_instance_isolation(
         r_plan = client.post(
             "/v1/evidence/plans",
             json=other_plan.model_dump(mode="json"),
-            headers=_bearer(_token(["operator", "admin"])),
+            headers=_bearer(_token(["temporal_worker"])),
         )
         assert r_plan.status_code == 403
 
@@ -388,12 +388,12 @@ def test_auth_status_codes_and_cross_instance_isolation(
                 "source": "some-export",
                 "target_instance_id": OTHER_INSTANCE_ID,
             },
-            headers=_bearer(_token(["admin"])),
+            headers=_bearer(_token(["temporal_worker"])),
         )
         assert r_restore.status_code == 403
 
 
-@pytest.mark.parametrize("role", ["viewer", "human_reviewer", "policy_service"])
+@pytest.mark.parametrize("role", ["viewer", "human_reviewer", "consultant_launcher"])
 def test_viewer_roles_read_but_cannot_write_or_admin(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -509,7 +509,41 @@ def test_viewer_roles_read_but_cannot_write_or_admin(
         )
 
 
-@pytest.mark.parametrize("role", ["operator", "consultant_launcher", "temporal_worker"])
+def test_policy_service_reads_bundles_without_artifact_download_or_write(
+    tmp_path: Path,
+    api_main_mod: Any,
+) -> None:
+    ev = _evidence_service(tmp_path)
+    orch = _orch_service()
+    app = api_main_mod.create_app(orch, _hmac_auth(), evidence_service=ev)
+    plan = _plan(run_id=str(uuid.uuid4()))
+    headers = _bearer(_token(["policy_service"]))
+
+    with TestClient(app) as client:
+        evidence_id, artifact_id, _data = asyncio.run(_seed_bundle(ev, plan))
+        rb = client.get(f"/v1/evidence/bundles/{evidence_id}", headers=headers)
+        assert rb.status_code == 200 and rb.json()["evidence_id"] == evidence_id
+        assert (
+            client.get(
+                f"/v1/evidence/artifacts/{artifact_id}", headers=headers
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/v1/evidence/plans",
+                json=_plan(run_id=str(uuid.uuid4())).model_dump(mode="json"),
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post("/v1/evidence/retention/run", headers=headers).status_code
+            == 403
+        )
+
+
+@pytest.mark.parametrize("role", ["temporal_worker"])
 def test_operator_roles_full_workflow_but_no_retention_export_restore(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -621,69 +655,175 @@ def test_operator_roles_full_workflow_but_no_retention_export_restore(
         )
 
 
-def test_admin_permissions_and_export_root_fail_closed(
+@pytest.mark.parametrize("role", ["admin", "operator"])
+def test_non_policy_admin_and_operator_alias_fail_closed_on_all_evidence_routes(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    role: str,
     api_main_mod: Any,
 ) -> None:
-    monkeypatch.delenv("QAAS_EXPORT_ROOT", raising=False)
-    ev = _evidence_service(tmp_path, export_root=None)
-    assert ev.export_root is None
+    ev = _evidence_service(tmp_path)
     orch = _orch_service()
     app = api_main_mod.create_app(orch, _hmac_auth(), evidence_service=ev)
-    plan = _plan(run_id=str(uuid.uuid4()))
-    headers = _bearer(_token(["admin"]))
+    nonexistent_run = str(uuid.uuid4())
+    forged_plan = _plan(run_id=nonexistent_run)
+    forged_plan.shards[0].required_artifacts = []
+    headers = _bearer(_token([role]))
 
     with TestClient(app) as client:
-        evidence_id, _aid, _data = asyncio.run(_seed_bundle(ev, plan))
-        rr = client.post("/v1/evidence/retention/run", headers=headers)
-        assert rr.status_code == 200, rr.text
-
-        rex = client.post(
-            "/v1/evidence/exports",
-            json={"evidence_ids": [evidence_id], "destination": "export-a"},
-            headers=headers,
+        evidence_id, artifact_id, _data = asyncio.run(
+            _seed_bundle(ev, _plan(run_id=str(uuid.uuid4())))
         )
-        assert rex.status_code == 403, rex.text
-        assert rex.json()["error"]["code"] == "export_root_not_configured"
-
-        rrs = client.post(
-            "/v1/evidence/restores",
-            json={"source": "export-a"},
-            headers=headers,
+        assert (
+            client.post(
+                "/v1/evidence/plans",
+                json=forged_plan.model_dump(mode="json"),
+                headers=headers,
+            ).status_code
+            == 403
         )
-        assert rrs.status_code == 403, rrs.text
-        assert rrs.json()["error"]["code"] == "export_root_not_configured"
-
-    # Also verify with injected service on create_app_from_env (required mode).
-    env = _env(
-        tmp_path,
-        {
-            "QAAS_EVIDENCE_MODE": "required",
-            **_s3_env(),
-        },
-    )
-    env.pop("QAAS_EXPORT_ROOT", None)
-    db_path = tmp_path / "qaas_app.sqlite"
-    run_db_migrations(database_url=f"sqlite:///{db_path}")
-    app2 = api_main_mod.create_app_from_env(
-        env,
-        workflow_starter=LocalWorkflowStarter(),
-        evidence_service=ev,
-    )
-    with TestClient(app2) as client:
-        rex2 = client.post(
-            "/v1/evidence/exports",
-            json={"evidence_ids": [evidence_id], "destination": "export-a"},
-            headers=headers,
+        assert (
+            client.post(
+                f"/v1/evidence/plans/{nonexistent_run}/1/shards",
+                json=ShardExecutionResult(
+                    shard_id=forged_plan.shards[0].shard_id,
+                    attempt=1,
+                    terminal_classification=ShardStatus.PASSED,
+                    exit_code=0,
+                ).model_dump(mode="json"),
+                headers=headers,
+            ).status_code
+            == 403
         )
-        assert rex2.status_code == 403
-        assert rex2.json()["error"]["code"] == "export_root_not_configured"
+        assert (
+            client.post(
+                f"/v1/evidence/plans/{nonexistent_run}/1/finalize",
+                json={
+                    "ended_at": "2026-12-19T00:20:00Z",
+                    "requested_status": "passed",
+                },
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            asyncio.run(
+                ev.store.get_bundle_for_attempt(INSTANCE_ID, nonexistent_run, 1)
+            )
+            is None
+        )
+
+        upload_spec = ArtifactUploadSpec(
+            artifact_id=str(uuid.uuid4()),
+            shard_id=forged_plan.shards[0].shard_id,
+            artifact_type="log",
+            filename="forged.log",
+            media_type="text/plain",
+            size_bytes=2,
+            digest=sha256_digest(b"hi"),
+            classification=DataClassification.INTERNAL,
+        )
+        assert (
+            client.post(
+                "/v1/evidence/uploads/start",
+                json={
+                    "identity": IdempotencyIdentity(
+                        instance_id=INSTANCE_ID,
+                        run_id=nonexistent_run,
+                        attempt=1,
+                        idempotency_key=f"forged-{role}-upload-key",
+                    ).model_dump(mode="json"),
+                    "payload": upload_spec.model_dump(mode="json"),
+                },
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.put(
+                f"/v1/evidence/uploads/{uuid.uuid4()}/chunks?offset=0",
+                content=b"hi",
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/v1/evidence/uploads/{uuid.uuid4()}/finalize", headers=headers
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post("/v1/evidence/retention/run", headers=headers).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/v1/evidence/holds",
+                json={
+                    "scope": "artifact",
+                    "target_id": artifact_id,
+                    "hold_type": "legal",
+                    "reason": "forged hold",
+                },
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/v1/evidence/exports",
+                json={"evidence_ids": [evidence_id], "destination": "export-a"},
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/v1/evidence/restores",
+                json={"source": "export-a"},
+                headers=headers,
+            ).status_code
+            == 403
+        )
+
+
+async def test_export_root_unset_fails_closed_in_evidence_service(
+    tmp_path: Path,
+) -> None:
+    from qaas.evidence.errors import ExportRootNotConfiguredError
+    from qaas.evidence.service import EXPORT_PERMISSION, RESTORE_PERMISSION
+
+    ev = _evidence_service(tmp_path, export_root=None)
+    assert ev.export_root is None
+    plan = _plan(run_id=str(uuid.uuid4()))
+    evidence_id, _aid, _data = await _seed_bundle(ev, plan)
+    with pytest.raises(ExportRootNotConfiguredError):
+        await ev.export_bundles(
+            instance_id=INSTANCE_ID,
+            evidence_ids=[evidence_id],
+            destination=Path("export-a"),
+            permissions=frozenset({EXPORT_PERMISSION}),
+        )
+    with pytest.raises(ExportRootNotConfiguredError):
+        await ev.restore_export(
+            source=Path("export-a"),
+            instance_id=INSTANCE_ID,
+            permissions=frozenset({RESTORE_PERMISSION}),
+        )
 
 
 @pytest.mark.parametrize(
     "roles",
-    [["sandbox_runner"], ["proposal_agent"], ["super_admin"], ["admin "], ["unknown"]],
+    [
+        ["sandbox_runner"],
+        ["sandbox_broker"],
+        ["acceptance_service"],
+        ["knowledge_steward"],
+        ["proposal_agent"],
+        ["super_admin"],
+        ["admin "],
+        ["unknown"],
+    ],
 )
 def test_unknown_and_machine_roles_fail_closed(
     tmp_path: Path,
@@ -885,3 +1025,53 @@ async def test_worker_required_evidence_wiring_and_fail_closed_before_connect(
             bad_mode, temporal_client_factory=_spy_connect
         )
     assert calls == []
+
+
+def test_n7_create_app_from_env_preserves_caller_owned_evidence_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api_main_mod: Any,
+) -> None:
+    from qaas.api.config import build_orchestration_service
+    from qaas.orchestration.evidence_bridge import EvidenceRuntime
+
+    db_path = tmp_path / "qaas_app.sqlite"
+    run_db_migrations(database_url=f"sqlite:///{db_path}")
+    env = _env(
+        tmp_path,
+        {
+            "QAAS_EVIDENCE_MODE": "required",
+            **_s3_env(),
+            "BROKER_BASE_URL": "https://broker.internal:8443",
+            "BROKER_SERVICE_TOKEN": BROKER_TOKEN,
+        },
+    )
+    settings = load_runtime_settings(env)
+    caller_orch = build_orchestration_service(
+        settings,
+        env=env,
+        workflow_starter=LocalWorkflowStarter(),
+    )
+    caller_rt = caller_orch.evidence_runtime
+    assert isinstance(caller_rt, EvidenceRuntime)
+    assert caller_rt._owned_provider is None
+    close_calls = 0
+    real_aclose = caller_rt.aclose
+
+    async def _spy_aclose() -> None:
+        nonlocal close_calls
+        close_calls += 1
+        await real_aclose()
+
+    monkeypatch.setattr(caller_rt, "aclose", _spy_aclose)
+    app = api_main_mod.create_app_from_env(
+        env,
+        service=caller_orch,
+        authenticator=_hmac_auth(),
+        workflow_starter=LocalWorkflowStarter(),
+    )
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+    assert close_calls == 0
+    asyncio.run(caller_rt.aclose())
+    assert close_calls == 1

@@ -64,7 +64,10 @@ from ._m1_evidence_fake import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PROFILE_IMAGE = "ghcr.io/synthetic/qe-unit-runner@sha256:" + "e" * 64
+PROFILE_IMAGE = (
+    "python:3.11-slim-bookworm@sha256:"
+    "ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1"
+)
 PEM_SECRET_TEXT = (
     b"-----BEGIN PRIVATE KEY-----\nABCDEF0123456789ABCDEF\n-----END PRIVATE KEY-----\n"
 )
