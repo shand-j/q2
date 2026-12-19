@@ -1333,7 +1333,9 @@ def test_plan_desired_healthchecks_and_volume_sizes_match_rendered_graph(
         "region": cfg.region,
         "size_mb": cfg.export_volume_size_mb,
     }
-    assert graph_volumes["control-evidence-export"]["sizeMB"] == cfg.export_volume_size_mb
+    assert graph_volumes["control-evidence-export"]["sizeMB"] == (
+        cfg.export_volume_size_mb
+    )
     assert plan.desired["volume.broker-state"] == {
         "region": cfg.region,
         "size_mb": cfg.broker_volume_size_mb,
