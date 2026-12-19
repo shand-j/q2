@@ -94,7 +94,10 @@ def test_alembic_revision_chain_has_single_orchestration_head() -> None:
     cfg = _alembic_config("sqlite://")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0002_orchestration"]
+    assert heads == ["0003_evidence"]
+    head_revision = script.get_revision("0003_evidence")
+    assert head_revision is not None
+    assert head_revision.down_revision == "0002_orchestration"
     revision = script.get_revision("0002_orchestration")
     assert revision is not None
     assert revision.down_revision == "0001_instance_baseline"
@@ -129,7 +132,7 @@ def test_upgrade_head_matches_db_metadata_on_fresh_sqlite(tmp_path: Path) -> Non
             revision = conn.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert revision == "0002_orchestration"
+            assert revision == "0003_evidence"
     finally:
         migrated_engine.dispose()
         metadata_engine.dispose()
