@@ -55,6 +55,7 @@ from qaas.orchestration.models import (
     deterministic_id,
     ephemeral_secret_ref,
 )
+from qaas.orchestration.notifications import is_notification_audit_for
 from qaas.orchestration.ports import (
     ActiveResources,
     EffectOutcome,
@@ -2190,11 +2191,9 @@ class HttpBrokerEffectProvider:
                 audits = await list_audits(self.instance_id, identity.run_id)
             except Exception:
                 return self._unknown(identity.idempotency_key)
-            marker = f"notify:{identity.idempotency_key}"
             for entry in audits:
-                if entry.action == "run.notify" and (
-                    marker in entry.reason
-                    or entry.request_digest == identity.request_sha256
+                if entry.action == "run.notify" and is_notification_audit_for(
+                    entry.reason, identity.idempotency_key
                 ):
                     return EffectOutcome(
                         state="succeeded",

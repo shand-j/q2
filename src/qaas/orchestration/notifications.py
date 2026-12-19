@@ -16,6 +16,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger("qaas.orchestration.notifications")
 
 
+def notification_audit_token(idempotency_key: str) -> str:
+    """Return the unambiguous audit-reason token for a notification key."""
+    return f"notify_key={idempotency_key}"
+
+
+def is_notification_audit_for(reason: str, idempotency_key: str) -> bool:
+    """Match the exact notification key token, never a prefix substring.
+
+    Supports the R4 ``notify_key=<key>`` token and the R3 ``notify:<key>``
+    token using whitespace-delimited equality so ``PROPOSED_V2`` never matches
+    ``PROPOSED``.
+    """
+    tokens = reason.split()
+    return (
+        notification_audit_token(idempotency_key) in tokens
+        or f"notify:{idempotency_key}" in tokens
+    )
+
+
 class AuditLogNotifier:
     """Record M1 run notifications durably in the orchestration audit trail.
 
@@ -48,15 +67,16 @@ class AuditLogNotifier:
             str(identity.attempt),
             identity.idempotency_key,
         )
-        digest = identity.request_sha256 or canonical_sha256(
+        digest = canonical_sha256(
             {
-                "instance_id": identity.instance_id,
-                "run_id": identity.run_id,
+                "notification_key": identity.idempotency_key,
                 "event": event,
-                "summary": summary,
+                "run_id": identity.run_id,
+                "attempt": identity.attempt,
+                "run_spec_sha256": identity.request_sha256,
             }
         )
-        marker = f"notify:{identity.idempotency_key}"
+        token = notification_audit_token(identity.idempotency_key)
         recorded = "structured_log"
         if self._store is not None:
             list_audits = getattr(self._store, "list_audits", None)
@@ -66,7 +86,10 @@ class AuditLogNotifier:
                     (
                         entry
                         for entry in existing
-                        if entry.action == "run.notify" and marker in entry.reason
+                        if entry.action == "run.notify"
+                        and is_notification_audit_for(
+                            entry.reason, identity.idempotency_key
+                        )
                     ),
                     None,
                 )
@@ -90,7 +113,7 @@ class AuditLogNotifier:
                 target_id=identity.run_id,
                 outcome="succeeded",
                 reason=(
-                    f"{event}: {marker} outbound_delivery=disabled_m1 audit_recorded"
+                    f"{event}: {token} outbound_delivery=disabled_m1 audit_recorded"
                 ),
                 request_digest=digest,
                 occurred_at=self._clock.now_iso(),
@@ -116,4 +139,8 @@ class AuditLogNotifier:
         )
 
 
-__all__ = ["AuditLogNotifier"]
+__all__ = [
+    "AuditLogNotifier",
+    "is_notification_audit_for",
+    "notification_audit_token",
+]
