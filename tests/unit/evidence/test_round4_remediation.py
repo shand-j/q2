@@ -245,7 +245,12 @@ async def test_rb2_bind_unbound_positive_and_idempotent(
         )
         await store.put_artifact(a1)
         await store.put_artifact(a2)
-        await store.save_bundle(b1, [shard_result("shard-unit")], artifact_ids=[])
+        await store.save_bundle(
+            b1,
+            [shard_result("shard-unit")],
+            artifact_ids=[],
+            check_verified_snapshot=False,
+        )
 
         ids = [a1.artifact_id, a2.artifact_id]
         await store.bind_artifacts_to_bundle(b1.evidence_id, ids)
@@ -273,7 +278,7 @@ async def test_rb2_multi_id_bind_failure_atomic_and_specific(
         )
         await store.put_artifact(a1)
         await store.put_artifact(foreign)
-        await store.save_bundle(b1, [], artifact_ids=[])
+        await store.save_bundle(b1, [], artifact_ids=[], check_verified_snapshot=False)
 
         for bad_id, exc_type in (
             (foreign.artifact_id, CrossInstanceAccessError),
@@ -638,6 +643,14 @@ class _RecordingSession:
         if entity is EvidenceRunRow:
             return self.run_row
         return None
+
+    async def scalars(self, stmt: Any) -> Any:
+        self.statements.append(stmt)
+        ids = [self.artifact_row.artifact_id] if self.return_artifact_on_get else []
+        return MagicMock(
+            __iter__=MagicMock(return_value=iter(ids)),
+            all=MagicMock(return_value=ids),
+        )
 
     async def get(self, model: Any, key: Any, **kwargs: Any) -> Any:
         self.statements.append(("get", model.__tablename__))
