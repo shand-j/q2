@@ -591,11 +591,14 @@ class EvidenceExporter:
         plans: list[dict[str, Any]] = []
         seen_runs: set[tuple[str, int]] = set()
         all_artifacts: dict[str, StoredArtifact] = {}
+        bundle_referenced_ids: set[str] = set()
+        excluded_quarantined = 0
 
         for evidence_id in sorted(set(evidence_ids)):
             bundle = await self.registry.get_bundle(
                 instance_id=instance_id, evidence_id=evidence_id
             )
+            bundle_referenced_ids.update(item.artifact_id for item in bundle.artifacts)
             record = await self.store.get_bundle(instance_id, evidence_id)
             if record is None:
                 msg = f"bundle {evidence_id} missing"
@@ -634,7 +637,9 @@ class EvidenceExporter:
                 if (
                     artifact.status == ArtifactStatus.QUARANTINED
                     and not include_quarantined
+                    and artifact.artifact_id not in bundle_referenced_ids
                 ):
+                    excluded_quarantined += 1
                     continue
                 if artifact.status in (
                     ArtifactStatus.DELETED,
@@ -735,6 +740,13 @@ class EvidenceExporter:
             "quarantined": sum(
                 1 for item in artifact_entries if item.status == "quarantined"
             ),
+            "quarantined_bundle_referenced": sum(
+                1
+                for item in artifact_entries
+                if item.status == "quarantined"
+                and item.artifact_id in bundle_referenced_ids
+            ),
+            "quarantined_excluded": excluded_quarantined,
             "defects": len(defects),
             "holds": len(holds),
             "proposals": len(proposals),

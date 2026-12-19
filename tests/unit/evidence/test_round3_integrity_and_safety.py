@@ -352,6 +352,7 @@ async def test_b4_bundle_save_and_artifact_binding_are_atomic_in_sql(
             record,
             [shard_result("shard-unit")],
             artifact_ids=[foreign_art.artifact_id],
+            check_verified_snapshot=False,
         )
     assert await sql_store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is None
     assert await sql_store.get_bundle(INSTANCE_ID, record.evidence_id) is None

@@ -470,18 +470,7 @@ async def test_r4_medium2_default_export_post_finalize_quarantined_roundtrips(
         src_blobs = LocalFilesystemBlobStore(tmp_path / f"src-blobs-{backend}-{fmt}")
         src_svc = EvidenceService(src_store, src_blobs, export_root=src_exp)
         plan1 = build_plan(run_spec_dict, evidence_fixtures, attempt=1)
-        bundle = await register_complete_run(src_svc, plan1, evidence_fixtures)
-
-        await src_svc.registry.place_hold(
-            instance_id=INSTANCE_ID,
-            scope=HoldScope.ARTIFACT,
-            target_id=ARTIFACT_IDS["browser_shot"],
-            hold_type=HoldType.QUARANTINE,
-            reason="post-finalization security review",
-            created_by="sec",
-        )
-        plan2 = build_plan(run_spec_dict, evidence_fixtures, attempt=2)
-        await src_svc.create_plan(plan2, permissions=ALL_PERMISSIONS)
+        await src_svc.create_plan(plan1, permissions=ALL_PERMISSIONS)
         pem = b"-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n"
         standalone_q = await upload_artifact(
             src_svc,
@@ -492,9 +481,19 @@ async def test_r4_medium2_default_export_post_finalize_quarantined_roundtrips(
                 filename="standalone-key.bin",
             ),
             pem,
-            attempt=2,
+            attempt=1,
         )
         assert standalone_q.status == ArtifactStatus.QUARANTINED
+        bundle = await register_complete_run(src_svc, plan1, evidence_fixtures)
+
+        await src_svc.registry.place_hold(
+            instance_id=INSTANCE_ID,
+            scope=HoldScope.ARTIFACT,
+            target_id=ARTIFACT_IDS["browser_shot"],
+            hold_type=HoldType.QUARANTINE,
+            reason="post-finalization security review",
+            created_by="sec",
+        )
 
         dest = Path("default.tar" if fmt == "tar" else "default-dir")
         manifest = await src_svc.export_bundles(
@@ -569,7 +568,10 @@ async def test_r4_medium2_default_export_post_finalize_quarantined_roundtrips(
             permissions=ALL_PERMISSIONS,
             include_quarantined=True,
         )
-        assert full_manifest.counts["quarantined"] == 1
+        assert full_manifest.counts["quarantined"] == 2
+        assert full_manifest.counts["quarantined_excluded"] == 0
+        full_ids = {entry.artifact_id for entry in full_manifest.artifacts}
+        assert standalone_q.artifact_id in full_ids
         async with open_backend_store(backend) as full_store:
             full_blobs = LocalFilesystemBlobStore(
                 tmp_path / f"full-blobs-{backend}-{fmt}"
@@ -586,7 +588,7 @@ async def test_r4_medium2_default_export_post_finalize_quarantined_roundtrips(
                     full_dest, caller_instance_id=INSTANCE_ID
                 )
             assert full_report.status == "verified"
-            assert full_report.artifacts_restored == 5
+            assert full_report.artifacts_restored == 6
 
 
 __all__ = ["ExportIntegrityError"]
