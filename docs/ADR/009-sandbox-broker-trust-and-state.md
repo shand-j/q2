@@ -912,14 +912,18 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   truncated). Fields ride on persisted `attempt.artifacts` so `getExecution`,
   `listShards`, and `/execution/shards` expose them without touching
   `operationResult` schema.
-- **Total staged ceiling:** `BROKER_STAGED_MAX_TOTAL_BYTES` (default 4 GiB =
-  `4294967296`, `parseIntEnv` bounds `1`..`1099511627776` = 1 TiB) is checked
-  atomically under the staging manager mutex after pruning expired inactive
-  entries and deduplicating `relative_path` sums (excluding the entry being
-  replaced). Exhaustion throws `StagedArtifactCeilingError` (`STATE_UNAVAILABLE`
-  `BrokerError`), never silently drops required bytes, and never partially
-  commits. Local temp write/`fsync`/rename/index failures also throw typed
-  `STATE_UNAVAILABLE` rather than returning `false` into `incomplete`.
+- **Total staged ceiling and live `statfs` free floor (see §9.7 for R2 details):**
+  `BROKER_STAGED_MAX_TOTAL_BYTES` defaults to `268435456` (256 MiB; `parseIntEnv`
+  bounds `1`..`1099511627776` = 1 TiB — larger explicit override allowed for
+  larger volumes) and `BROKER_STAGED_MIN_FREE_BYTES` defaults to `67108864`
+  (64 MiB; bounds `1048576`..`1099511627776`). Both ceiling and `statfs`
+  free-floor checks run inside the manager mutex with active reservations
+  counted, so staged files can neither exceed ceiling nor consume state-write
+  reserve. Exhaustion/floor rejection throws typed `STATE_UNAVAILABLE`
+  `BrokerError` (`StagedArtifactCeilingError` for ceiling), never silently drops
+  required bytes, and never partially commits. Local temp write/`fsync`/rename/
+  index failures also throw typed `STATE_UNAVAILABLE` rather than returning
+  `false` into `incomplete`.
 - **Download route (`GET /v1/executions/{executionId}/artifacts/{bareHex}`):**
   - Registered in `server.ts` after global `verifyBearerAuthorization` and
     before generic `executionMatch` (generic regex does not match it, and
@@ -1110,6 +1114,83 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   per-profile `ArtifactRequirement` entries from the exact profile contract
   rather than guessing filenames. No SPI request/response schema changes.
 
+#### 9.7 User Namespace Sysctl Lockdown (F1 Closure) and `statfs` ENOSPC Reserve (Pre-review R2)
+
+**Userns lockdown (closes spike F1 in broker inline bootstrap):**
+- Live spike evidence (`docs/release/spike-16-live-report.json`
+  `SPIKE-03.measurements.isolation`) proved Railway microVMs allow root to enforce
+  sysctl mode without any seccomp binary: `bootstrapUid: 0, runnerUid: 10001,
+  maxUserNamespaces: 0, usernsEnforcement: "sysctl", procSysLocked: 1,
+  seccompEnabled: 0`. Broker inline bootstrap now implements that exact proven
+  mode without `seccomp-exec` and without any unrestricted override flag.
+- Root block placement and sequence (`# qaas-userns-lock-v1-begin/end`): placed
+  after nft ruleset applied and verified (`NFT_ACTIVE=1`) and after scratch
+  tmpfs mount attempts, before launcher file creation and before read-only
+  bind mounts of `/etc /usr /bin /sbin /lib /lib64` (later mount steps never
+  touch `/proc`). Runs `sysctl -w kernel.unprivileged_userns_clone=0
+  >/dev/null 2>&1 || true` (best-effort; `sysctl` binary not required in
+  `missing_tools`), writes `0` to `/proc/sys/user/max_user_namespaces` when
+  `-w` (`|| true`), reads `MAX_USER_NS` with `|| echo -1`, and exits `78` with
+  stderr diagnostic when `[ "$MAX_USER_NS" != "0" ]` (no `|| true` on check, no
+  `QAAS_ALLOW_UNRESTRICTED_USERNS`). Requires `mount --rbind /proc/sys
+  /proc/sys` and `mount -o remount,bind,ro /proc/sys` to succeed (`exit 78` on
+  either failure), then runs `awk` over `/proc/mounts` requiring at least one
+  exact `$2 == "/proc/sys"` row whose comma-split `$4` options contain token
+  `"ro"` on the last matching row (`ro` reset per match so a later rw overmount
+  fails closed). Sets `PROC_SYS_LOCKED=1` only after all checks pass.
+- Non-root pre-exec check (`# qaas-userns-verify-nonroot-v1-begin/end` inside
+  `runner-launch.sh` `--dropped` branch after `id -u`/`id -g != 0` check and
+  before `runner-identity`/`exec env -i`): re-reads `max_user_namespaces`
+  requiring exact `"0"` and re-checks `/proc/mounts` last `/proc/sys` mountpoint
+  `ro` option via `awk`, exiting `78` on any mismatch so runner `exec` is never
+  reached without active lockdown (also catches non-propagated or overmounted
+  `/proc/sys`).
+- Provenance: `/etc/qaas/egress-proof.json` adds `"max_user_namespaces":$MAX_USER_NS`
+  (verified `0`), `"proc_sys_locked":$PROC_SYS_LOCKED` (`1`), and
+  `"userns_enforcement":"sysctl"`. Existing `#verifyEgressProof` required fields
+  and all R1–R6 seeded test fixtures remain compatible (additive JSON keys
+  only), and staged `environment_provenance` downloads carry the fields.
+- `seccompEnabled=0` is stated honestly: no classic-BPF filter is installed by
+  broker bootstrap, matching the canonical passing live spike `SPIKE-03` sysctl
+  mode (`seccompEnabled: 0`). F1 unprivileged userns bypass (`CLONE_NEWUSER`)
+  is closed by `max_user_namespaces=0` + locked `/proc/sys`, verified root and
+  non-root.
+
+**Staged ENOSPC protection (`statfs` floor + reservations):**
+- Motivation: `BlueprintConfig.broker_volume_size_mb` default is 1024 MiB (min
+  256 MB). R1's 4 GiB staged ceiling exceeded the default volume, and staging
+  never checked filesystem free space, risking `FileStateStore` snapshot
+  `fsync`/rename `ENOSPC`.
+- Config: `BROKER_STAGED_MAX_TOTAL_BYTES` default lowered to `268435456` (256
+  MiB; min/max bounds unchanged `1`..`1099511627776` so larger explicit override
+  remains possible on larger volumes). New `stagedMinFreeBytes` /
+  `BROKER_STAGED_MIN_FREE_BYTES` default `67108864` (64 MiB), `parseIntEnv` bounds
+  `1048576`..`1099511627776`, `number` type consistent with `stagedMaxTotalBytes`.
+- Manager (`StagedArtifactManager`): `fs.promises.statfs(root)` (or injected
+  `statfs` dependency on manager / optional `stagedStatFs` on `BrokerService`
+  constructor) computes `bavail * bsize` with strict finite/non-negative integer
+  and positive `bsize` and safe-product checks — invalid/NaN/negative stats fail
+  closed `STATE_UNAVAILABLE` (`retryable: true`). `acquireReservation(bytes)`
+  runs inside the existing manager `#locked` mutex, prunes expired inactive
+  staged files, and checks both `committed + reserved + bytes <= maxTotal` and
+  `freeBytes >= minFree + reserved + bytes` before recording `id -> bytes` in
+  `#reservations`. `release()` is idempotent and synchronous (`Map.delete`),
+  called in `recordFile` `finally` on all paths.
+- `#collectArtifacts` acquires reservation (`plannedBytes = min(stat.size,
+  artifactMaxBytes)` for safe non-negative `stat.size`, else `artifactMaxBytes`)
+  **before** `createTempFile` or `readFileStream` — low space rejects before any
+  temp bytes are written. Commit consumes `reservationId` inside `#locked`
+  (removed from `#reservations` before computing `otherReserved` so self is not
+  double-counted against `bavail` which already reflects written temp blocks),
+  verifies temp `lstat` regular size equals `stagedSizeBytes`, checks
+  `currentTotalExcludingReplaced + stagedSizeBytes + otherReserved <= maxTotal`
+  and `freeBytes >= minFree + otherReserved`, then renames, `fsync`s dir, and
+  persists index via `store.putStagedArtifact`. Failure removes reservation and
+  discards temp file. All failures are `STATE_UNAVAILABLE` `BrokerError` ->
+  `#finalizeFromSandbox` terminal `infrastructure_failed` (`artifact_staging`
+  in `missing_evidence`, `complete: false`) + VM destroy, leaving committed
+  staged files and `FileStateStore` state JSON intact and writable.
+
 ## Consequences
 
 ### Positive
@@ -1127,7 +1208,7 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   cannot overwrite, no silent log loss, no leaked orphan VMs, and no false
   `passed` or false `failed`/`cancelled` classifications after cancellation.
 - Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all
-  156 TypeScript broker tests and the Python SPI/startup/regression tests run
+  167 TypeScript broker tests and the Python SPI/startup/regression tests run
   offline in seconds.
 - Project-token credentials now authenticate with the correct Railway
   `project-access-token` scheme on GraphQL and shell-token mint calls, without
@@ -1172,11 +1253,14 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   S3: download URLs are served by the broker replica holding that volume
   (consistent with single-replica RWO broker model), are subject to TTL expiry
   (`BROKER_STAGED_RETENTION_SEC`, default 24h -> `404` after expiry), and share a
-  bounded total ceiling (`BROKER_STAGED_MAX_TOTAL_BYTES`, default 4 GiB) under
-  which ceiling exhaustion intentionally fails executions closed
-  (`infrastructure_failed`, retryable) instead of dropping required bytes. Each
-  artifact stage adds broker-local disk `fsync` + index snapshot `fsync` cost and
-  keeps `staged_artifacts` index entries in state JSON until TTL/startup pruning.
+  bounded total ceiling (`BROKER_STAGED_MAX_TOTAL_BYTES`, default 256 MiB) plus a
+  live `statfs` minimum-free reserve (`BROKER_STAGED_MIN_FREE_BYTES`, default
+  64 MiB) under which ceiling/free-floor exhaustion intentionally fails
+  executions closed (`infrastructure_failed`, retryable) instead of dropping
+  required bytes or starving state JSON writes with ENOSPC. Each artifact stage
+  adds broker-local disk `fsync` + index snapshot `fsync` + `statfs` syscall cost
+  and keeps `staged_artifacts` index entries in state JSON until TTL/startup
+  pruning.
 - Runtime-generated HMAC keyring on `/data` is instance-local: rotating or losing
   `/data/keyring.json` invalidates prior signatures (re-signed automatically for
   base templates on next container start, while historical execution
@@ -1190,9 +1274,19 @@ qualification previously performed on `fix/railway-spike-live-remediation`
 ## Verification
 
 - `npm --workspace @qaas/sandbox-broker run typecheck` and
-  `npm --workspace @qaas/sandbox-broker test` (**156/156 passing** at wave-1
-  hardening head: 110 prior broker tests including R1–R6 remediations, plus
-  46 new tests covering exact project-token/Bearer headers, shell-token mint
+  `npm --workspace @qaas/sandbox-broker test` (**167/167 passing** at R2 head:
+  156 R1 tests including R1–R6 remediations and R1 hardening tests, plus 11 new
+  R2 tests: userns static ordering/`sh -n`/no-override checks, provenance JSON
+  field check, root sysctl lock shell behavior with stub `mount`/`sysctl`/`cat`
+  on `/tmp` fake sysctl and mounts files — success, non-zero despite write,
+  rbind/remount/table-ro failures, unreadable sysctl, best-effort sysctl
+  tolerance — non-root `ro`/exact-mountpoint/topmost-overmount checks, config
+  256 MiB/64 MiB defaults and bounds, `statfs` low-free pre-write rejection and
+  commit-time drop with zero orphan temp files, invalid/NaN/negative `statfs`
+  fail-closed, concurrent reservation floor/ceiling serialization, default
+  256 MiB cumulative ceiling boundary with HTTP download preservation, and
+  end-to-end low-`statfs` `infrastructure_failed` + VM destroy + store health;
+  R1 tests covered exact project-token/Bearer headers, shell-token mint
   headers, WS non-leakage, error redaction, real `/bin/sh` + `awk` probe
   execution with stub `nft` binaries, drop-only counter matrix, fail-closed
   probe failure matrix on execute and reconcile with VM destroy, staged byte
@@ -1218,40 +1312,47 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   **not** part of current `.github/workflows/ci.yml`. Zero live Railway calls
   were made by this wave-1 author.
 
-**Explicit non-blocking-for-offline-review / live-qualification-blocking residuals
-(documented, not hidden):**
-1. **Bootstrap userns / seccomp delta (INV-007 / SPIKE-06 hardening gap on inline
-   bootstrap):** `src/bootstrap.ts` `buildBootstrapScript` uses `setpriv`
-   (`--no-new-privs`, empty inh/ambient/bounding caps) and read-only bind remounts
-   of `/etc /usr /bin /sbin /lib /lib64`, plus post-exit `/proc` UID-10001
-   reaping. It does **not** install spike `runner/seccomp-exec.c` classic-BPF
-   filter (blocking `unshare`/`setns`/`CLONE_NEW*`/`mount`/`bpf`/`ptrace`/etc.)
-   and does **not** write or lock `user.max_user_namespaces=0` in `/proc/sys`.
-   Spike F1 demonstrated `unshare -Urm` tmpfs mounts bypassing read-only `/usr`
-   bind mounts when unprivileged user namespaces are enabled. Broker inline
-   bootstrap therefore does **not** yet provide spike-equivalent seccomp/userns
-   lockdown; live M1 qualification must close this via runner image/kernel
-   `max_user_namespaces=0` enforcement or integrated static seccomp launcher
-   before claiming full spike `SPIKE-06` equivalence on broker-managed VMs.
+**Userns status (closed by sysctl lock in §9.7):** spike F1 unprivileged userns
+bypass is closed in broker inline bootstrap by enforcing
+`user.max_user_namespaces=0` readback and read-only `/proc/sys` bind+remount
+(both verified via `/proc/mounts` `awk` in root bootstrap and again non-root in
+`runner-launch.sh` immediately before runner exec, `exit 78` on any failure,
+no override flags). Remaining non-blocking-for-offline-review /
+live-qualification-blocking notes:
+
+1. **`seccompEnabled=0` (no classic-BPF syscall filter — matches passing live
+   spike config):** broker bootstrap does not install spike `seccomp-exec`'s
+   optional classic-BPF filter blocking syscall classes like `bpf`/`ptrace`/
+   `mount` directly (unprivileged `CLONE_NEWUSER` userns creation is disabled by
+   `max_user_namespaces=0`). This matches the canonical passing live spike
+   `SPIKE-03` mode (`usernsEnforcement: "sysctl"`, `seccompEnabled: 0`). Only the
+   spike's alternative seccomp-filtered fallback mode is outside inline broker
+   bootstrap; if an environment cannot set `user.max_user_namespaces=0` or mount
+   `/proc/sys` ro, broker bootstrap intentionally fails closed `78` rather than
+   falling back to seccomp or unrestricted userns.
 2. **Runner image pre-installed toolchain on spike-pinned upstream digests:**
    broker refuses pre-firewall package installation and exits `78` unless
    `nft`, `setpriv`, `prlimit`, `getent`, `awk`, `readlink`, `sha256sum`,
-   `mktemp`, `stat`, `cat` (and wrapper coreutils/`id`/`head`) exist in the
-   image. The spike local proof installed `nftables`, `libcap2-bin`,
-   `iproute2`, etc. onto a custom `python:3.11-slim`-based image; stock
-   `python:3.11-slim`, `mcr.microsoft.com/playwright`, and `ghcr.io/grafana/k6`
-   digests are not verified by this wave to include all of them (nor k6
-   `/bin/sh` + GNU `stat -c` / `awk` compatibility). Live qualification must
-   run with pre-baked, digest-pinned runner images satisfying the toolchain
-   contract (referenced by operator-signed profiles or updated approved
-   template digests after spike/live verification).
-3. **Live requalification still owed:** live project-token GraphQL auth against
-   Railway Backboard, live nft probe counter readback on `inet qaas_egress`
-   `output`, `/data` Railway Volume filesystem/ownership behavior under uid
-   `1000`, staged artifact download from a restarted Railway container, and
-   S3 evidence ingestion by Author B remain unexecuted here (all require
-   independent QA live runs with credentials — never available or read by this
-   author).
+   `mktemp`, `stat`, `cat` (and `mount` from `util-linux` + wrapper
+   coreutils/`id`/`head`) exist in the image (`sysctl` binary is best-effort
+   `|| true` and not mandatory because `/proc/sys/user/max_user_namespaces`
+   readback is authoritative). The spike local proof installed `nftables`,
+   `libcap2-bin`, `iproute2`, etc. onto a custom `python:3.11-slim`-based image;
+   stock `python:3.11-slim`, `mcr.microsoft.com/playwright`, and
+   `ghcr.io/grafana/k6` digests are not verified by this wave to include all of
+   them (nor k6 `/bin/sh` + GNU `stat -c` / `awk` compatibility). Live
+   qualification must run with pre-baked, digest-pinned runner images satisfying
+   the toolchain contract (referenced by operator-signed profiles or updated
+   approved template digests after spike/live verification).
+3. **Staged storage locality and Docker build not run:** staged bytes are
+   broker-local on the single replica's `/data` volume (TTL-bounded, default
+   24h), not a shared object store until Author B uploads to S3. Docker image
+   build was **not** run locally (no container CLI). Live requalification still
+   owed (independent QA with credentials only): live project-token GraphQL
+   auth, live nft counter probe readback, live readback of
+   `max_user_namespaces=0` and `ro` `/proc/sys` on Railway microVM + runner
+   non-root check, `/data` volume fs/ownership and `statfs` reserve under load,
+   staged download after restart, and Author B S3 ingestion.
 
 ## References
 

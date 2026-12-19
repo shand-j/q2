@@ -251,25 +251,64 @@ attestation, the broker enforces a channel-trust boundary:
      unchanged by later reconciles. In fake mode `FakeRailwayClient._exec` serves
      its scenario count through its exec mock for this exact probe command, so
      fake `blocked_egress_probe` still reports `egress_denials == 8`.
-9. **Documented bootstrap userns/seccomp and toolchain residuals (live-qualification gates):**
-   - Broker inline `buildBootstrapScript` drops to uid/gid `10001` via `setpriv
-     --no-new-privs --clear-groups` with empty inheritable/ambient/bounding caps,
-     read-only bind remounts on `/etc /usr /bin /sbin /lib /lib64`, and a `/proc`
-     UID sweep + fd-pinned `stage_file` after runner exit. It does **not** install
-     spike's `seccomp-exec` classic-BPF launcher and does **not** set or lock
-     `user.max_user_namespaces=0` in `/proc/sys`. Spike finding F1 proved that
-     where `user.max_user_namespaces != 0`, unprivileged user namespaces can
-     bypass read-only bind remounts (`unshare -Urm` tmpfs over `/usr`). This
-     userns/seccomp delta is an **open live-qualification residual**, not a closed
-     lockdown claim.
-   - Runner images must pre-install `nft`, `setpriv`, `prlimit`, `getent`, `awk`,
-     `readlink`, `sha256sum`, `mktemp`, `stat`, `cat` (plus coreutils used by the
-     wrapper); bootstrap exits `78` rather than installing packages over
-     pre-firewall NAT. The base templates reference spike-pinned upstream digests
-     whose stock images are not guaranteed by the broker to contain `nftables`
-     (or k6 `/bin/sh` and GNU `stat` flags) — live qualification must verify a
-     pre-baked runner toolchain image digest in signed production profiles
-     before enabling live runs.
+9. **Bootstrap user-namespace lockdown (closes spike F1, matching live spike sysctl mode):**
+   - After nft rules are active (`NFT_ACTIVE=1`) and after `/qaas/scratch` tmpfs
+     setup, and **before** `/etc`/`/usr` read-only bind mounts and before runner
+     drop, root `buildBootstrapScript` enforces `user.max_user_namespaces=0` +
+     `/proc/sys` read-only lock (markers `# qaas-userns-lock-v1-begin/end`):
+     best-effort `sysctl -w kernel.unprivileged_userns_clone=0 >/dev/null 2>&1 || true`
+     (if `sysctl` binary absent or rejects, tolerated); if
+     `/proc/sys/user/max_user_namespaces` is writable, `echo 0` into it
+     (`|| true`); reads `MAX_USER_NS` via `cat` and requires exact
+     `MAX_USER_NS == "0"` (`if [ "$MAX_USER_NS" != "0" ]` -> stderr message +
+     `exit 78` — no `|| true` on check, no `QAAS_ALLOW_UNRESTRICTED_USERNS`
+     override, no `seccomp-exec` binary requirement); then `mount --rbind
+     /proc/sys /proc/sys` and `mount -o remount,bind,ro /proc/sys` with each
+     failure exiting `78`; then verifies via `awk` on `/proc/mounts` that the
+     last exact mountpoint `$2 == "/proc/sys"` has standalone option `ro` (options
+     split on `,`, `exit 78` if missing/not `ro`). Later bootstrap mount steps
+     only bind-remount `/etc /usr /bin /sbin /lib /lib64` and never overmount
+     `/proc` or `/proc/sys` rw. `sysctl` binary is **not** added to required
+     `missing_tools` (authoritative check is sysctl file readback + `mount`,
+     which comes from `util-linux` Essential alongside `setpriv`).
+   - **Non-root verification before runner exec:** inside `runner-launch.sh`
+     `--dropped` branch (runs after `setpriv` as uid/gid `10001`, after existing
+     `id -u`/`id -g` non-zero check and before writing `runner-identity` /
+     `exec env -i`), re-reads `max_user_namespaces` requiring exact `0` and
+     verifies `/proc/mounts` last exact `/proc/sys` mountpoint has `ro` token via
+     `awk` comma-split options; any failure exits `78` so untrusted runner code
+     never executes when lockdown is absent or overmounted rw (markers
+     `# qaas-userns-verify-nonroot-v1-begin/end`).
+   - **Provenance JSON:** `/etc/qaas/egress-proof.json` additively includes
+     `"max_user_namespaces":0`, `"proc_sys_locked":1`,
+     `"userns_enforcement":"sysctl"` alongside existing `policy_sha256`,
+     `ruleset_sha256`, `nft_active`, `default_policy`, `runner_uid`/`gid`,
+     `applied_at`. This matches the passing live spike `SPIKE-03.measurements.isolation`
+     in `docs/release/spike-16-live-report.json` (`usernsEnforcement: "sysctl"`,
+     `maxUserNamespaces: 0`, `procSysLocked: 1`) and is included in staged
+     `environment_provenance` artifact bytes and downloads. Spike F1's unprivileged
+     userns tmpfs-over-`/usr` bypass is blocked because `max_user_namespaces=0`
+     forbids `CLONE_NEWUSER`.
+10. **Syscall filter status (`seccompEnabled=0`) and pre-installed toolchain residual:**
+    - Broker inline bootstrap does **not** install spike's optional
+      `seccomp-exec` classic-BPF syscall filter (`seccompEnabled=0` equivalent —
+      matching the canonical passing live spike configuration, which also had
+      `seccompEnabled: 0` with `usernsEnforcement: "sysctl"`). Userns lockdown is
+      provided by sysctl + read-only `/proc/sys` rather than a seccomp filter;
+      additional seccomp syscall filtering remains an optional defense-in-depth
+      delta beyond that live-verified sysctl mode, not a claim made here.
+    - Broker inline `buildBootstrapScript` otherwise drops to uid/gid `10001` via
+      `setpriv --no-new-privs --clear-groups` with empty inheritable/ambient/
+      bounding caps, read-only bind remounts on `/etc /usr /bin /sbin /lib /lib64`,
+      and a `/proc` UID sweep + fd-pinned `stage_file` after runner exit.
+    - Runner images must pre-install `nft`, `setpriv`, `prlimit`, `getent`, `awk`,
+      `readlink`, `sha256sum`, `mktemp`, `stat`, `cat` (plus `mount` from
+      `util-linux` and coreutils used by the wrapper); bootstrap exits `78`
+      rather than installing packages over pre-firewall NAT. The base templates
+      reference spike-pinned upstream digests whose stock images are not
+      guaranteed by the broker to contain `nftables` (or k6 `/bin/sh` and GNU
+      `stat` flags) — live qualification must verify a pre-baked runner toolchain
+      image digest in signed production profiles before enabling live runs.
 
 ## 5. Execution, Cancellation, and Failure Semantics
 
@@ -420,19 +459,53 @@ attestation, the broker enforces a channel-trust boundary:
     so `getExecution`/`GET /v1/executions/:id`, `listShards`, and SPI
     `/execution/shards` all return them. SPI `operationResult` and
     `ArtifactManifestEntry` wire schema validation stay unchanged.
-  - **Total staged ceiling:** `BROKER_STAGED_MAX_TOTAL_BYTES` (default
-    `4294967296` = 4 GiB, bounds `1` to `1099511627776` = 1 TiB) is checked
-    inside the manager commit mutex together with expired-entry pruning and
-    mapping write. Replacement of an existing `(executionId, bareHex)` key does
-    not double-count its prior bytes. Ceiling exhaustion throws typed
-    `StagedArtifactCeilingError` (`BrokerError` code `STATE_UNAVAILABLE`), and
-    local write/`fsync`/rename/index persistence errors also surface as
-    `STATE_UNAVAILABLE`. `#finalizeFromSandbox` catches staging failures into
-    terminal non-pass `infrastructure_failed` with `artifact_staging` in
-    `missing_evidence` (`complete: false`, non-empty `missing_required`) and
-    VM destroy still executes — never a silently skipped required byte. On
-    cancellation, staging failures add `artifact_staging` to `missing` while
-    outcome remains `cancelled` (non-pass).
+  - **Total staged ceiling and live `statfs` free-space reserve (ENOSPC protection):**
+    - `BROKER_STAGED_MAX_TOTAL_BYTES` default is **`268435456` (256 MiB)** (bounds
+      `1` to `1099511627776` = 1 TiB — larger explicit override allowed when
+      operator sized a larger volume). This default fits comfortably inside the
+      default `broker_volume_size_mb` = 1024 MiB volume instead of exceeding it.
+    - `BROKER_STAGED_MIN_FREE_BYTES` (`stagedMinFreeBytes`, default
+      **`67108864` (64 MiB)**, `parseIntEnv` bounds `1048576` = 1 MiB to
+      `1099511627776` = 1 TiB) is a hard live filesystem free-space floor so
+      staged artifacts can never consume the disk space `FileStateStore` needs
+      for state snapshot temp writes, `fsync`, and atomic rename.
+    - `StagedArtifactManager` uses `fs.promises.statfs(stagedRoot)` (injectable
+      via constructor/`BrokerService` `stagedStatFs` for tests) and computes
+      `bavail * bsize`, rejecting non-finite, non-integer, negative `bavail`,
+      non-positive `bsize`, or unsafe-product results with typed
+      `BrokerError("STATE_UNAVAILABLE", ..., { retryable: true })` (fail closed,
+      never trusting negative/NaN `statfs` fields).
+    - All checks run inside the manager `#locked` mutex (same mutex as commit):
+      `acquireReservation(bytes)` prunes expired entries, checks
+      `committedTotal + activeReservationSum + bytes <= stagedMaxTotalBytes`,
+      checks `freeBytes >= stagedMinFreeBytes + activeReservationSum + bytes`,
+      and only then records an entry in `#reservations`. Concurrent callers
+      therefore serialize so space for only one reservation yields at most one
+      winner and neither total ceiling nor free floor is jointly breached.
+      `release()` is synchronous/idempotent and invoked from `recordFile`
+      `finally` on every exit path so reservations never leak.
+    - `recordFile` calls `acquireReservation(plannedBytes)` (where
+      `plannedBytes = min(stat.size, artifactMaxBytes)` for safe non-negative
+      `stat.size`, else `artifactMaxBytes`) **before** `createTempFile` or
+      `readFileStream`: insufficient space or ceiling rejects BEFORE any temp
+      file is written (zero orphan `.tmp-` files, existing committed staged
+      files and state JSON untouched).
+    - At `commitTempFile` the caller's reservation is removed inside `#locked`
+      first (preventing self double-count since temp bytes are already on disk
+      and included in `bavail`); commit then checks temp `lstat` regular file
+      size `== stagedSizeBytes`, committed total (excluding `relativePath` being
+      replaced) `+ actualSize + otherReserved <= ceiling`, and live `statfs`
+      `freeBytes >= stagedMinFreeBytes + otherReserved` — again inside the same
+      mutex before `rename` and `store.putStagedArtifact`. Any failure discards
+      the temp file and releases the reservation.
+    - Ceiling (`StagedArtifactCeilingError`) and min-free/storage/persist errors
+      use `BrokerError` code `STATE_UNAVAILABLE`, caught in `#finalizeFromSandbox`
+      into terminal non-pass `infrastructure_failed` with `artifact_staging` in
+      `missing_evidence` (`complete: false`, non-empty `missing_required`) while
+      VM destroy still executes — never ENOSPC crash loop, never state JSON
+      ENOSPC from staged files, never a silently skipped required byte. On
+      cancellation, staging failures add `artifact_staging` to `missing` while
+      outcome remains `cancelled` (non-pass).
 - **Staged retention and startup cleanup:** `BROKER_STAGED_RETENTION_SEC`
   (default `86400`, bounds `1` to `2592000` seconds = 30 days). Expired records
   (`Date.now() - created_at >= retention`) are pruned from the store mapping
@@ -555,7 +628,8 @@ verified in constant time. Request bodies are capped at 256 KiB.
 | `BROKER_READINESS_TIMEOUT_MS` | Sandbox readiness window and label-less intent upper `createdAt` window (`1000..900000`, default `300000` ms) | Same |
 | `BROKER_OPEN_INTENT_GRACE_MS` | Create-dispatched open-intent no-match grace window (`0..600000`, default `30000` ms) | Same |
 | `BROKER_FILES_TIMEOUT_MS`, `BROKER_ARTIFACT_MAX_BYTES` | Defaults `30000` ms / `67108864` bytes (64 MiB; bounds `1024`..`1073741824` bytes) | Same |
-| `BROKER_STAGED_MAX_TOTAL_BYTES` | Total staged byte ceiling across persisted staged records (default `4294967296` = 4 GiB; bounds `1`..`1099511627776` = 1 TiB); must be sized below dedicated volume capacity with headroom for state JSON/logs | Same default/bounds |
+| `BROKER_STAGED_MAX_TOTAL_BYTES` | Total staged byte ceiling across persisted staged records including active reservations (default `268435456` = 256 MiB; bounds `1`..`1099511627776` = 1 TiB); larger override only for larger provisioned volumes | Same default/bounds |
+| `BROKER_STAGED_MIN_FREE_BYTES` | Minimum free bytes to keep available on staged filesystem (`statfs` `bavail * bsize`) above active reservations (default `67108864` = 64 MiB; bounds `1048576` = 1 MiB .. `1099511627776` = 1 TiB); protects `FileStateStore` snapshot writes from ENOSPC | Same default/bounds |
 | `BROKER_STAGED_RETENTION_SEC` | Staged artifact TTL seconds (default `86400` = 24h; bounds `1`..`2592000` = 30 days). Must exceed downstream evidence download/finalize window after shard completion | Same default/bounds |
 | `BROKER_AGENT_AUTHORING` | `true` is **forbidden** in M0/M1 | `true` is **forbidden** |
 | `BROKER_FAKE_SCENARIOS_JSON` | Ignored | Optional deterministic scenario queue |
@@ -688,17 +762,22 @@ verified in constant time. Request bodies are capped at 256 KiB.
   zero target destinations to nft; global `BROKER_APPROVED_TARGETS_JSON` remains
   required non-empty by strict config but is only consulted for `target_url`
   authorization on profiles that declare/target external hosts.
-- Size `/data` volume with headroom above `BROKER_STAGED_MAX_TOTAL_BYTES` (4 GiB
-  default) plus durable state JSON and log storage. `BROKER_STATE_REQUIRE_MOUNT=true`
-  requires `/data` mount point on persistent block-backed fs (`ext4`/`xfs`/etc.,
-  not `overlay`/`tmpfs`) per `assertDedicatedPersistentPath`.
+- `/data` volume sizing: default `BROKER_STAGED_MAX_TOTAL_BYTES` is 256 MiB and
+  `BROKER_STAGED_MIN_FREE_BYTES` is 64 MiB, designed for the default 1024 MiB
+  `broker-state` volume (even below 1 GiB, the live `statfs` 64 MiB floor
+  protects `FileStateStore` temp/fsync/rename writes from ENOSPC). If overriding
+  `BROKER_STAGED_MAX_TOTAL_BYTES` larger (bounds allow up to 1 TiB), size `/data`
+  volume with headroom above it; `BROKER_STAGED_MIN_FREE_BYTES` floor still
+  applies and must not be lowered below state/log write needs (never below its
+  1 MiB config floor). `BROKER_STATE_REQUIRE_MOUNT=true` requires `/data` mount
+  point on persistent block-backed fs (`ext4`/`xfs`/etc., not `overlay`/`tmpfs`)
+  per `assertDedicatedPersistentPath`.
 
 ## 9. Verification and Remaining Gates
 
-- `npm --workspace @qaas/sandbox-broker run test` — **156 passing** (110 pre-wave
-  broker tests + 46 new offline hardening tests in `real-client-auth-hardening.test.ts`,
-  `egress-telemetry-hardening.test.ts`, `staged-artifacts.test.ts`, and
-  `runtime-assets-and-templates.test.ts`). `RealRailwayClient` operation timers
+- `npm --workspace @qaas/sandbox-broker run test` — **167 passing** (156 R1 broker
+  tests + 11 new R2 tests in `bootstrap-userns-lock-r2.test.ts` (7) and
+  `staged-artifacts.test.ts` (4 additional)). `RealRailwayClient` operation timers
   stay ref'd until settlement (cleared on settle/close/cancel); staged cleanup
   adds no background timers.
 - `uv run pytest tests/unit/execution --no-cov` — Python SPI/execution
@@ -720,10 +799,12 @@ verified in constant time. Request bodies are capped at 256 KiB.
 
 **Not yet performed (hard-gated live qualification):** implementation made
 **zero live Railway calls** (all tests used offline fakes/mocks/WS servers, local
-`/bin/sh` probe tests with stub `nft` binaries, and local file/HTTP checks).
-Live Railway requalification on the merged wave-1 code, pre-baked runner
-toolchain images (`nft`, `setpriv`, `prlimit`, `awk`, `stat`, etc.), resolution
-of the bootstrap `userns`/`seccomp-exec` residual (§4 item 9), Temporal evidence
-bridge integration (Author B), PRD-002 IaC env/volume application (Author D),
-and fresh exact-head independent peer, QA/security, and Technical Lead reviews
-remain required before unreviewed execution is enabled.
+`/bin/sh` probe and userns-lock blocks with stub `mount`/`sysctl`/`nft` binaries
+and `/tmp` paths — never host `/proc` writes — and local `statfs` stubs). Live
+Railway requalification on the merged wave-1 code (including live verification of
+`max_user_namespaces=0` + `/proc/sys` `ro` readback and `statfs` reserve behavior
+on `/data`), pre-baked runner toolchain images (`nft`, `setpriv`, `prlimit`,
+`mount`, `awk`, `stat`, etc.), Temporal evidence bridge integration (Author B),
+PRD-002 IaC env/volume application (Author D), and fresh exact-head independent
+peer, QA/security, and Technical Lead reviews remain required before unreviewed
+execution is enabled.
