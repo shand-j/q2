@@ -25,13 +25,15 @@ from qaas.api.config import (
     load_runtime_settings,
 )
 from qaas.api.providers import UnavailableEffectProvider
+from qaas.contracts.canonical import canonical_sha256
 from qaas.deployment.backend import InMemoryRailwayBackend
 from qaas.deployment.errors import (
     ConfigValidationError,
     ImageVerificationError,
 )
 from qaas.deployment.images import DEFAULT_IMAGE_SIGNATURES
-from qaas.deployment.models import RenderedInstance, ResourceKind
+from qaas.deployment.lifecycle import install_instance
+from qaas.deployment.models import PlanAction, RenderedInstance, ResourceKind
 from qaas.deployment.plan import create_plan
 from qaas.deployment.preflight import check_inference_health, run_preflight
 from qaas.deployment.render import (
@@ -42,6 +44,7 @@ from qaas.deployment.render import (
     render_broker_approved_targets_json,
     render_instance,
 )
+from qaas.deployment.secrets import SigningContext
 from qaas.evidence.storage import S3StorageConfig
 from qaas.orchestration.broker_provider import HttpBrokerEffectProvider
 
@@ -1281,6 +1284,133 @@ def test_graph_manifest_and_plan_consistency(
     assert "volume.control-evidence-export" in {
         c.address for c in plan.changes if c.action == "create"
     }
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(RenderOptions(), id="iac-defaults"),
+        pytest.param(
+            RenderOptions(
+                export_volume_size_mb=2048,
+                broker_volume_size_mb=512,
+                postgres_volume_size_mb=20480,
+            ),
+            id="custom-volume-sizes",
+        ),
+    ],
+)
+def test_plan_desired_healthchecks_and_volume_sizes_match_rendered_graph(
+    consultancy_config: dict[str, Any],
+    backend: InMemoryRailwayBackend,
+    options: RenderOptions,
+) -> None:
+    rendered = render_instance(consultancy_config, options)
+    plan = create_plan(rendered, backend, run_preflight(rendered, backend))
+    cfg = rendered.config
+
+    graph_services = {
+        node["name"]: node["config"]
+        for node in rendered.graph["resources"]
+        if node["kind"] == "service"
+    }
+    for name in ("workflow-worker", "temporal-server"):
+        desired = plan.desired[f"service.{name}"]
+        assert "healthcheck" not in graph_services[name]
+        assert "healthcheck" not in desired
+    for name in ("control-api", "sandbox-broker", "temporal-ui", "otel-collector"):
+        assert graph_services[name]["healthcheck"] == "/healthz"
+        assert plan.desired[f"service.{name}"]["healthcheck"] == "/healthz"
+
+    if options.export_volume_size_mb == 1024:
+        assert cfg.export_volume_size_mb == 1024
+    graph_volumes = {
+        node["name"]: node["config"]
+        for node in rendered.graph["resources"]
+        if node["kind"] == "volume"
+    }
+    assert plan.desired["volume.control-evidence-export"] == {
+        "region": cfg.region,
+        "size_mb": cfg.export_volume_size_mb,
+    }
+    assert graph_volumes["control-evidence-export"]["sizeMB"] == cfg.export_volume_size_mb
+    assert plan.desired["volume.broker-state"] == {
+        "region": cfg.region,
+        "size_mb": cfg.broker_volume_size_mb,
+    }
+    assert plan.desired["volume.postgres"] == {
+        "region": cfg.region,
+        "size_mb": cfg.postgres_volume_size_mb,
+    }
+
+
+def test_plan_apply_round_trip_spec_digest_stability_and_no_op_replan(
+    consultancy_config: dict[str, Any],
+    backend: InMemoryRailwayBackend,
+    signing: SigningContext,
+) -> None:
+    options = RenderOptions(export_volume_size_mb=2048)
+    installed = install_instance(
+        consultancy_config,
+        backend,
+        reviewer_id="rev-consultant-1",
+        signing=signing,
+        options=options,
+    )
+    assert installed.history_preserved is True
+
+    rendered = render_instance(consultancy_config, options)
+    live_records = {
+        r.address: r
+        for r in backend.list_resources(
+            rendered.workspace, rendered.project, rendered.environment
+        )
+    }
+    initial_plan = create_plan(rendered, backend, run_preflight(rendered, backend))
+    assert set(initial_plan.desired) == set(live_records)
+    for address, desired in initial_plan.desired.items():
+        record = live_records[address]
+        assert record.config == desired
+        assert record.spec_digest == canonical_sha256(desired)
+
+    first_replan = create_plan(rendered, backend, run_preflight(rendered, backend))
+    second_replan = create_plan(
+        render_instance(consultancy_config, options),
+        backend,
+        run_preflight(render_instance(consultancy_config, options), backend),
+        now="2026-12-19T00:00:00Z",
+    )
+    third_replan = create_plan(
+        render_instance(consultancy_config, options),
+        backend,
+        run_preflight(render_instance(consultancy_config, options), backend),
+        now="2026-12-19T00:00:00Z",
+    )
+    assert all(c.action == PlanAction.NO_OP for c in first_replan.changes)
+    assert all(c.after_digest is None for c in first_replan.changes)
+    assert all(
+        c.before_digest == live_records[c.address].spec_digest
+        for c in first_replan.changes
+    )
+    assert first_replan.redacted_diff == []
+    assert first_replan.destructive is False
+    assert second_replan.plan_digest == third_replan.plan_digest
+    assert second_replan.model_dump(mode="json") == third_replan.model_dump(mode="json")
+
+    shrink_plan = create_plan(
+        render_instance(consultancy_config),
+        backend,
+        run_preflight(render_instance(consultancy_config), backend),
+    )
+    changes = {c.address: c for c in shrink_plan.changes}
+    assert changes["volume.control-evidence-export"].action == PlanAction.REPLACE
+    assert changes["volume.control-evidence-export"].destructive is True
+    assert shrink_plan.destructive is True
+    assert changes["volume.postgres"].action == PlanAction.NO_OP
+    assert changes["volume.broker-state"].action == PlanAction.NO_OP
+    assert changes["service.workflow-worker"].action == PlanAction.NO_OP
+    assert changes["service.control-api"].action == PlanAction.NO_OP
+    assert changes["service.sandbox-broker"].action == PlanAction.NO_OP
 
 
 def test_image_signature_and_export_volume_overrides(
