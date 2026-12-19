@@ -594,3 +594,37 @@ test("R4-B1: non-timeout reattach interruption followed by broker VM destruction
     await harness.cleanup();
   }
 });
+
+test("R2-8 / CI Node 22: pending exec and files RPCs keep event loop alive with mock WS (no unsettled exit 13 / cancelledByParent)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const script = `
+    import { RealRailwayClient } from ${JSON.stringify(new URL("../src/railway/real-client.js", import.meta.url).href)};
+    class MockWS {
+      static OPEN = 1;
+      readyState = 0;
+      constructor() { queueMicrotask(() => { this.readyState = 1; this.onopen?.(); }); }
+      send(raw) {
+        const f = JSON.parse(raw);
+        if (f.type === "exec_hello") queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: "exec_capabilities" }) }));
+      }
+      close() { this.readyState = 3; }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+    const fetchImpl = async (_u, init) => {
+      const b = JSON.parse(String(init.body));
+      if (b.query.includes("RailwayGenerateShellToken")) return Response.json({ data: { generateShellToken: "jwt" } });
+      return Response.json({ data: { sandbox: { id: "sbx_1", status: "RUNNING", networkIsolation: "ISOLATED", environmentId: "env-1", region: "us-west1", createdAt: new Date().toISOString() } } });
+    };
+    const c = new RealRailwayClient({ token: "rw_valid_token_123456", environmentId: "env-1", fetchImpl, webSocketImpl: MockWS, killGraceMs: 20, execSettleTimeoutMs: 20, filesTimeoutMs: 60 });
+    const h = await c.connect("sbx_1");
+    try { await h.exec("true", { timeoutSec: 0.05 }); } catch (e) { console.log("EXEC_SETTLED", e.name, e.timedOut); }
+    try { await h.statFile("/qaas/out/missing"); } catch (e) { console.log("STAT_SETTLED", e.name); }
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.match(out, /EXEC_SETTLED ExecInterruptedError true/);
+  assert.match(out, /STAT_SETTLED RailwayConnectionError/);
+});
