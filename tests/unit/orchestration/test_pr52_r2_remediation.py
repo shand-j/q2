@@ -683,7 +683,12 @@ async def test_b4_tagged_broker_profile_image_and_empty_dependencies(
     profile = json.loads((PROFILE_FIXTURES / f"{profile_id}.json").read_text())
     rig = await _make_bridge_rig(tmp_path, shard_limit=1)
     try:
-        raw_spec = copy.deepcopy(rig.spec_dict)
+        raw_spec = make_spec_with_profile(
+            _base_spec_dict(),
+            profile["signature"]["digest"],
+            run_id=str(uuid.uuid4()),
+            shard_limit=1,
+        )
         raw_spec["execution_profile"] = {
             "profile_id": profile_id,
             "version": profile["version"],

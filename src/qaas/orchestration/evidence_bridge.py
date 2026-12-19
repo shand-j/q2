@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -165,9 +166,13 @@ class EvidenceRuntime:
     engine: AsyncEngine
     owns_engine: bool = False
     _owned_provider: HttpBrokerEffectProvider | None = field(default=None, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
 
     async def aclose(self) -> None:
         """Dispose only engines and HTTP providers owned by this runtime."""
+        if self._closed:
+            return
+        self._closed = True
         if self._owned_provider is not None:
             await self._owned_provider.aclose()
         if self.owns_engine:
@@ -411,18 +416,39 @@ def _pinned_image_ref(raw: Any) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     candidate = raw.strip()
-    if PINNED_IMAGE_RE.match(candidate):
+    if PINNED_IMAGE_RE.fullmatch(candidate):
         return candidate
-    if "@sha256:" not in candidate:
+    repo, sep, digest = candidate.partition("@")
+    if not sep or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         return None
-    repo, _, rest = candidate.partition("@")
+    slash_idx = repo.rfind("/")
+    colon_idx = repo.rfind(":")
+    if colon_idx > slash_idx:
+        repo = repo[:colon_idx]
+    if not repo or repo.endswith("/"):
+        return None
     if "/" not in repo:
-        candidate = f"docker.io/library/{repo}@{rest}"
+        repo = f"docker.io/library/{repo}"
     else:
         first, _, remainder = repo.partition("/")
-        if "." not in first and ":" not in first and remainder:
-            candidate = f"docker.io/{repo}@{rest}"
-    return candidate if PINNED_IMAGE_RE.match(candidate) else None
+        if "." not in first and ":" not in first and first != "localhost" and remainder:
+            repo = f"docker.io/{repo}"
+    normalized = f"{repo}@{digest}"
+    return normalized if PINNED_IMAGE_RE.fullmatch(normalized) else None
+
+
+def _real_vm_id(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if (
+        not value
+        or len(value) > 256
+        or value.startswith("exec_")
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    ):
+        return None
+    return value
 
 
 def _normalize_digest_str(raw: Any) -> str | None:
@@ -538,23 +564,33 @@ class EvidenceRunRecorder:
             if isinstance(browser_raw, str) and browser_raw.strip()
             else "none"
         )
-        candidates: list[str] = []
-        profile_image = _pinned_image_ref(profile_item.get("image"))
-        if profile_image is not None:
-            candidates.append(profile_image)
-        for dep in spec.environment.dependencies:
-            dep_image = _pinned_image_ref(dep.image)
-            if dep_image is not None and dep_image not in candidates:
-                candidates.append(dep_image)
-        if not candidates:
+        runner_image = _pinned_image_ref(profile_item.get("image"))
+        if runner_image is None:
             raise EvidencePlanConfigError(
-                "no valid digest-pinned image available for evidence environment",
+                "broker profile image is missing a valid digest pin",
                 code="environment_image_missing",
             )
+        profile_image_digest = runner_image.rsplit("@", 1)[1]
+        if profile_image_digest != spec.runner_image_digest:
+            raise EvidencePlanConfigError(
+                "broker profile image digest mismatches RunSpec runner_image_digest",
+                code="runner_image_digest_mismatch",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+            )
+        images = [runner_image]
+        for dep in spec.environment.dependencies:
+            dep_image = _pinned_image_ref(dep.image)
+            if dep_image is None:
+                raise EvidencePlanConfigError(
+                    f"dependency {dep.name} image is not digest-pinned",
+                    code="environment_image_missing",
+                )
+            if dep_image not in images:
+                images.append(dep_image)
         snapshot = _normalize_digest_str(toolchain.get("synthetic_data_snapshot"))
         return EvidenceEnvironment(
-            images=candidates,
-            image_digest=candidates[0],
+            images=images,
+            image_digest=runner_image,
             dependencies=[dep.image for dep in spec.environment.dependencies],
             runtime=RuntimeInfo(
                 language=runtime_name,
@@ -743,6 +779,79 @@ class EvidenceRunRecorder:
             plan, instance_id=self.instance_id, permissions=self.permissions
         )
         return created
+
+    async def _ensure_failure_plan(
+        self,
+        run: RunRecord,
+        spec: RunSpec,
+        *,
+        attempt: int,
+        total: int,
+    ) -> RunEvidencePlan:
+        """Persist a strictly non-pass plan when profile resolution failed.
+
+        Requires an unsatisfiable artifact kind so ``completeness.complete`` is
+        always ``False`` and ``derive_status`` can never yield ``passed``.
+        """
+        runner_image = _pinned_image_ref(
+            f"qaas-unresolved-runner@{spec.runner_image_digest}"
+        )
+        if runner_image is None:
+            raise EvidencePlanConfigError(
+                "RunSpec runner_image_digest cannot form a pinned failure image",
+                code="environment_image_missing",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+            )
+        existing = await self._service.store.get_plan(
+            self.instance_id, run.run_id, attempt
+        )
+        if existing is not None:
+            return existing
+        environment = EvidenceEnvironment(
+            images=[runner_image],
+            image_digest=runner_image,
+            dependencies=[dep.image for dep in spec.environment.dependencies],
+            runtime=RuntimeInfo(language="python", version="unknown", browser="none"),
+            network_policy=spec.environment.resolved_egress_policy_ref,
+            data_snapshot=spec.context_manifest,
+            region=spec.environment.region,
+            resource_size=spec.environment.resource_size,
+            network_mode=spec.environment.network_isolation,
+        )
+        shard_reqs = [
+            ShardRequirement(
+                shard_id=shard_identity_parts(
+                    spec, attempt=attempt, ordinal=ordinal, total=total
+                )[2],
+                ordinal=ordinal,
+                required_artifacts=[
+                    ArtifactRequirement(
+                        artifact_type="unresolved_plan_evidence",
+                        media_types=list(REQUIRED_ARTIFACT_MEDIA_TYPES),
+                        min_count=1,
+                        max_size_bytes=self.artifact_max_bytes,
+                        required=True,
+                    )
+                ],
+            )
+            for ordinal in range(1, total + 1)
+        ]
+        failure_plan = RunEvidencePlan(
+            instance_id=self.instance_id,
+            run_id=run.run_id,
+            attempt=attempt,
+            run_spec=spec.canonical_wire_dict(),
+            run_spec_sha256=run.input_digest,
+            acceptance_profile_id=spec.acceptance_profile.profile_id,
+            acceptance_profile_version=spec.acceptance_profile.version,
+            shards=shard_reqs,
+            environment=environment,
+            retention="90d",
+            started_at=run.created_at,
+        )
+        return await self._service.create_plan(
+            failure_plan, instance_id=self.instance_id, permissions=self.permissions
+        )
 
     def _match_broker_shard(
         self,
@@ -986,10 +1095,21 @@ class EvidenceRunRecorder:
         }
         prior_result = recorded_map.get(shard_id)
         if prior_result is not None:
+            prior_artifacts = await self._service.store.list_artifacts(
+                self.instance_id, run_id=run.run_id, attempt=attempt
+            )
+            prior_quarantined = any(
+                a.shard_id == shard_id and a.status == ArtifactStatus.QUARANTINED
+                for a in prior_artifacts
+            )
             return {
                 "shard_id": shard_id,
                 "already_recorded": True,
-                "complete": prior_result.terminal_classification == ShardStatus.PASSED,
+                "complete": (
+                    prior_result.terminal_classification == ShardStatus.PASSED
+                    and prior_result.sandbox_vm_id is not None
+                    and not prior_quarantined
+                ),
             }
 
         try:
@@ -998,6 +1118,14 @@ class EvidenceRunRecorder:
                 expected_run_id=run.run_id,
                 expected_attempt=attempt,
             )
+            rest_shards: list[dict[str, Any]] | None = None
+            get_rest_shards = getattr(broker, "get_execution_shards", None)
+            if callable(get_rest_shards):
+                rest_shards = await get_rest_shards(
+                    execution_id,
+                    expected_run_id=run.run_id,
+                    expected_attempt=attempt,
+                )
         except BrokerProviderError as exc:
             raise EvidenceBridgeError(
                 str(exc),
@@ -1040,8 +1168,6 @@ class EvidenceRunRecorder:
         outcome = str(att.get("outcome") or broker_shard.get("outcome") or att_state)
         broker_cls_raw = att.get("classification") or broker_shard.get("classification")
         broker_cls = str(broker_cls_raw) if broker_cls_raw else None
-        egress_raw = att.get("egress_denials", 0)
-        egress_denials = egress_raw if type(egress_raw) is int else 0
         timed_out = bool(att.get("timed_out", False))
         exit_raw = att.get("exit_code")
         exit_code_val = exit_raw if type(exit_raw) is int else None
@@ -1056,14 +1182,9 @@ class EvidenceRunRecorder:
         railway_sandbox_id = (
             raw_attempt_sbx if isinstance(raw_attempt_sbx, str) else None
         )
-        vm_candidate = prov_sbx or raw_attempt_sbx
-        sandbox_vm_id = (
-            vm_candidate
-            if isinstance(vm_candidate, str)
-            and vm_candidate.strip()
-            and not vm_candidate.startswith("exec_")
-            else None
-        )
+        attempt_vm = _real_vm_id(raw_attempt_sbx)
+        prov_vm = _real_vm_id(prov_sbx)
+        sandbox_vm_id = prov_vm or attempt_vm
         runner_uid = provenance.get("runner_uid")
         runner_identity = (
             f"uid:{runner_uid}"
@@ -1087,6 +1208,74 @@ class EvidenceRunRecorder:
         quarantined_artifact = False
         truncated_required = False
         uploaded_verified = 0
+
+        if sandbox_vm_id is None:
+            problems.append("sandbox_vm_id_missing_or_invalid")
+        elif attempt_vm is not None and prov_vm is not None and attempt_vm != prov_vm:
+            problems.append("sandbox_vm_id_source_mismatch")
+
+        rest_attempt: dict[str, Any] | None = None
+        if rest_shards is not None:
+            rest_shard = next(
+                (
+                    s
+                    for s in rest_shards
+                    if s.get("shard_key") == broker_shard.get("shard_key")
+                    and s.get("ordinal") == ordinal
+                ),
+                None,
+            )
+            if rest_shard is None:
+                problems.append("rest_shard_missing")
+            else:
+                rest_attempt = self._attempt_record(rest_shard, exec_attempt)
+
+        egress_values: list[int] = []
+        egress_invalid = False
+        for source_att in (att, rest_attempt):
+            if source_att is None:
+                continue
+            raw_egress = source_att.get("egress_denials")
+            if type(raw_egress) is not int or raw_egress < 0:
+                egress_invalid = True
+            else:
+                egress_values.append(raw_egress)
+        egress_denials = max(egress_values, default=0)
+        if egress_invalid:
+            problems.append("egress_denials_invalid")
+        if len(set(egress_values)) > 1:
+            problems.append("egress_denials_source_mismatch")
+        if egress_denials > 0:
+            problems.append(f"egress_denials_nonzero:{egress_denials}")
+        if (
+            run.state == RunState.QUARANTINED
+            or broker_cls == ErrorClass.SECURITY_SIGNAL.value
+            or outcome == "quarantined"
+        ):
+            problems.append("security_quarantine_classification")
+
+        exec_terminal = (
+            raw_exec.get("state") == "terminal" or raw_exec.get("outcome") is not None
+        )
+        if exec_terminal and raw_exec.get("complete") is False:
+            problems.append("broker_execution_incomplete")
+        if broker_shard.get("complete") is False:
+            problems.append("broker_shard_incomplete")
+        raw_broker_shards = raw_exec.get("shards")
+        if isinstance(raw_broker_shards, list):
+            broker_ordinals = [
+                s.get("ordinal") for s in raw_broker_shards if isinstance(s, dict)
+            ]
+            broker_keys = [
+                s.get("shard_key") for s in raw_broker_shards if isinstance(s, dict)
+            ]
+            if (
+                len(raw_broker_shards) != plan_total
+                or sorted(o for o in broker_ordinals if type(o) is int)
+                != sorted(r.ordinal for r in resolved_plan.shards)
+                or len(set(broker_keys)) != len(broker_keys)
+            ):
+                problems.append("broker_shard_set_mismatch")
 
         for index, entry in enumerate(entries):
             _activity_heartbeat(
@@ -1206,6 +1395,8 @@ class EvidenceRunRecorder:
             and att_state == "passed"
             and exit_code_val == 0
             and egress_denials == 0
+            and not egress_invalid
+            and sandbox_vm_id is not None
             and not timed_out
             and not missing_evidence
             and requirements_satisfied
@@ -1294,7 +1485,21 @@ class EvidenceRunRecorder:
         if plan is not None:
             plan_total = len(plan.shards)
         else:
-            plan = await self.ensure_plan(run, spec, attempt=attempt, total=plan_total)
+            try:
+                plan = await self.ensure_plan(
+                    run, spec, attempt=attempt, total=plan_total
+                )
+            except EvidencePlanConfigError as exc:
+                if exc.error_class == ErrorClass.SECURITY_SIGNAL or local_all_passed:
+                    raise
+                logger.warning(
+                    "evidence plan unavailable for non-pass finalize run=%s code=%s",
+                    run.run_id,
+                    exc.code,
+                )
+                plan = await self._ensure_failure_plan(
+                    run, spec, attempt=attempt, total=plan_total
+                )
             plan_total = len(plan.shards)
 
         current_run_state = run_state or run.state.value
@@ -1357,18 +1562,36 @@ class EvidenceRunRecorder:
                             )
                             break
                         except EvidenceBridgeError as exc:
-                            if not exc.retryable or try_no == 2:
-                                logger.warning(
-                                    "evidence shard ingest failed run=%s shard=%s %s",
-                                    run.run_id,
-                                    sid,
-                                    exc.code,
-                                )
-                                break
-                            await asyncio.sleep(min(0.05 * (try_no + 1), 0.25))
+                            if exc.retryable and try_no < 2:
+                                await asyncio.sleep(min(0.05 * (try_no + 1), 0.25))
+                                continue
+                            if exc.retryable:
+                                raise
+                            logger.warning(
+                                "evidence shard ingest failed run=%s shard=%s %s",
+                                run.run_id,
+                                sid,
+                                exc.code,
+                            )
+                            break
                         except (asyncio.CancelledError, TemporalCancelledError):
                             raise
-                        except (EvidenceError, ValueError) as exc:
+                        except EvidenceError as exc:
+                            if exc.retryable:
+                                raise EvidenceBridgeError(
+                                    f"transient evidence ingest error ({exc.code})",
+                                    code=exc.code,
+                                    error_class=exc.error_class,
+                                    retryable=True,
+                                ) from exc
+                            logger.warning(
+                                "evidence shard ingest error run=%s shard=%s %s",
+                                run.run_id,
+                                sid,
+                                type(exc).__name__,
+                            )
+                            break
+                        except ValueError as exc:
                             logger.warning(
                                 "evidence shard ingest error run=%s shard=%s %s",
                                 run.run_id,
@@ -1377,13 +1600,13 @@ class EvidenceRunRecorder:
                             )
                             break
                         except Exception as exc:
-                            logger.warning(
-                                "evidence ingest unexpected error run=%s shard=%s %s",
-                                run.run_id,
-                                sid,
-                                type(exc).__name__,
-                            )
-                            break
+                            raise EvidenceBridgeError(
+                                "unexpected evidence ingest error "
+                                f"({type(exc).__name__})",
+                                code="evidence_ingest_transient",
+                                error_class=ErrorClass.INFRASTRUCTURE_FAILURE,
+                                retryable=True,
+                            ) from None
 
                 if (
                     ingested_summary is not None
