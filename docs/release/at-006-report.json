@@ -1,0 +1,171 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-006-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_01_auth_scope.py::test_generic_bearer_token_and_secret_redaction_on_ingress",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_01_auth_scope.py::test_source_kill_switch_blocks_new_work_without_deleting_audit_history",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_01_auth_scope.py::test_valid_and_rejected_deliveries_are_audited_without_unauthorized_workflows",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_unit_components.py::test_gateway_refuses_disabled_event_activation_agents_or_inference",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_unit_components.py::test_secret_resolvers_and_timestamp_parsers_fail_closed",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 5,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/events/test_events_at_006_01_auth_scope.py::test_generic_bearer_token_and_secret_redaction_on_ingress",
+        "tests/unit/events/test_events_at_006_01_auth_scope.py::test_source_kill_switch_blocks_new_work_without_deleting_audit_history",
+        "tests/unit/events/test_events_at_006_01_auth_scope.py::test_valid_and_rejected_deliveries_are_audited_without_unauthorized_workflows",
+        "tests/unit/events/test_events_unit_components.py::test_gateway_refuses_disabled_event_activation_agents_or_inference",
+        "tests/unit/events/test_events_unit_components.py::test_secret_resolvers_and_timestamp_parsers_fail_closed"
+      ]
+    },
+    {
+      "at_id": "AT-006-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_02_activation.py::test_pr_deployment_schedule_manual_and_cdevents_follow_same_path",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_02b_latency.py::test_webhook_acknowledgment_p95_under_synthetic_load",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_unit_components.py::test_cdevents_variants_and_unsupported_type",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_unit_components.py::test_events_telemetry_noop_and_recording",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/events/test_events_at_006_02_activation.py::test_pr_deployment_schedule_manual_and_cdevents_follow_same_path",
+        "tests/unit/events/test_events_at_006_02b_latency.py::test_webhook_acknowledgment_p95_under_synthetic_load",
+        "tests/unit/events/test_events_unit_components.py::test_cdevents_variants_and_unsupported_type",
+        "tests/unit/events/test_events_unit_components.py::test_events_telemetry_noop_and_recording"
+      ]
+    },
+    {
+      "at_id": "AT-006-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_03_dedupe_ordering.py::test_duplicates_content_hash_and_stale_revisions_across_worker_restart",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_03_dedupe_ordering.py::test_outbox_retry_reconciles_unknown_outcome_to_existing_identities",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/events/test_events_at_006_03_dedupe_ordering.py::test_duplicates_content_hash_and_stale_revisions_across_worker_restart",
+        "tests/unit/events/test_events_at_006_03_dedupe_ordering.py::test_outbox_retry_reconciles_unknown_outcome_to_existing_identities"
+      ]
+    },
+    {
+      "at_id": "AT-006-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_04_storm.py::test_hard_rate_limit_rejects_with_429_retry_after_and_full_audit",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_04_storm.py::test_incident_and_ci_storm_is_bounded_grouped_and_inspectable",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/events/test_events_at_006_04_storm.py::test_hard_rate_limit_rejects_with_429_retry_after_and_full_audit",
+        "tests/unit/events/test_events_at_006_04_storm.py::test_incident_and_ci_storm_is_bounded_grouped_and_inspectable"
+      ]
+    },
+    {
+      "at_id": "AT-006-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_05_dlq_replay.py::test_dead_letter_corrected_policy_replay_preserves_audit_without_duplicates",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_unit_components.py::test_outbox_permanent_and_exhausted_transient_failures_dead_letter_redacted",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/events/test_events_at_006_05_dlq_replay.py::test_dead_letter_corrected_policy_replay_preserves_audit_without_duplicates",
+        "tests/unit/events/test_events_unit_components.py::test_outbox_permanent_and_exhausted_transient_failures_dead_letter_redacted"
+      ]
+    },
+    {
+      "at_id": "AT-006-06",
+      "cases": [
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_06_polling.py::test_interrupted_polling_resumes_without_gaps_or_duplicate_effects",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_at_006_06_polling.py::test_polling_envelope_matches_webhook_policy_path",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/events/test_events_unit_components.py::test_poll_checkpoint_optimistic_version_conflict",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 3,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/events/test_events_at_006_06_polling.py::test_interrupted_polling_resumes_without_gaps_or_duplicate_effects",
+        "tests/unit/events/test_events_at_006_06_polling.py::test_polling_envelope_matches_webhook_policy_path",
+        "tests/unit/events/test_events_unit_components.py::test_poll_checkpoint_optimistic_version_conflict"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 6,
+    "skipped": 0,
+    "total": 6
+  }
+}
