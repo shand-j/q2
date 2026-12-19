@@ -199,6 +199,9 @@ export interface ArtifactManifestEntry {
   size_bytes: number;
   sha256: string;
   truncated: boolean;
+  download_path?: string;
+  staged_sha256?: string;
+  staged_size_bytes?: number;
 }
 
 export interface SandboxProvenance {

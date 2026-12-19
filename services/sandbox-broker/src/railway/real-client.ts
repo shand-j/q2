@@ -2,6 +2,7 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { NetworkIsolation } from "../contracts.js";
+import { redactSensitive } from "../errors.js";
 import {
   ExecInterruptedError,
   ExecNotStartedError,
@@ -46,6 +47,37 @@ const SESSION_FIELDS = `
   command
   createdAt
 `;
+
+export const RAILWAY_GRAPHQL_DOCUMENTS = Object.freeze({
+  projectToken: "query RailwayProjectToken { projectToken { projectId environmentId } }",
+  generateShellToken: `mutation RailwayGenerateShellToken($input: ShellTokenInput!) {
+  generateShellToken(input: $input)
+}`,
+  sandboxCreate: `mutation RailwaySandboxCreate($input: SandboxCreateInput!) {
+  sandboxCreate(input: $input) { ${SANDBOX_FIELDS} }
+}`,
+  sandboxGet: `query RailwaySandbox($id: String!, $environmentId: String!) {
+  sandbox(id: $id, environmentId: $environmentId) { ${SANDBOX_FIELDS} }
+}`,
+  sandboxList: `query RailwaySandboxes($environmentId: String!, $first: Int, $after: String) {
+  sandboxes(environmentId: $environmentId, first: $first, after: $after) {
+    edges { node { ${SANDBOX_FIELDS} } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`,
+  sandboxDestroy: `mutation RailwaySandboxDestroy($id: String!, $environmentId: String!) {
+  sandboxDestroy(id: $id, environmentId: $environmentId) { id status environmentId }
+}`,
+  sandboxHeartbeat: `mutation RailwaySandboxHeartbeat($id: String!, $environmentId: String!) {
+  sandboxHeartbeat(id: $id, environmentId: $environmentId) { ${SANDBOX_FIELDS} }
+}`,
+  sandboxSessions: `query RailwaySandboxSessions($environmentId: String!, $id: String!, $after: String) {
+  sandboxSessions(environmentId: $environmentId, id: $id, after: $after) {
+    edges { node { ${SESSION_FIELDS} } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`,
+});
 
 export interface RealRailwayClientOptions {
   token?: string;
@@ -95,6 +127,7 @@ interface PendingHandshake {
   retryAfter?: string;
 }
 
+const BROKER_USER_AGENT = "qaas-sandbox-broker/1.0 (railway-sdk/3.22.1)";
 const SHELL_SUBPROTOCOL = "railway-shell";
 const STDOUT_FRAME = 0x01;
 const STDERR_FRAME = 0x03;
@@ -175,7 +208,7 @@ export class RealRailwayClient implements SandboxClient {
     }
     this.#environmentPromise ??= (async () => {
       const data = await this.#graphql<{ projectToken?: { environmentId?: string } | null }>(
-        "query RailwayProjectToken { projectToken { projectId environmentId } }",
+        RAILWAY_GRAPHQL_DOCUMENTS.projectToken,
         {},
       );
       const envId = data.projectToken?.environmentId;
@@ -217,7 +250,10 @@ export class RealRailwayClient implements SandboxClient {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${this.#token}`,
+            "user-agent": BROKER_USER_AGENT,
+            ...(this.#authType === "project-token"
+              ? { "project-access-token": this.#token }
+              : { authorization: `Bearer ${this.#token}` }),
           },
           body: JSON.stringify({ query, variables }),
           signal: fetchSignal ?? null,
@@ -228,9 +264,11 @@ export class RealRailwayClient implements SandboxClient {
       if (options?.signal?.aborted) {
         throw options.signal.reason instanceof Error
           ? options.signal.reason
-          : new RailwayConnectionError("Railway GraphQL request aborted", { cause: error });
+          : new RailwayConnectionError("Railway GraphQL request aborted");
       }
-      throw new RailwayConnectionError("Railway GraphQL transport failed", { cause: error });
+      const cause = error instanceof Error ? new Error(this.#redactSecrets(error.message)) : undefined;
+      if (cause) cause.name = error instanceof Error ? error.name : "Error";
+      throw new RailwayConnectionError("Railway GraphQL transport failed", cause ? { cause } : undefined);
     }
     if (response.status === 429) {
       throw new RailwayRateLimitError("Railway GraphQL rate limited", {
@@ -251,9 +289,13 @@ export class RealRailwayClient implements SandboxClient {
     }
     if (!response.ok || (payload.errors && payload.errors.length > 0) || !payload.data) {
       const message = payload.errors?.map((e) => e.message ?? "unknown").join("; ") || `HTTP ${response.status}`;
-      throw new RailwayGraphQLError(`Railway GraphQL error: ${message}`, response.status);
+      throw new RailwayGraphQLError(`Railway GraphQL error: ${this.#redactSecrets(message)}`, response.status);
     }
     return payload.data;
+  }
+
+  #redactSecrets(text: string): string {
+    return redactSensitive(text).split(this.#token).join("[REDACTED]");
   }
 
   async #withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -292,9 +334,7 @@ export class RealRailwayClient implements SandboxClient {
       throw signal.reason instanceof Error ? signal.reason : new Error("Shell token mint aborted");
     }
     const data = await this.#graphql<{ generateShellToken?: string }>(
-      `mutation RailwayGenerateShellToken($input: ShellTokenInput!) {
-        generateShellToken(input: $input)
-      }`,
+      RAILWAY_GRAPHQL_DOCUMENTS.generateShellToken,
       { input: { environmentId, instanceId: sandboxId, kind: "sandbox", scope } },
       { ...(signal ? { signal } : {}), timeoutMs: this.#filesTimeoutMs },
     );
@@ -339,9 +379,7 @@ export class RealRailwayClient implements SandboxClient {
     };
     if (options.region) input["region"] = options.region;
     const data = await this.#graphql<{ sandboxCreate: RawSandbox }>(
-      `mutation RailwaySandboxCreate($input: SandboxCreateInput!) {
-        sandboxCreate(input: $input) { ${SANDBOX_FIELDS} }
-      }`,
+      RAILWAY_GRAPHQL_DOCUMENTS.sandboxCreate,
       { input },
       {
         ...(options.signal ? { signal: options.signal } : {}),
@@ -387,9 +425,7 @@ export class RealRailwayClient implements SandboxClient {
   async _getRaw(id: string): Promise<RawSandbox | null> {
     const environmentId = await this.#resolveEnvironmentId();
     const data = await this.#graphql<{ sandbox: RawSandbox | null }>(
-      `query RailwaySandbox($id: String!, $environmentId: String!) {
-        sandbox(id: $id, environmentId: $environmentId) { ${SANDBOX_FIELDS} }
-      }`,
+      RAILWAY_GRAPHQL_DOCUMENTS.sandboxGet,
       { id, environmentId },
     );
     return data.sandbox;
@@ -412,12 +448,7 @@ export class RealRailwayClient implements SandboxClient {
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
       };
     }>(
-      `query RailwaySandboxes($environmentId: String!, $first: Int, $after: String) {
-        sandboxes(environmentId: $environmentId, first: $first, after: $after) {
-          edges { node { ${SANDBOX_FIELDS} } }
-          pageInfo { hasNextPage endCursor }
-        }
-      }`,
+      RAILWAY_GRAPHQL_DOCUMENTS.sandboxList,
       { environmentId, first, ...(options.after ? { after: options.after } : {}) },
     );
     return {
@@ -485,20 +516,19 @@ export class RealRailwayClient implements SandboxClient {
 
   async _destroy(id: string): Promise<void> {
     const environmentId = await this.#resolveEnvironmentId();
-    await this.#graphql(
-      `mutation RailwaySandboxDestroy($id: String!, $environmentId: String!) {
-        sandboxDestroy(id: $id, environmentId: $environmentId)
-      }`,
+    const data = await this.#graphql<{
+      sandboxDestroy?: { id?: string; status?: string; environmentId?: string } | null;
+    }>(
+      RAILWAY_GRAPHQL_DOCUMENTS.sandboxDestroy,
       { id, environmentId },
     );
+    if (!data.sandboxDestroy) throw new SandboxNotFoundError(id);
   }
 
   async _heartbeat(id: string): Promise<RawSandbox> {
     const environmentId = await this.#resolveEnvironmentId();
     const data = await this.#graphql<{ sandboxHeartbeat: RawSandbox | null }>(
-      `mutation RailwaySandboxHeartbeat($id: String!, $environmentId: String!) {
-        sandboxHeartbeat(id: $id, environmentId: $environmentId) { ${SANDBOX_FIELDS} }
-      }`,
+      RAILWAY_GRAPHQL_DOCUMENTS.sandboxHeartbeat,
       { id, environmentId },
     );
     if (!data.sandboxHeartbeat) throw new SandboxNotFoundError(id);
@@ -516,12 +546,7 @@ export class RealRailwayClient implements SandboxClient {
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
         } | null;
       } = await this.#graphql(
-        `query RailwaySandboxSessions($environmentId: String!, $id: String!, $after: String) {
-          sandboxSessions(environmentId: $environmentId, id: $id, after: $after) {
-            edges { node { ${SESSION_FIELDS} } }
-            pageInfo { hasNextPage endCursor }
-          }
-        }`,
+        RAILWAY_GRAPHQL_DOCUMENTS.sandboxSessions,
         { environmentId, id, ...(after ? { after } : {}) },
       );
       if (!data.sandboxSessions) return null;
@@ -672,7 +697,15 @@ class RealSandboxHandle implements SandboxHandleLike {
   }
 
   async destroy(): Promise<void> {
-    await this.#client._destroy(this.id);
+    try {
+      await this.#client._destroy(this.id);
+    } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        this.#info = { ...this.#info, status: "DESTROYED" };
+        return;
+      }
+      throw error;
+    }
     const startedAt = Date.now();
     const timeoutMs = this.#client.destroyTimeoutMs;
     for (;;) {

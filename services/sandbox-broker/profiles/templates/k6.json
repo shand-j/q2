@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "k6",
+  "version": "1.0.0",
+  "workload": "k6",
+  "image": "ghcr.io/grafana/k6:0.54.0@sha256:1f40432b1cbe7234e977f96c362c9bc550a2d2b583d014dd8669fe40d3e9e755",
+  "command_template_id": "k6-smoke-v1",
+  "command_templates": {
+    "k6-smoke-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "/bin/sh",
+        "-c",
+        "printf '%s\\n' 'import { check } from \"k6\";' 'export default function () { check(\"ok\", function (v) { return v === \"ok\"; }); }' 'export function handleSummary(data) { return { \"${summary_path}\": JSON.stringify({ metrics: data.metrics }) }; }' > /qaas/scratch/k6-smoke.js && exec k6 run --vus ${vus} --duration ${duration_sec}s /qaas/scratch/k6-smoke.js"
+      ],
+      "env": {
+        "HOME": "/qaas/scratch",
+        "K6_NO_COLOR": "1",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8"
+      }
+    }
+  },
+  "parameters": {
+    "summary_path": {
+      "type": "path",
+      "required": false,
+      "default": "/qaas/out/k6-summary.json",
+      "pattern": "^/qaas/out/[A-Za-z0-9_][A-Za-z0-9_./-]{0,180}\\.json$"
+    },
+    "vus": {
+      "type": "integer",
+      "required": false,
+      "default": 1,
+      "min": 1,
+      "max": 50
+    },
+    "duration_sec": {
+      "type": "integer",
+      "required": false,
+      "default": 5,
+      "min": 1,
+      "max": 120
+    },
+    "segment_start": {
+      "type": "string",
+      "required": false,
+      "default": "0/1",
+      "pattern": "^[0-9]+/[0-9]+$"
+    },
+    "segment_end": {
+      "type": "string",
+      "required": false,
+      "default": "1/1",
+      "pattern": "^[0-9]+/[0-9]+$"
+    }
+  },
+  "resources": {
+    "cpu": 1,
+    "memoryGB": 2,
+    "resource_size": "small"
+  },
+  "timeout_sec": 300,
+  "max_output_bytes": 1048576,
+  "network_policy_ref": "netpol-k6-v1",
+  "network_isolation": "ISOLATED",
+  "allow_private_network": false,
+  "egress_destinations": [],
+  "isolation_profile": "railway-sandbox-vm-isolated-v1",
+  "required_evidence": [
+    "result_json",
+    "k6_summary",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": {
+    "kind": "k6",
+    "max_instances": 4,
+    "max_vus_per_instance": 50,
+    "max_rps_per_instance": 500
+  },
+  "toolchain": {
+    "browser_version": null,
+    "driver_version": null,
+    "dependency_lock_digest": null,
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": null,
+    "runtime": "k6",
+    "runtime_version": "0.54.0"
+  },
+  "ceilings": {
+    "browsers": 0,
+    "load_generators": 4,
+    "fuzzers": 0,
+    "targets": 0,
+    "max_vus": 200,
+    "max_rps": 2000
+  }
+}

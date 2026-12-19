@@ -55,6 +55,13 @@ import {
   type MergedPlaywrightReport,
 } from "./reports.js";
 import { RealRailwayClient } from "./railway/real-client.js";
+import {
+  StagedArtifactManager,
+  type OpenedStagedArtifact,
+  type StagedSpaceReservation,
+  type StagedStatFsFn,
+  type StagedTempFile,
+} from "./staged-artifacts.js";
 import { FileStateStore, StateStore } from "./store.js";
 
 const RECOVERABLE_STATES = new Set<ShardAttemptRecord["state"]>([
@@ -165,6 +172,7 @@ export class BrokerService {
   readonly config: BrokerConfig;
   readonly client: SandboxClient;
   readonly store: StateStore;
+  readonly #staged: StagedArtifactManager;
   readonly policyContext: PolicyContext;
   readonly capacity: CapacityController;
   readonly credentials: TaskCredentialBroker;
@@ -198,6 +206,7 @@ export class BrokerService {
     store: StateStore;
     client?: SandboxClient;
     credentials?: TaskCredentialBroker;
+    stagedStatFs?: StagedStatFsFn;
     logger?: (event: Record<string, unknown>) => void;
   }) {
     this.config = options.config;
@@ -253,12 +262,18 @@ export class BrokerService {
       maxFuzzers: options.config.maxFuzzers,
       maxTargetConcurrency: options.config.maxTargetConcurrency,
     });
+    this.#staged = new StagedArtifactManager({
+      store: this.store,
+      config: this.config,
+      ...(options.stagedStatFs ? { statfs: options.stagedStatFs } : {}),
+    });
     this.#logger = options.logger ?? (() => undefined);
   }
 
   async init(): Promise<void> {
     if (this.#initialized) return;
     await this.store.init();
+    await this.#staged.init();
     this.#initialized = true;
     const interrupted: Array<{ executionId: string; shardKey: string }> = [];
     for (const execution of await this.store.listExecutions()) {
@@ -372,6 +387,7 @@ export class BrokerService {
     this.#activeHandles.clear();
     this.#reattachControllers.clear();
     this.capacity.releaseAll();
+    await this.#staged.close();
     this.#storeClosed = true;
     await this.store.close();
   }
@@ -630,6 +646,17 @@ export class BrokerService {
   async listShards(id: string): Promise<ShardRecord[]> {
     const record = await this.getExecution(id);
     return record.shards;
+  }
+
+  async openStagedArtifactForDownload(executionId: string, bareHex: string): Promise<OpenedStagedArtifact> {
+    if (!executionId || executionId.trim().length === 0) {
+      throw new BrokerError("VALIDATION_FAILED", "executionId must be non-empty");
+    }
+    if (!/^[0-9a-f]{64}$/.test(bareHex)) {
+      throw new BrokerError("VALIDATION_FAILED", "Artifact hash segment must be 64 lowercase hex characters");
+    }
+    await this.getExecution(executionId);
+    return this.#staged.openVerified(executionId, bareHex);
   }
 
   async getRunReport(id: string): Promise<RunReport> {
@@ -2033,7 +2060,11 @@ export class BrokerService {
     const artifacts: ArtifactManifestEntry[] = [];
     const missing: string[] = [];
     if (profile) {
-      await this.#collectArtifacts(sandbox, {}, profile.required_evidence, artifacts, missing);
+      try {
+        await this.#collectArtifacts(executionId, sandbox, {}, profile.required_evidence, artifacts, missing);
+      } catch {
+        missing.push("artifact_staging");
+      }
     }
     await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
       state: "cancelled",
@@ -2175,6 +2206,19 @@ export class BrokerService {
       await this.#markSandboxDestroyedById(sandbox.id);
       await this.#log(executionId, shardKey, attemptNumber, "broker", `sandbox ${sandbox.id} destroyed`);
     } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        if (this.#storeClosed) return;
+        this.metrics.sandboxes_destroyed_total += 1;
+        await this.#markSandboxDestroyedById(sandbox.id);
+        await this.#log(
+          executionId,
+          shardKey,
+          attemptNumber,
+          "broker",
+          `sandbox ${sandbox.id} already absent; confirmed destroyed`,
+        );
+        return;
+      }
       this.#logger({
         level: "error",
         event: "sandbox_destroy_failed",
@@ -2321,29 +2365,48 @@ export class BrokerService {
   }
 
   async #readEgressDenials(sandbox: SandboxHandleLike): Promise<number> {
+    // Raw sandbox.exec runs as uid 0 (PR #46 live verification); never route through the uid-10001 launcher.
+    // Runner-writable egress-denials.json is never read here (root staging copies untrusted content).
+    let probe: ExecResult;
     try {
-      const raw = await this.#readEvidenceText(sandbox, "egress-denials.json", MAX_SMALL_JSON_BYTES);
-      const parsed = JSON.parse(raw) as { count?: unknown };
-      if (typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count >= 0) {
-        return parsed.count;
-      }
-    } catch {
-      // fall back to firewall probe
-    }
-    try {
-      const probe = await sandbox.exec(buildEgressDenialProbeCommand(), {
+      probe = await sandbox.exec(buildEgressDenialProbeCommand(), {
         cwd: "/",
         timeoutSec: 10,
         maxOutputBytes: 4096,
         captureOutput: true,
         ephemeral: true,
       });
-      const firstLine = probe.stdout.trim().split("\n")[0] ?? "0";
-      const count = Number(firstLine);
-      return Number.isInteger(count) && count >= 0 ? count : 0;
-    } catch {
-      return 0;
+    } catch (error) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial probe did not complete",
+        { retryable: true, cause: error },
+      );
     }
+    if (probe.exitCode !== 0 || probe.timedOut || probe.truncated) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial probe failed or timed out",
+        { retryable: true },
+      );
+    }
+    const trimmed = probe.stdout.trim();
+    if (!/^[0-9]+$/.test(trimmed)) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial probe did not return a single integer line",
+        { retryable: true },
+      );
+    }
+    const count = Number(trimmed);
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial count is outside the safe integer range",
+        { retryable: true },
+      );
+    }
+    return count;
   }
 
   async #finalizeFromSandbox(
@@ -2390,8 +2453,20 @@ export class BrokerService {
     if (!resultJson) {
       missingEvidence.push("result_json");
     }
-    const egressDenials = await this.#readEgressDenials(sandbox);
-    await this.#collectArtifacts(sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
+    let egressDenials = 0;
+    let egressTelemetryError: string | null = null;
+    try {
+      egressDenials = await this.#readEgressDenials(sandbox);
+    } catch (error) {
+      egressTelemetryError = safeErrorMessage(error);
+    }
+    let stagingError: string | null = null;
+    try {
+      await this.#collectArtifacts(executionId, sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
+    } catch (error) {
+      stagingError = safeErrorMessage(error);
+      missingEvidence.push("artifact_staging");
+    }
     for (const [kind, relPath] of [
       ["playwright_json", "playwright-results.json"],
       ["k6_summary", toEvidenceRel(String(shard.parameters["summary_path"] ?? "/qaas/out/k6-summary.json"))],
@@ -2520,6 +2595,32 @@ export class BrokerService {
       return;
     }
 
+    if (egressTelemetryError !== null) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "infrastructure_failed",
+        outcome: "infrastructure_failed",
+        classification: "infrastructure_failure",
+        error_code: "INFRASTRUCTURE_FAILURE",
+        message: `Egress denial telemetry failed closed; refusing pass classification: ${egressTelemetryError}`.slice(0, 480),
+        retryable: true,
+      });
+      return;
+    }
+
+    if (stagingError !== null) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "infrastructure_failed",
+        outcome: "infrastructure_failed",
+        classification: "infrastructure_failure",
+        error_code: "INFRASTRUCTURE_FAILURE",
+        message: `Artifact staging failed closed: ${stagingError}`.slice(0, 480),
+        retryable: true,
+      });
+      return;
+    }
+
     if (result.timedOut) {
       await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
         ...commonPatch,
@@ -2597,6 +2698,7 @@ export class BrokerService {
   }
 
   async #collectArtifacts(
+    executionId: string,
     sandbox: SandboxHandleLike,
     parameters: Record<string, string | number | boolean>,
     requiredEvidence: string[],
@@ -2616,9 +2718,9 @@ export class BrokerService {
     const recordFile = async (kind: string, relOrAbs: string): Promise<boolean> => {
       if (seen.has(`${kind}:${relOrAbs}`)) return true;
       seen.add(`${kind}:${relOrAbs}`);
+      let resolved: string;
+      let stat: SandboxFileEntry;
       try {
-        let resolved: string;
-        let stat: SandboxFileEntry;
         if (relOrAbs === "/etc/qaas/egress-proof.json") {
           resolved = relOrAbs;
           stat = await sandbox.statFile(resolved);
@@ -2629,6 +2731,22 @@ export class BrokerService {
           stat = await sandbox.statFile(resolved);
           this.#assertRegularEvidence(stat);
         }
+      } catch {
+        return false;
+      }
+
+      const plannedBytes =
+        Number.isSafeInteger(stat.size) && stat.size >= 0
+          ? Math.min(stat.size, this.config.artifactMaxBytes)
+          : this.config.artifactMaxBytes;
+      let reservation: StagedSpaceReservation | null = null;
+      let temp: StagedTempFile | null = null;
+      let committed = false;
+      try {
+        reservation = await this.#staged.acquireReservation(plannedBytes);
+        const activeReservation = reservation;
+        temp = await this.#staged.createTempFile();
+        const activeTemp = temp;
         const stream = await sandbox.readFileStream(resolved, { maxBytes: this.config.artifactMaxBytes });
         const reader = stream.getReader();
         const hash = createHash("sha256");
@@ -2638,40 +2756,77 @@ export class BrokerService {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            if (!value) continue;
+            if (!value || value.byteLength === 0) continue;
             if (size + value.byteLength > this.config.artifactMaxBytes) {
               const remaining = this.config.artifactMaxBytes - size;
               if (remaining > 0) {
-                hash.update(value.subarray(0, remaining));
+                const slice = value.subarray(0, remaining);
+                await activeTemp.write(slice);
+                hash.update(slice);
                 size += remaining;
               }
               truncated = true;
-              await reader.cancel();
+              await reader.cancel().catch(() => undefined);
               break;
             }
+            await activeTemp.write(value);
             hash.update(value);
             size += value.byteLength;
           }
+        } catch (error) {
+          await reader.cancel().catch(() => undefined);
+          throw error;
         } finally {
           reader.releaseLock();
         }
+        await temp.finish();
         const afterStat = await sandbox.statFile(resolved);
         this.#assertRegularEvidence(afterStat);
         if (afterStat.size !== stat.size || afterStat.modTime !== stat.modTime) {
           throw new BrokerError("POLICY_REJECTED", "Evidence changed between stat and stream read");
         }
+        if (!truncated && size !== afterStat.size) {
+          throw new BrokerError("POLICY_REJECTED", "Staged artifact byte length mismatch");
+        }
+        const stagedHex = hash.digest("hex");
+        const stagedSha256 = `sha256:${stagedHex}`;
+        const { downloadPath } = await this.#staged.commitTempFile({
+          tmpPath: temp.path,
+          executionId,
+          bareHex: stagedHex,
+          stagedSha256,
+          stagedSizeBytes: size,
+          reservationId: activeReservation.id,
+        });
+        committed = true;
         artifacts.push({
           name: resolved.split("/").pop() ?? resolved,
           evidence_kind: kind,
           path: resolved,
           media_type: mediaTypeFor(resolved),
           size_bytes: truncated ? stat.size : size,
-          sha256: `sha256:${hash.digest("hex")}`,
+          sha256: stagedSha256,
           truncated,
+          download_path: downloadPath,
+          staged_sha256: stagedSha256,
+          staged_size_bytes: size,
         });
         return true;
-      } catch {
+      } catch (error) {
+        if (temp && !committed) {
+          await temp.discard().catch(() => undefined);
+        }
+        if (
+          error instanceof BrokerError &&
+          (error.code === "STATE_UNAVAILABLE" || error.code === "INFRASTRUCTURE_FAILURE")
+        ) {
+          throw error;
+        }
         return false;
+      } finally {
+        if (reservation) {
+          await reservation.release().catch(() => undefined);
+        }
       }
     };
 

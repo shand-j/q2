@@ -17,11 +17,21 @@ import { BrokerError } from "./errors.js";
 
 export const STATE_SCHEMA_VERSION = "1.1.0";
 
+export interface StagedArtifactRecord {
+  execution_id: string;
+  bare_sha256: string;
+  relative_path: string;
+  staged_sha256: string;
+  staged_size_bytes: number;
+  created_at: string;
+}
+
 export interface PersistedSnapshot {
   schema_version: typeof STATE_SCHEMA_VERSION;
   executions: ExecutionRecord[];
   run_idempotency: Record<string, string>;
   logs: Record<string, LogChunk[]>;
+  staged_artifacts?: Record<string, Record<string, StagedArtifactRecord>>;
 }
 
 function emptySnapshot(): PersistedSnapshot {
@@ -210,6 +220,67 @@ export class StateStore {
           (query.afterSequence === undefined || entry.sequence > query.afterSequence),
       );
       return filtered.slice(-rawLimit);
+    });
+  }
+
+  listStagedArtifacts(): Promise<StagedArtifactRecord[]> {
+    return this.read((snap) => {
+      const out: StagedArtifactRecord[] = [];
+      for (const bySha of Object.values(snap.staged_artifacts ?? {})) {
+        for (const record of Object.values(bySha)) {
+          out.push(record);
+        }
+      }
+      return out;
+    });
+  }
+
+  getStagedArtifact(executionId: string, bareSha256: string): Promise<StagedArtifactRecord | undefined> {
+    return this.read((snap) => {
+      if (!snap.staged_artifacts || !Object.hasOwn(snap.staged_artifacts, executionId)) return undefined;
+      const bySha = snap.staged_artifacts[executionId];
+      if (!bySha || !Object.hasOwn(bySha, bareSha256)) return undefined;
+      return bySha[bareSha256];
+    });
+  }
+
+  putStagedArtifact(record: StagedArtifactRecord): Promise<void> {
+    return this.mutate((draft) => {
+      const all = (draft.staged_artifacts ??= {});
+      let bySha = Object.hasOwn(all, record.execution_id) ? all[record.execution_id] : undefined;
+      if (!bySha) {
+        bySha = {};
+        Object.defineProperty(all, record.execution_id, {
+          value: bySha,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      bySha[record.bare_sha256] = { ...record };
+    });
+  }
+
+  removeStagedArtifactsWhere(
+    shouldRemove: (record: StagedArtifactRecord) => boolean,
+  ): Promise<StagedArtifactRecord[]> {
+    return this.mutate((draft) => {
+      const removed: StagedArtifactRecord[] = [];
+      const all = draft.staged_artifacts;
+      if (!all) return removed;
+      for (const [execId, bySha] of Object.entries(all)) {
+        if (!bySha || typeof bySha !== "object") continue;
+        for (const [bareSha, record] of Object.entries(bySha)) {
+          if (shouldRemove({ ...record })) {
+            removed.push({ ...record });
+            delete bySha[bareSha];
+          }
+        }
+        if (Object.keys(bySha).length === 0) {
+          delete all[execId];
+        }
+      }
+      return removed;
     });
   }
 }
@@ -793,10 +864,59 @@ export function validatePersistedSnapshot(raw: unknown): PersistedSnapshot {
       }
     }
   }
+  let stagedArtifacts: Record<string, Record<string, StagedArtifactRecord>> | undefined;
+  if (doc.staged_artifacts !== undefined) {
+    if (
+      typeof doc.staged_artifacts !== "object" ||
+      doc.staged_artifacts === null ||
+      Array.isArray(doc.staged_artifacts)
+    ) {
+      throw new BrokerError("STATE_UNAVAILABLE", "Persisted state contains malformed staged artifact records");
+    }
+    stagedArtifacts = {};
+    for (const [execId, bySha] of Object.entries(doc.staged_artifacts)) {
+      if (!execId || typeof bySha !== "object" || bySha === null || Array.isArray(bySha)) {
+        throw new BrokerError("STATE_UNAVAILABLE", "Persisted state contains malformed staged artifact records");
+      }
+      const normalizedBySha: Record<string, StagedArtifactRecord> = {};
+      for (const [bareSha, rec] of Object.entries(bySha)) {
+        if (
+          !/^[0-9a-f]{64}$/.test(bareSha) ||
+          !rec ||
+          typeof rec !== "object" ||
+          rec.execution_id !== execId ||
+          rec.bare_sha256 !== bareSha ||
+          typeof rec.relative_path !== "string" ||
+          !/^[0-9a-f]{64}\.bin$/.test(rec.relative_path) ||
+          typeof rec.staged_sha256 !== "string" ||
+          !/^sha256:[0-9a-f]{64}$/.test(rec.staged_sha256) ||
+          !Number.isSafeInteger(rec.staged_size_bytes) ||
+          rec.staged_size_bytes < 0 ||
+          typeof rec.created_at !== "string" ||
+          !Number.isFinite(Date.parse(rec.created_at))
+        ) {
+          throw new BrokerError("STATE_UNAVAILABLE", "Persisted state contains a malformed staged artifact record");
+        }
+        Object.defineProperty(normalizedBySha, bareSha, {
+          value: { ...rec },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      Object.defineProperty(stagedArtifacts, execId, {
+        value: normalizedBySha,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
   return {
     schema_version: STATE_SCHEMA_VERSION,
     executions: doc.executions,
     run_idempotency: doc.run_idempotency,
     logs: doc.logs,
+    ...(stagedArtifacts ? { staged_artifacts: stagedArtifacts } : {}),
   };
 }

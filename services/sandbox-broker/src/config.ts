@@ -56,6 +56,9 @@ export interface BrokerConfig {
   destroyTimeoutMs: number;
   filesTimeoutMs: number;
   artifactMaxBytes: number;
+  stagedMaxTotalBytes: number;
+  stagedMinFreeBytes: number;
+  stagedRetentionSec: number;
   logMaxChunks: number;
   fakeScenarios?: FakeScenario[];
 }
@@ -373,6 +376,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     destroyTimeoutMs: parseIntEnv(env, "BROKER_DESTROY_TIMEOUT_MS", 15000, 500, 120000),
     filesTimeoutMs: parseIntEnv(env, "BROKER_FILES_TIMEOUT_MS", 30000, 500, 300000),
     artifactMaxBytes: parseIntEnv(env, "BROKER_ARTIFACT_MAX_BYTES", 64 * 1024 * 1024, 1024, 1024 * 1024 * 1024),
+    stagedMaxTotalBytes: parseIntEnv(env, "BROKER_STAGED_MAX_TOTAL_BYTES", 268435456, 1, 1024 * 1024 * 1024 * 1024),
+    stagedMinFreeBytes: parseIntEnv(env, "BROKER_STAGED_MIN_FREE_BYTES", 67108864, 1048576, 1024 * 1024 * 1024 * 1024),
+    stagedRetentionSec: parseIntEnv(env, "BROKER_STAGED_RETENTION_SEC", 86400, 1, 30 * 24 * 3600),
     logMaxChunks: parseIntEnv(env, "BROKER_LOG_MAX_CHUNKS", 4000, 16, 100000),
     ...(isFakeMode && !productionMode && env["BROKER_FAKE_SCENARIOS_JSON"]
       ? { fakeScenarios: parseFakeScenarios(env["BROKER_FAKE_SCENARIOS_JSON"]) }
