@@ -531,8 +531,31 @@ qualification previously performed on `fix/railway-spike-live-remediation`
      credential-revocation await.
    - Reattach controllers are linked to the active shard controller signal when
      an active handle exists and are aborted by `cancelExecution()` (by
-     `(executionId)` lookup) and `close()`, and reattach passes bounded
-     `timeoutSec` so reattach cannot hang `reconcileShard` indefinitely.
+     `(executionId)` lookup) and `close()`. Reattach `timeoutSec` is derived from
+     the **remaining durable runner/execution budget** —
+     `max(5s, ceil(min(attempt.started_at + profile.timeout_sec, execution.deadline_at) - now))` —
+     rather than a flat 180s cap, and reattach `idleTimeoutMs` is
+     `max(reattachTimeoutSec * 1000, 120s)` so a quiet, healthy long-running
+     Playwright/k6 suite within its runner deadline is never prematurely killed
+     (`R4-B1`). If the reattach deadline does fire, `finally` destroys the VM
+     and the rejection (`ExecInterruptedError` with `timedOut: true`) classifies
+     retryable **`infrastructure_failed`** (`timed_out: true`), matching
+     `#executeShard` and permitting linked `attempt + 1`. As a final invariant,
+     whenever `#reconcileShardPinned`'s `finally` successfully destroys the VM
+     (`provenance.destroyed === true`) on a non-cancelled attempt that would
+     otherwise remain `unknown` (for example a transient socket drop during
+     reattach), the attempt transitions to retryable `infrastructure_failed` —
+     a broker-destroyed VM is never left stranded in non-retryable `unknown`.
+   - **Post-exit finalization linearization (`NB-R4-A`):** once the runner
+     process has exited and passed the post-exec `#throwIfCancelled` check,
+     `#finalizeFromSandbox` is the commit point for the completed workload's
+     result. A `cancelExecution` arriving while `#finalizeFromSandbox` is
+     hashing/reading staged evidence records `cancellation_requested: true` (and
+     revokes credentials / destroys the VM on teardown) but does **not**
+     retroactively convert an already-completed `passed`/`failed` outcome to
+     `cancelled`. Callers — including the PRD-003 Temporal HTTP bridge (#44) —
+     must treat terminal `succeeded`/`failed` as authoritative even when
+     `cancellation_requested` was set during post-exit finalization.
 2. **Real-client abort ordering, start deadlines, and close drain (RB-1 / R2-4 / R2-8):**
    - `#graphql` passes a composed `AbortSignal` (caller signal combined with
      `AbortSignal.timeout`, default `graphqlTimeoutMs` = `filesTimeoutMs` 30s)
@@ -727,7 +750,7 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   cannot overwrite, no silent log loss, no leaked orphan VMs, and no false
   `passed` or false `failed`/`cancelled` classifications after cancellation.
 - Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all
-  100 TypeScript broker tests and the Python SPI/startup/regression tests run
+  104 TypeScript broker tests and the Python SPI/startup/regression tests run
   offline in seconds.
 
 ### Negative / Trade-offs
@@ -752,9 +775,10 @@ qualification previously performed on `fix/railway-spike-live-remediation`
 ## Verification
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (100/100 passing: 53 prior broker
+- `npm --workspace @qaas/sandbox-broker test` (104/104 passing: 53 prior broker
   tests + 47 round-4 regression tests across `remediation-r4.test.ts` and
-  `real-client-r4.test.ts`, exercising real-client mock WS/abort frames,
+  `real-client-r4.test.ts`, plus 4 round-5 reattach regression tests in
+  `remediation-r5.test.ts`, exercising real-client mock WS/abort frames,
   label-less open intents, concurrent single-flight reconcile, loopback nft
   rendering/classification, fd-pinned `stage_file` shell tests, and ZIP bombs).
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`

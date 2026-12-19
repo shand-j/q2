@@ -216,7 +216,14 @@ attestation, the broker enforces a channel-trust boundary:
   `capacity.releaseAll()` (no leaked capacity leases even when a `create()`
   promise ignores abort), guards post-close store writes via `#storeClosed`
   (destroying any late-resolving `create()` VM without writing to the closed
-  store), and closes the store.
+  store), and closes the store. Reattach waits derive `timeoutSec` from the
+  remaining `min(started_at + profile.timeout_sec, deadline_at)` budget (never a
+  flat 180s cap) with `idleTimeoutMs >= timeoutSec * 1000`; reattach timeouts
+  and any residual non-cancelled `unknown` after broker VM destruction classify
+  retryable `infrastructure_failed`. Once a runner exits and passes the post-exec
+  cancel check, finalization is the commit point: a cancel arriving during
+  post-exit evidence hashing is recorded but terminal `succeeded`/`failed`
+  remains authoritative (`NB-R4-A`).
 - **Reconciliation, open intents, and single-flight:**
   `reconcileShard()` single-flights per `(executionId, shardKey, attemptNumber)`
   and pins `attemptNumber` end-to-end; `#setShardOutcome` never overwrites an
@@ -335,9 +342,9 @@ and asserts at build time that no `*synthetic*` or `*test-only*` file exists in
 ## 8. Verification and Remaining Gates
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (100 offline tests passing:
+- `npm --workspace @qaas/sandbox-broker test` (104 offline tests passing:
   53 prior + 47 round-4 regression tests in `remediation-r4.test.ts` and
-  `real-client-r4.test.ts`).
+  `real-client-r4.test.ts` + 4 round-5 reattach tests in `remediation-r5.test.ts`).
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
   (35 passing: 32 AT-marked tests covering the 56 AT-004-01..05 cases plus 3
   non-AT round-4 regressions in `test_execution_r4_remediation.py`;
