@@ -895,6 +895,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_cross_process_audit_insert_race_converges",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_failed_racer_never_deletes_winner_owned_blobs",
           "outcome": "passed"
         },
@@ -916,7 +920,7 @@
         }
       ],
       "failed": 0,
-      "passed": 78,
+      "passed": 79,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -993,6 +997,7 @@
         "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[memory]",
         "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[sql]",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_concurrent_identical_nullpool_restores_all_converge",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_cross_process_audit_insert_race_converges",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_failed_racer_never_deletes_winner_owned_blobs",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-memory]",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-sql]",
