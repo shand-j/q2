@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -56,6 +57,10 @@ from qaas.orchestration.temporal_workflows import (
     RunWorkflowInput,
     ensure_workflow_started,
 )
+
+if TYPE_CHECKING:
+    from qaas.evidence.service import EvidenceService
+    from qaas.orchestration.evidence_bridge import EvidenceRunRecorder, EvidenceRuntime
 
 _RUNNING_STATES = frozenset(
     {
@@ -211,12 +216,26 @@ def build_workflow_input(
     *,
     instance_sandbox_cap: int = 64,
     term_grace_seconds: float = 10.0,
+    provider: EffectProvider | None = None,
 ) -> RunWorkflowInput:
     """Construct deterministic workflow input from a durable run and options."""
     opts = options or RunExecutionOptions()
     ceiling = min(spec.resources.resolved_shard_limit, instance_sandbox_cap)
     shard_count = opts.shard_count or ceiling
     max_concurrent = min(opts.max_concurrent_shards or ceiling, ceiling)
+    execution_timeout = 1800
+    configured_timeout = (
+        getattr(provider, "execution_timeout_seconds", None)
+        if provider is not None
+        else None
+    )
+    if (
+        isinstance(configured_timeout, (int, float))
+        and not isinstance(configured_timeout, bool)
+        and math.isfinite(configured_timeout)
+        and configured_timeout > 0
+    ):
+        execution_timeout = max(1, math.ceil(configured_timeout))
     return RunWorkflowInput(
         instance_id=run.instance_id,
         run_id=run.run_id,
@@ -233,6 +252,7 @@ def build_workflow_input(
         capacity_on_timeout=opts.capacity_on_timeout.value,
         notify_on_complete=opts.notify_on_complete,
         term_grace_seconds=term_grace_seconds,
+        execution_timeout_seconds=execution_timeout,
     )
 
 
@@ -250,6 +270,7 @@ class TemporalOrchestrationService:
         workflow_starter: WorkflowStarter | None = None,
         campaign: CampaignBudget | None = None,
         profile_options: Mapping[str, RunExecutionOptions] | None = None,
+        evidence_recorder: EvidenceRunRecorder | None = None,
     ) -> None:
         """Wire the durable orchestration stack for one engagement instance."""
         self.instance_config = instance_config
@@ -260,6 +281,9 @@ class TemporalOrchestrationService:
         self.clock = clock or SystemClock()
         self.workflow_starter = workflow_starter or LocalWorkflowStarter()
         self.campaign = campaign
+        self.evidence_recorder = evidence_recorder
+        self.evidence_service: EvidenceService | None = None
+        self.evidence_runtime: EvidenceRuntime | None = None
         self.profile_options: dict[str, RunExecutionOptions] = dict(
             profile_options or {}
         )
@@ -296,8 +320,14 @@ class TemporalOrchestrationService:
                 reconciler=self.reconciler,
                 telemetry=self.telemetry,
                 clock=self.clock,
+                evidence_recorder=evidence_recorder,
             )
         )
+
+    def set_evidence_recorder(self, recorder: EvidenceRunRecorder | None) -> None:
+        """Attach or clear the optional evidence recorder on activities."""
+        self.evidence_recorder = recorder
+        self.activities.set_evidence_recorder(recorder)
 
     @staticmethod
     def _now_result(
@@ -404,6 +434,7 @@ class TemporalOrchestrationService:
                 term_grace_seconds=float(
                     self.instance_config.execution_policy.cancellation.term_grace_seconds
                 ),
+                provider=self.provider,
             )
             await self.workflow_starter.start(inp)
 
@@ -632,6 +663,7 @@ class TemporalOrchestrationService:
             term_grace_seconds=float(
                 self.instance_config.execution_policy.cancellation.term_grace_seconds
             ),
+            provider=self.provider,
         )
         inp.causation_id = causation_id
         await self.workflow_starter.start(inp)

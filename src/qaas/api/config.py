@@ -40,6 +40,14 @@ from qaas.orchestration.db import (
     build_async_engine,
     build_session_factory,
 )
+from qaas.orchestration.evidence_bridge import (
+    EVIDENCE_MODE_REQUIRED,
+    EvidenceRunRecorder,
+    EvidenceRuntime,
+    build_evidence_runtime,
+    resolve_evidence_mode,
+    validate_required_s3_env,
+)
 from qaas.orchestration.notifications import AuditLogNotifier
 from qaas.orchestration.ports import (
     DeterministicFakeProvider,
@@ -87,6 +95,7 @@ class RuntimeSettings:
     database_url: URL
     environment: str
     test_mode: bool
+    evidence_mode: str = "disabled"
 
     @property
     def instance_id(self) -> str:
@@ -262,6 +271,9 @@ def load_runtime_settings(
     source = os.environ if env is None else env
     test_mode = is_test_environment(source)
     _check_disabled_flags(source)
+    evidence_mode = resolve_evidence_mode(source)
+    if evidence_mode == EVIDENCE_MODE_REQUIRED:
+        validate_required_s3_env(source)
     config = _load_instance_config(source)
     database_url = _resolve_database_url(source, test_mode=test_mode)
     environment = (
@@ -276,6 +288,7 @@ def load_runtime_settings(
         database_url=database_url,
         environment=environment,
         test_mode=test_mode,
+        evidence_mode=evidence_mode,
     )
 
 
@@ -393,6 +406,7 @@ def load_broker_provider_config(
     base_url = (
         source.get("BROKER_BASE_URL", "").strip()
         or source.get("QAAS_BROKER_URL", "").strip()
+        or source.get("SANDBOX_BROKER_URL", "").strip()
     )
     if not base_url:
         return None
@@ -420,7 +434,7 @@ def load_broker_provider(
     *,
     store: OrchestrationStore | None = None,
 ) -> EffectProvider | None:
-    """Build the PRD-004 HTTP broker provider when ``BROKER_BASE_URL`` is set.
+    """Build the HTTP broker provider when ``BROKER_BASE_URL`` (or alias) is set.
 
     Returns ``None`` when no broker endpoint is configured so callers keep the
     fail-closed ``UnavailableEffectProvider`` default. When an endpoint is
@@ -453,6 +467,31 @@ def load_broker_provider(
     )
 
 
+def build_evidence_runtime_for_settings(
+    settings: RuntimeSettings,
+    *,
+    engine: AsyncEngine | None = None,
+    env: Mapping[str, str] | None = None,
+    provider: EffectProvider | None = None,
+) -> EvidenceRuntime | None:
+    """Build shared production ``EvidenceRuntime`` when mode is ``required``.
+
+    Both control-api and workflow-worker call this helper so S3, SQL store,
+    export root, and activity recorder wiring are identical. Returns ``None``
+    when ``QAAS_EVIDENCE_MODE`` is ``disabled``.
+    """
+    if settings.evidence_mode != EVIDENCE_MODE_REQUIRED:
+        return None
+    source = os.environ if env is None else env
+    return build_evidence_runtime(
+        instance_id=settings.instance_id,
+        database_url=settings.database_url,
+        env=source,
+        engine=engine,
+        provider=provider,
+    )
+
+
 def build_orchestration_service(
     settings: RuntimeSettings,
     *,
@@ -461,6 +500,8 @@ def build_orchestration_service(
     provider: EffectProvider | None = None,
     workflow_starter: WorkflowStarter | None = None,
     telemetry: OrchestrationTelemetry | None = None,
+    evidence_recorder: EvidenceRunRecorder | None = None,
+    evidence_runtime: EvidenceRuntime | None = None,
 ) -> TemporalOrchestrationService:
     """Construct a PostgreSQL-backed ``TemporalOrchestrationService``.
 
@@ -474,10 +515,13 @@ def build_orchestration_service(
             a broker URL, and ``UnavailableEffectProvider`` otherwise.
         workflow_starter: Optional Temporal workflow starter override.
         telemetry: Optional telemetry override.
+        evidence_recorder: Optional pre-built evidence recorder override.
+        evidence_runtime: Optional pre-built evidence runtime to share.
 
     Returns:
         Configured :class:`TemporalOrchestrationService`.
     """
+    source = os.environ if env is None else env
     resolved_engine = engine or build_async_engine(settings.database_url)
     store = SqlAlchemyOrchestrationStore(build_session_factory(resolved_engine))
     broker_provider = (
@@ -492,13 +536,24 @@ def build_orchestration_service(
             else UnavailableEffectProvider()
         )
     )
-    return TemporalOrchestrationService(
+    runtime = evidence_runtime or build_evidence_runtime_for_settings(
+        settings, engine=resolved_engine, env=source, provider=resolved_provider
+    )
+    resolved_recorder = evidence_recorder or (
+        runtime.recorder if runtime is not None else None
+    )
+    service = TemporalOrchestrationService(
         instance_config=settings.instance_config,
         store=store,
         provider=resolved_provider,
         telemetry=telemetry or OrchestrationTelemetry.noop(),
         workflow_starter=workflow_starter,
+        evidence_recorder=resolved_recorder,
     )
+    if runtime is not None:
+        service.evidence_runtime = runtime
+        service.evidence_service = runtime.service
+    return service
 
 
 def redacted_runtime_summary(
@@ -528,6 +583,7 @@ __all__ = [
     "DEFAULT_TEMPORAL_NAMESPACE",
     "RuntimeConfigError",
     "RuntimeSettings",
+    "build_evidence_runtime_for_settings",
     "build_orchestration_service",
     "is_test_environment",
     "load_authenticator",

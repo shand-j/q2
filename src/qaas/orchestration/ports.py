@@ -163,11 +163,13 @@ def failed_outcome(
     *,
     retryable: bool = False,
     handle: str | None = None,
+    result: dict[str, Any] | None = None,
 ) -> EffectOutcome:
     """Build a classified, non-unknown failed provider outcome."""
     return EffectOutcome(
         state="failed",
         provider_handle=handle,
+        result=dict(result) if result else {},
         error=AdapterError(
             error_class=error_class,
             code=code,
