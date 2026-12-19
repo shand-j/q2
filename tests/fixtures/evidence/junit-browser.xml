@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="playwright" tests="2" failures="0" errors="0">
+  <testsuite name="browser-checkout" tests="2" failures="0" errors="0" time="1.25">
+    <testcase classname="checkout.spec.ts" name="guest can view cart" time="0.40"/>
+    <testcase classname="checkout.spec.ts" name="synthetic coupon applies" time="0.85"/>
+  </testsuite>
+</testsuites>

@@ -1,0 +1,53 @@
+{
+  "retention": "90d",
+  "shards": [
+    {
+      "ordinal": 0,
+      "required_artifacts": [
+        {
+          "artifact_type": "junit_xml",
+          "max_size_bytes": 4194304,
+          "media_types": ["application/xml", "text/xml"],
+          "min_count": 1,
+          "required": true
+        },
+        {
+          "artifact_type": "log",
+          "max_size_bytes": 8388608,
+          "media_types": ["text/plain"],
+          "min_count": 1,
+          "required": true
+        }
+      ],
+      "shard_id": "shard-unit"
+    },
+    {
+      "ordinal": 1,
+      "required_artifacts": [
+        {
+          "artifact_type": "junit_xml",
+          "max_size_bytes": 4194304,
+          "media_types": ["application/xml", "text/xml"],
+          "min_count": 1,
+          "required": true
+        },
+        {
+          "artifact_type": "screenshot",
+          "max_size_bytes": 4194304,
+          "media_types": ["image/png"],
+          "min_count": 1,
+          "required": true
+        },
+        {
+          "artifact_type": "trace",
+          "max_size_bytes": 16777216,
+          "media_types": ["application/zip"],
+          "min_count": 1,
+          "required": true
+        }
+      ],
+      "shard_id": "shard-browser"
+    }
+  ],
+  "started_at": "2026-12-16T09:00:00Z"
+}
