@@ -56,6 +56,14 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_profile_digest_lookup_failure_fails_closed_without_shard_or_dispatch",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_profile_digest_missing_profile_fails_closed",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_concurrent_conflicting_starts_persist_exactly_one_run",
           "outcome": "passed"
         },
@@ -125,7 +133,7 @@
         }
       ],
       "failed": 0,
-      "passed": 30,
+      "passed": 32,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -142,6 +150,8 @@
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb7_sweep_remaining_deduplicates_execution_handles",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_notification_transient_audit_failure_retries_and_persists_once",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_query_by_identity_notification_never_uses_broker_state",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_profile_digest_lookup_failure_fails_closed_without_shard_or_dispatch",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_profile_digest_missing_profile_fails_closed",
         "tests/unit/orchestration/test_review_regressions.py::test_concurrent_conflicting_starts_persist_exactly_one_run",
         "tests/unit/orchestration/test_review_regressions.py::test_concurrent_identical_starts_all_succeed_with_single_run",
         "tests/unit/orchestration/test_review_regressions.py::test_direct_spi_status_rejects_cross_instance_identity",
@@ -265,6 +275,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_notification_reconcile_does_not_match_other_event_same_run_digest",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
           "outcome": "passed"
         },
@@ -294,7 +308,7 @@
         }
       ],
       "failed": 0,
-      "passed": 32,
+      "passed": 33,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -323,6 +337,7 @@
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result2]",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_and_sweep_never_promote_inconsistent_pass[bad_result3]",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_reconcile_preserve_phase_unconfirmed_cleanup_stays_open",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_notification_reconcile_does_not_match_other_event_same_run_digest",
         "tests/unit/orchestration/test_review_regressions.py::test_expired_inflight_lease_reconciles_before_any_redispatch",
         "tests/unit/orchestration/test_review_regressions.py::test_r2b1_multi_shard_reconcile_waits_for_siblings_and_finalize",
         "tests/unit/orchestration/test_review_regressions.py::test_r2b1_reconcile_with_failed_sibling_never_promotes_to_proposed",
@@ -448,6 +463,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_profile_digest_lookup_failure_fails_closed_without_shard_or_dispatch",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
           "outcome": "passed"
         },
@@ -493,7 +512,7 @@
         }
       ],
       "failed": 0,
-      "passed": 39,
+      "passed": 40,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -525,6 +544,7 @@
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb1_runspec_key_with_idem_prefix_still_verifies_response_key",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb2_pre_dispatch_rejects_unbound_idem_and_suffix_keys[arbitrary_idem]",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_nb2_pre_dispatch_rejects_unbound_idem_and_suffix_keys[arbitrary_suffix]",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_profile_digest_lookup_failure_fails_closed_without_shard_or_dispatch",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[security-QUARANTINED]",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[unknown-REJECTED]",
@@ -673,6 +693,22 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_destroy_sandbox_actively_reconciles_terminal_undestroyed_vm",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_notification_reconcile_does_not_match_other_event_same_run_digest",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_notify_dedup_exact_key_not_prefix_substring",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_sweep_converges_after_transient_destroy_failure_recovers",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
           "outcome": "passed"
         },
@@ -762,7 +798,7 @@
         }
       ],
       "failed": 0,
-      "passed": 42,
+      "passed": 46,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -786,6 +822,10 @@
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_orphan_backstop_uses_actual_attempt[True]",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_revoke_not_confirmed_by_cancellation_requested_alone",
         "tests/unit/orchestration/test_r3_broker_cleanup_and_reconcile.py::test_r3_sweep_reconciles_lease_expired_inflight_effects",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_destroy_sandbox_actively_reconciles_terminal_undestroyed_vm",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_notification_reconcile_does_not_match_other_event_same_run_digest",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_notify_dedup_exact_key_not_prefix_substring",
+        "tests/unit/orchestration/test_r4_teardown_and_notifications.py::test_r4_sweep_converges_after_transient_destroy_failure_recovers",
         "tests/unit/orchestration/test_review_regressions.py::test_audit_records_service_failures_and_ignores_spoofed_hint",
         "tests/unit/orchestration/test_review_regressions.py::test_cancel_dormant_run_succeeds_and_cleans_up",
         "tests/unit/orchestration/test_review_regressions.py::test_command_start_failures_classify_quarantine_and_cleanup[product-REJECTED]",
