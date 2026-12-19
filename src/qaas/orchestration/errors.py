@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from qaas.contracts.common import ErrorClass
+
 if TYPE_CHECKING:
     from qaas.contracts.adapter_spi import IdempotencyIdentity
     from qaas.orchestration.models import BudgetDecision
@@ -127,6 +129,25 @@ class ProviderTimeoutError(OrchestrationError):
     code = "provider_timeout_unknown_outcome"
 
 
+class ProfileResolutionError(OrchestrationError):
+    """Raised when the broker's signed runner profile digest cannot be resolved."""
+
+    code = "profile_digest_unresolved"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_class: ErrorClass = ErrorClass.INFRASTRUCTURE_FAILURE,
+        retryable: bool = True,
+        code: str | None = None,
+    ) -> None:
+        """Initialize with classified error taxonomy and retry eligibility."""
+        super().__init__(message, code=code)
+        self.error_class = error_class
+        self.retryable = retryable
+
+
 __all__ = [
     "BudgetExceededError",
     "CleanupUnconfirmedError",
@@ -138,6 +159,7 @@ __all__ = [
     "InvalidPayloadError",
     "InvalidTransitionError",
     "OrchestrationError",
+    "ProfileResolutionError",
     "ProviderTimeoutError",
     "RepeatedFailureSignatureError",
     "RunNotFoundError",

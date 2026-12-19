@@ -556,6 +556,18 @@ class R2StrictBroker:
                 "Missing or invalid bearer token",
             )
 
+        queued_faults = self.faults.get(path)
+        if queued_faults:
+            fault = queued_faults.pop(0)
+            if isinstance(fault, httpx.Response):
+                return self._run_hooks(request, fault)
+            if isinstance(fault, Exception):
+                raise fault
+            if callable(fault):
+                result = fault(request)
+                if isinstance(result, httpx.Response):
+                    return self._run_hooks(request, result)
+
         if path == "/health" and request.method == "GET":
             return httpx.Response(
                 200,
@@ -573,18 +585,6 @@ class R2StrictBroker:
                 for pid, digest in self.profile_digests.items()
             ]
             return httpx.Response(200, json={"profiles": profiles})
-
-        queued_faults = self.faults.get(path)
-        if queued_faults:
-            fault = queued_faults.pop(0)
-            if isinstance(fault, httpx.Response):
-                return self._run_hooks(request, fault)
-            if isinstance(fault, Exception):
-                raise fault
-            if callable(fault):
-                result = fault(request)
-                if isinstance(result, httpx.Response):
-                    return self._run_hooks(request, result)
 
         body = json.loads(request.content) if request.content else {}
         response: httpx.Response | None = None

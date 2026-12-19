@@ -20,6 +20,7 @@ from qaas.orchestration.errors import (
     BudgetExceededError,
     FailClosedError,
     OrchestrationError,
+    ProfileResolutionError,
     RepeatedFailureSignatureError,
     UnknownOutcomeError,
 )
@@ -738,9 +739,23 @@ class OrchestrationActivities:
             register_plan(run_id=run_id, attempt=attempt, shard_count=total)
 
         resolve_profile = getattr(self._deps.provider, "resolve_profile_digest", None)
-        resolved_profile = (
-            await resolve_profile(spec) if callable(resolve_profile) else None
-        )
+        try:
+            resolved_profile = (
+                await resolve_profile(spec) if callable(resolve_profile) else None
+            )
+        except ProfileResolutionError as exc:
+            raise ApplicationError(
+                str(exc),
+                type=exc.error_class.value,
+                non_retryable=not exc.retryable,
+            ) from exc
+        if spec.execution_profile.sha256 is None and not resolved_profile:
+            raise ApplicationError(
+                f"runner profile digest unresolved for "
+                f"{spec.execution_profile.profile_id}@{spec.execution_profile.version}",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=False,
+            )
         shard_key, idem_key, shard_id = shard_identity_parts(
             spec,
             attempt=attempt,

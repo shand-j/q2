@@ -47,6 +47,7 @@ from qaas.contracts.models import RunSpec
 from qaas.contracts.redaction import redact_text
 from qaas.deployment.errors import MissingScopedTokenError, PlaintextSecretError
 from qaas.deployment.secrets import SECRET_REF_RE
+from qaas.orchestration.errors import ProfileResolutionError
 from qaas.orchestration.models import (
     Clock,
     SideEffectKind,
@@ -485,38 +486,68 @@ class HttpBrokerEffectProvider:
         )
 
     async def resolve_profile_digest(self, spec: RunSpec) -> str:
-        """Resolve the broker's signed profile digest when RunSpec omits it.
+        """Resolve the broker's signed profile digest, failing closed on error.
 
-        Uses ``GET /v1/profiles`` (cached per profile/version) so local shard
-        keys, shard IDs, and credential handles match the broker's loaded
-        profile digest when ``execution_profile.sha256`` is omitted.
+        Uses ``GET /v1/profiles`` (cached per profile/version) when
+        ``execution_profile.sha256`` is omitted. Never returns an empty digest:
+        lookup failures raise :class:`ProfileResolutionError` so callers fail
+        closed before persisting shard rows or dispatching ``/execution/start``.
         """
         if spec.execution_profile.sha256:
             return spec.execution_profile.sha256
         cache_key = (spec.execution_profile.profile_id, spec.execution_profile.version)
         async with self._state_lock:
             cached = self._profile_digests.get(cache_key)
-        if cached is not None:
+        if cached and _DIGEST_RE.match(cached):
             return cached
         try:
             payload = await self._call("GET", "/v1/profiles")
-        except _BrokerCallError:
-            return ""
+        except _BrokerCallError as exc:
+            err = exc.outcome.error
+            raise ProfileResolutionError(
+                err.message if err else "broker /v1/profiles lookup failed",
+                error_class=(
+                    err.error_class if err else ErrorClass.INFRASTRUCTURE_FAILURE
+                ),
+                retryable=(
+                    bool(err and err.retryable)
+                    or (
+                        err is not None
+                        and err.error_class == ErrorClass.INFRASTRUCTURE_FAILURE
+                    )
+                ),
+                code=err.code if err else "profile_lookup_failed",
+            ) from exc
         profiles = payload.get("profiles") if isinstance(payload, dict) else None
-        if isinstance(profiles, list):
-            async with self._state_lock:
-                for entry in profiles:
-                    if (
-                        isinstance(entry, dict)
-                        and isinstance(entry.get("profile_id"), str)
-                        and isinstance(entry.get("version"), str)
-                        and isinstance(entry.get("digest"), str)
-                    ):
-                        self._profile_digests[
-                            (entry["profile_id"], entry["version"])
-                        ] = entry["digest"]
-                return self._profile_digests.get(cache_key, "")
-        return ""
+        if not isinstance(profiles, list):
+            raise ProfileResolutionError(
+                "broker /v1/profiles response is missing a profiles list",
+                error_class=ErrorClass.MALFORMED_RESPONSE,
+                retryable=False,
+                code="malformed_profiles_response",
+            )
+        async with self._state_lock:
+            for entry in profiles:
+                if (
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("profile_id"), str)
+                    and isinstance(entry.get("version"), str)
+                    and isinstance(entry.get("digest"), str)
+                    and _DIGEST_RE.match(entry["digest"])
+                ):
+                    self._profile_digests[(entry["profile_id"], entry["version"])] = (
+                        entry["digest"]
+                    )
+            resolved = self._profile_digests.get(cache_key)
+        if not resolved:
+            raise ProfileResolutionError(
+                f"runner profile {cache_key[0]}@{cache_key[1]} "
+                "has no signed digest on broker",
+                error_class=ErrorClass.MISSING_CONTEXT,
+                retryable=False,
+                code="profile_not_found",
+            )
+        return resolved
 
     def _remember_spec(self, spec: RunSpec, attempt: int) -> None:
         self._run_specs[(spec.instance_id, spec.run_id)] = spec
@@ -959,7 +990,17 @@ class HttpBrokerEffectProvider:
                 request_sha256=digest,
             )
             total = self._shard_plans.get(key, spec.resources.resolved_shard_limit)
-            resolved_profile = await self.resolve_profile_digest(spec)
+            try:
+                resolved_profile = await self.resolve_profile_digest(spec)
+            except ProfileResolutionError as exc:
+                raise _BrokerCallError(
+                    failed_outcome(
+                        exc.error_class,
+                        exc.code,
+                        str(exc),
+                        retryable=exc.retryable,
+                    )
+                ) from exc
             profile_digest = shard_profile_digest(
                 spec, resolved_profile_digest=resolved_profile or None
             )
