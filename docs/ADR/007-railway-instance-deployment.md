@@ -179,12 +179,26 @@ qualification remains gated on scoped credentials and CTO plan approval.
   `rootDirectory`, keyring/profile/state paths are `/data/keyring.json`,
   `/data/profiles`, `/data/broker-state.json` with `BROKER_STATE_REQUIRE_MOUNT=true`,
   and `BROKER_APPROVED_TARGETS_JSON` is built from `InstanceConfig` egress
-  destinations in exact `parseApprovedTargets` schema (`{host, ports}` only; DNS
-  hosts only because broker rejects IP literals; `.railway.internal`, metadata,
-  and provider control hosts excluded; 1..64 entries, 1..16 ports per host; render
-  fails closed if empty). Preflight adds fail-closed `broker.approved_targets`,
-  `runtime.instance_config`, and `evidence.s3_config` checks without weakening
-  cross-engagement, secret, or destination checks.
+  destinations in exact `parseApprovedTargets` schema (`{host, ports}` only from
+  `render.py`; DNS hosts only because broker rejects IP literals;
+  `.railway.internal`, metadata, and provider control hosts excluded; 1..16 ports
+  per host; complete 1..64 distinct hosts emitted in full — `>64` distinct hosts
+  raises `ConfigValidationError` at render and **never truncates**, `0` also fails
+  closed). Preflight `broker.approved_targets` validates broker parser entry rules
+  (string or object entries, `ports` default `[443]`, strict boolean flags,
+  `allow_private_network: true` disallowed — mirrored by TS
+  `requireBrokerApprovedTargets` with host/flag parity) and cross-checks exact
+  completeness against `instance_config` via the same pure helper inside
+  `try/except` (no uncaught preflight raises). Additional preflight checks
+  `broker.config_bounds` (exact strict `loadConfig` numeric bounds `[1,128]`,
+  `[1,1000]`, strict headroom `[1,100]` and `effectiveConcurrencyLimit` cross-field
+  rules, also aligned in `RenderOptions`/`BlueprintConfig`/`parseBlueprintConfig`),
+  `runtime.instance_config` (also requires `INFERENCE_ENABLED == "false"`), and
+  `evidence.s3_config` run without weakening cross-engagement, secret, or
+  destination checks. `INFERENCE_ENABLED: "false"` is unconditional in `railway.ts`
+  `disabledFlags` on all 6 services even while AT-002-03 `client_inference_config`
+  preflight route health checks continue to evaluate the configured client route
+  and fail closed (`AT-002-01`..`AT-002-04` reports unchanged).
 - **Migration preDeploy timeout:** `control-api` keeps `preDeploy: ["python -m
   qaas.deployment.migrations"]` and sets `deploy: { preDeployTimeoutSeconds: 600 }`
   (the location real SDK 3.22.1 `normalizeDeploy` serializes; verified against real
