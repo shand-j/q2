@@ -1075,3 +1075,39 @@ def test_n7_create_app_from_env_preserves_caller_owned_evidence_runtime(
     assert close_calls == 0
     asyncio.run(caller_rt.aclose())
     assert close_calls == 1
+
+
+async def test_n7_worker_shares_broker_provider_with_evidence_recorder(
+    tmp_path: Path,
+) -> None:
+    from qaas.orchestration.broker_provider import HttpBrokerEffectProvider
+
+    _RecordingWorker.instances.clear()
+    env = _env(
+        tmp_path,
+        {
+            "QAAS_EVIDENCE_MODE": "required",
+            "BROKER_BASE_URL": "https://broker.internal:8443",
+            "BROKER_SERVICE_TOKEN": BROKER_TOKEN,
+            **_s3_env(),
+        },
+    )
+    runtime = await worker_module.build_worker_runtime(
+        env,
+        client=_FakeTemporalClient(),
+        worker_factory=_RecordingWorker,
+    )
+    try:
+        assert isinstance(runtime.service.provider, HttpBrokerEffectProvider)
+        assert runtime.evidence_runtime is not None
+        assert runtime.evidence_runtime._owned_provider is None
+        assert runtime.service.evidence_recorder is not None
+        assert runtime.service.evidence_recorder._broker is runtime.service.provider
+    finally:
+        if runtime.evidence_runtime is not None:
+            await runtime.evidence_runtime.aclose()
+        if runtime.dispose_engine:
+            await runtime.engine.dispose()
+        aclose = getattr(runtime.service.provider, "aclose", None)
+        if callable(aclose):
+            await aclose()

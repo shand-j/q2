@@ -1,23 +1,26 @@
 """Uvicorn entrypoint (``qaas.api.main:app``) for the orchestration control API.
 
-Evidence API least-privilege role mapping (``/v1/evidence/*``; roles from
-``governance/action-matrix.yaml`` and ``orchestration/api.py`` plus explicit
-gateway aliases ``viewer``/``operator``/``admin``):
+Evidence API least-privilege role mapping (``/v1/evidence/*``; strictly aligned
+with ``governance/action-matrix.yaml`` and ``orchestration/api.py``):
 
-- Viewer tier (``human_reviewer``, ``policy_service``, ``viewer``):
-  ``evidence:read``, ``artifact:read``.
-- Operator tier (``consultant_launcher``, ``temporal_worker``, ``operator``):
-  viewer permissions plus ``evidence:write``, ``artifact:write``,
-  ``artifact:finalize``, ``evidence:finalize``. Operator never receives
-  retention, export, or restore permissions.
-- Admin tier (``admin`` only): operator permissions plus ``artifact:retention``,
-  ``evidence:export``, ``evidence:restore``. Repo roles ``consultant_launcher``
-  and ``human_reviewer`` only appear together on high-level ``instance.teardown``
-  in ``action-matrix.yaml`` (no ``artifact:retention``/``evidence:export`` grant),
-  so retention/export/restore stay restricted to ``admin``.
-- Every other role (``sandbox_broker``, ``sandbox_runner``, unknown roles, ...)
-  maps to an empty permission set so ``_require`` fails closed with HTTP 403.
-  ``Principal.instance_id`` always comes from the authenticated token and is
+- Read-only (``viewer``, ``human_reviewer``, ``consultant_launcher``):
+  ``evidence:read``, ``artifact:read``. Human launchers and reviewers can read
+  bundles and verified artifacts but can never author plans, upload artifacts,
+  record shard results, or finalize bundles over HTTP.
+- Bundle-read only (``policy_service``): ``evidence:read`` only (matrix grants
+  only ``egress.approve_destination``; no raw artifact byte download).
+- Internal worker authoring (``temporal_worker``): read permissions plus
+  ``evidence:write``, ``artifact:write``, ``artifact:finalize``,
+  ``evidence:finalize`` (matching matrix ``artifact.upload``). Never receives
+  retention, holds, export, or restore permissions.
+- Fail-closed empty set (HTTP 403): ``sandbox_broker``, ``sandbox_runner``
+  (matrix runner upload uses destination-scoped short-lived S3 URLs, not the
+  control-plane HTTP upload API), ``acceptance_service``, ``knowledge_steward``,
+  ``proposal_agent``, unbacked public aliases ``operator``/``admin``, and any
+  unknown role. ``admin`` holds no retention/export/restore privilege in
+  ``action-matrix.yaml`` or ``orchestration/api.py``, so it is never granted
+  ``artifact:retention``, ``evidence:export``, or ``evidence:restore``.
+- ``Principal.instance_id`` always comes from the authenticated token and is
   additionally checked against the control plane's instance ID.
 """
 
@@ -55,11 +58,8 @@ from qaas.evidence.router import (
 from qaas.evidence.router import Principal as EvidencePrincipal
 from qaas.evidence.service import (
     BUNDLE_READ_PERMISSION,
-    EXPORT_PERMISSION,
     FINALIZE_ARTIFACT_PERMISSION,
     PLAN_PERMISSION,
-    RESTORE_PERMISSION,
-    RETENTION_PERMISSION,
     WRITE_PERMISSION,
     EvidenceService,
 )
@@ -90,7 +90,8 @@ logger = logging.getLogger("qaas.api.main")
 TemporalClientFactory = Callable[..., Awaitable[Any]]
 
 _VIEWER_EVIDENCE_PERMISSIONS = frozenset({BUNDLE_READ_PERMISSION, READ_PERMISSION})
-_OPERATOR_EVIDENCE_PERMISSIONS = _VIEWER_EVIDENCE_PERMISSIONS | frozenset(
+_BUNDLE_READ_EVIDENCE_PERMISSIONS = frozenset({BUNDLE_READ_PERMISSION})
+_WORKER_EVIDENCE_PERMISSIONS = _VIEWER_EVIDENCE_PERMISSIONS | frozenset(
     {
         PLAN_PERMISSION,
         WRITE_PERMISSION,
@@ -98,18 +99,13 @@ _OPERATOR_EVIDENCE_PERMISSIONS = _VIEWER_EVIDENCE_PERMISSIONS | frozenset(
         FINALIZE_PERMISSION,
     }
 )
-_ADMIN_EVIDENCE_PERMISSIONS = _OPERATOR_EVIDENCE_PERMISSIONS | frozenset(
-    {RETENTION_PERMISSION, EXPORT_PERMISSION, RESTORE_PERMISSION}
-)
 
 EVIDENCE_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "viewer": _VIEWER_EVIDENCE_PERMISSIONS,
     "human_reviewer": _VIEWER_EVIDENCE_PERMISSIONS,
-    "policy_service": _VIEWER_EVIDENCE_PERMISSIONS,
-    "operator": _OPERATOR_EVIDENCE_PERMISSIONS,
-    "consultant_launcher": _OPERATOR_EVIDENCE_PERMISSIONS,
-    "temporal_worker": _OPERATOR_EVIDENCE_PERMISSIONS,
-    "admin": _ADMIN_EVIDENCE_PERMISSIONS,
+    "consultant_launcher": _VIEWER_EVIDENCE_PERMISSIONS,
+    "policy_service": _BUNDLE_READ_EVIDENCE_PERMISSIONS,
+    "temporal_worker": _WORKER_EVIDENCE_PERMISSIONS,
 }
 
 
@@ -344,8 +340,8 @@ def create_app_from_env(
     )
     resolved_authenticator = authenticator or load_authenticator(settings, source)
 
-    owned_evidence_runtime: EvidenceRuntime | None = getattr(
-        resolved_service, "evidence_runtime", None
+    owned_evidence_runtime: EvidenceRuntime | None = (
+        getattr(resolved_service, "evidence_runtime", None) if service is None else None
     )
     resolved_evidence_service = evidence_service or getattr(
         resolved_service, "evidence_service", None

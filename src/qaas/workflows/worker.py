@@ -24,7 +24,6 @@ from temporalio.worker import Worker
 
 from qaas.api.config import (
     RuntimeSettings,
-    build_evidence_runtime_for_settings,
     build_orchestration_service,
     load_broker_provider_config,
     load_runtime_settings,
@@ -35,10 +34,7 @@ from qaas.api.config import (
 )
 from qaas.deployment.errors import ConfigValidationError, MissingScopedTokenError
 from qaas.orchestration.db import build_async_engine
-from qaas.orchestration.evidence_bridge import (
-    EVIDENCE_MODE_REQUIRED,
-    EvidenceRuntime,
-)
+from qaas.orchestration.evidence_bridge import EvidenceRuntime
 from qaas.orchestration.ports import EffectProvider
 from qaas.orchestration.service import (
     TemporalClientWorkflowStarter,
@@ -125,16 +121,17 @@ async def build_worker_runtime(
     task_queue = resolve_task_queue(source)
     evidence_runtime: EvidenceRuntime | None = None
     try:
-        if settings.evidence_mode == EVIDENCE_MODE_REQUIRED:
-            # Build evidence runtime (S3 client with explicit creds, SQL store,
-            # recorder) before Temporal connect so bad S3/export config fails
-            # closed fast without opening Temporal connections.
-            evidence_runtime = build_evidence_runtime_for_settings(
-                settings,
-                engine=resolved_engine,
-                env=source,
-                provider=provider,
-            )
+        # Build service + evidence runtime (S3 client with explicit creds, SQL
+        # store, recorder sharing the resolved broker provider) before Temporal
+        # connect so bad S3/export/broker config fails closed without opening
+        # Temporal connections or creating a duplicate broker HTTP pool.
+        service = build_orchestration_service(
+            settings,
+            engine=resolved_engine,
+            env=source,
+            provider=provider,
+        )
+        evidence_runtime = service.evidence_runtime
         resolved_client = (
             client
             if client is not None
@@ -143,16 +140,9 @@ async def build_worker_runtime(
                 connect_timeout=DEFAULT_CONNECT_TIMEOUT,
             )
         )
-        service = build_orchestration_service(
-            settings,
-            engine=resolved_engine,
-            env=source,
-            provider=provider,
-            workflow_starter=TemporalClientWorkflowStarter(
-                resolved_client,
-                task_queue=task_queue,
-            ),
-            evidence_runtime=evidence_runtime,
+        service.workflow_starter = TemporalClientWorkflowStarter(
+            resolved_client,
+            task_queue=task_queue,
         )
         worker = worker_factory(
             resolved_client,
