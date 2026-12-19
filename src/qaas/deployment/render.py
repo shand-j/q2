@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Mapping
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,6 +22,7 @@ from qaas.contracts import (
     validate_contract,
     validate_ofs_factory_references,
 )
+from qaas.contracts.common import is_forbidden_control_or_metadata_host
 from qaas.deployment.errors import (
     BlueprintEvaluationError,
     ConfigValidationError,
@@ -57,6 +59,49 @@ UUID_LITERAL_RE = re.compile(
 GENERATED_DOMAIN_RE = re.compile(r"\b[a-z0-9-]+\.up\.railway\.app\b", re.IGNORECASE)
 PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 BLUEPRINT_VERSION_RE = re.compile(r'BLUEPRINT_VERSION\s*=\s*"([^"]+)"')
+BROKER_TARGET_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+BROKER_TARGET_MAX_TARGETS = 64
+BROKER_TARGET_MAX_PORTS = 16
+BROKER_TARGET_ALLOWED_KEYS = frozenset(
+    {"host", "ports", "allow_load", "allow_security", "allow_private_network"}
+)
+BROKER_TARGET_FORBIDDEN_HOSTS = frozenset(
+    {
+        "169.254.169.254",
+        "169.254.170.2",
+        "100.100.100.200",
+        "168.63.129.16",
+        "fd00:ec2::254",
+        "metadata.google.internal",
+        "metadata.google",
+        "instance-data",
+        "instance-data.ec2.internal",
+        "metadata",
+        "api.railway.app",
+        "backboard.railway.app",
+        "backboard.railway.com",
+        "railway.app",
+        "railway.com",
+        "ssh.railway.app",
+        "ssh.railway.com",
+        "kubernetes.default",
+        "kubernetes.default.svc",
+        "kubernetes.default.svc.cluster.local",
+        "host.docker.internal",
+        "gateway.docker.internal",
+        "localhost",
+        "railway.internal",
+    }
+)
+BROKER_TARGET_FORBIDDEN_SUFFIXES = (
+    ".railway.app",
+    ".railway.com",
+    ".rlwy.net",
+    ".railway-registry.com",
+    ".railway.internal",
+    ".localhost",
+    ".local",
+)
 
 
 class RenderOptions(BaseModel):
@@ -67,14 +112,16 @@ class RenderOptions(BaseModel):
     blueprint_path: Path = DEFAULT_BLUEPRINT_PATH
     ofs_template_dir: Path | None = None
     image_overrides: dict[str, str] = Field(default_factory=dict)
+    image_signatures: dict[str, str] = Field(default_factory=dict)
     enable_public_control_domain: bool = False
     public_control_domain: str | None = None
     public_control_approved: bool = False
     postgres_volume_size_mb: int = Field(default=10240, ge=1024)
     broker_volume_size_mb: int = Field(default=1024, ge=256)
-    sandbox_cap: int = Field(default=50, ge=1)
-    sandbox_cap_headroom: int = Field(default=2, ge=0)
-    max_source_concurrency: int = Field(default=4, ge=1)
+    export_volume_size_mb: int = Field(default=1024, ge=256, le=1048576)
+    sandbox_cap: int = Field(default=50, ge=1, le=1000)
+    sandbox_cap_headroom: int = Field(default=2, ge=1, le=100)
+    max_source_concurrency: int = Field(default=4, ge=1, le=128)
     replicas: int = Field(default=1, ge=1, le=8)
     bucket_region: str | None = None
 
@@ -147,6 +194,92 @@ def validate_blueprint_source(source: str, *, path: Path) -> str:
     return sha256_digest(source)
 
 
+def is_valid_broker_approved_host(host: Any) -> bool:
+    """Return True for non-private DNS hosts accepted by broker target parsing.
+
+    Broker strict mode rejects IP literals, localhost, cloud metadata hosts,
+    provider control hosts (including ``.railway.app``/``.railway.com``/``.rlwy.net``
+    suffixes), and empty/malformed names. Blueprint IaC additionally excludes
+    ``.railway.internal`` and other private local suffixes from the sandbox target
+    allowlist.
+    """
+    if not isinstance(host, str):
+        return False
+    normalized = host.strip().lower().rstrip(".")
+    if not BROKER_TARGET_HOST_RE.fullmatch(normalized):
+        return False
+    try:
+        ip_address(normalized)
+    except ValueError:
+        pass
+    else:
+        return False
+    if normalized in BROKER_TARGET_FORBIDDEN_HOSTS:
+        return False
+    if is_forbidden_control_or_metadata_host(normalized):
+        return False
+    return not any(
+        normalized.endswith(suffix) for suffix in BROKER_TARGET_FORBIDDEN_SUFFIXES
+    )
+
+
+def build_broker_approved_targets(
+    config: InstanceConfig,
+) -> list[dict[str, Any]]:
+    """Build deterministic ``{host, ports}`` entries from egress policies.
+
+    Only non-private public DNS hostnames owned by (or unscoped for) this instance
+    are included; private/loopback/link-local IPs, Railway internal hosts, metadata,
+    and provider control hosts are filtered out. Ports are unioned per host,
+    deduplicated, and sorted; results are sorted by host. Exactly 1..64 distinct
+    valid hosts are emitted in full; more than 64 raises ``ConfigValidationError``
+    (never truncates or drops declared hosts).
+    """
+    ports_by_host: dict[str, set[int]] = {}
+    for policy in config.network_policy.egress_policies:
+        for dest in policy.destinations:
+            if dest.instance_id and dest.instance_id != config.instance_id:
+                continue
+            if dest.project and dest.project != config.hosting.project:
+                continue
+            host = dest.host.strip().lower().rstrip(".")
+            if not is_valid_broker_approved_host(host):
+                continue
+            bucket = ports_by_host.setdefault(host, set())
+            for port in dest.ports:
+                if isinstance(port, bool) or not 1 <= port <= 65535:
+                    raise ConfigValidationError(
+                        "egress destination port outside 1..65535"
+                    )
+                bucket.add(port)
+    if len(ports_by_host) > BROKER_TARGET_MAX_TARGETS:
+        raise ConfigValidationError(
+            f"distinct approved DNS targets ({len(ports_by_host)}) exceed broker "
+            f"BROKER_APPROVED_TARGETS_JSON hard limit of {BROKER_TARGET_MAX_TARGETS}; "
+            "narrow network_policy.egress_policies destinations explicitly"
+        )
+    targets: list[dict[str, Any]] = []
+    for host in sorted(ports_by_host):
+        ports = sorted(ports_by_host[host])
+        if not 1 <= len(ports) <= BROKER_TARGET_MAX_PORTS:
+            raise ConfigValidationError(
+                f"broker approved target {host} must have 1..16 ports"
+            )
+        targets.append({"host": host, "ports": ports})
+    return targets
+
+
+def render_broker_approved_targets_json(config: InstanceConfig) -> str:
+    """Serialize non-empty broker approved targets JSON, failing closed if empty."""
+    targets = build_broker_approved_targets(config)
+    if not targets:
+        raise ConfigValidationError(
+            "network_policy.egress_policies produced zero non-private DNS approved "
+            "targets for strict broker BROKER_APPROVED_TARGETS_JSON"
+        )
+    return json.dumps(targets, sort_keys=True, separators=(",", ":"))
+
+
 def default_bucket_region(region: str) -> str:
     """Map a Railway compute region to its default S3-compatible bucket region."""
     normalized = region.lower()
@@ -201,12 +334,16 @@ def render_instance(
         _validate_ofs_template(opts.ofs_template_dir, config)
 
     images = {**DEFAULT_PLATFORM_IMAGES, **opts.image_overrides}
-    signatures = dict(DEFAULT_IMAGE_SIGNATURES)
+    signatures = {**DEFAULT_IMAGE_SIGNATURES, **opts.image_signatures}
     for key, image in images.items():
         verify_image_pin(image, signatures.get(key))
 
     secret_refs = collect_config_secret_refs(config)
     bucket_region = opts.bucket_region or default_bucket_region(hosting.region)
+    instance_config_json = config.model_dump(
+        mode="json", by_alias=True, exclude_unset=True
+    )
+    load_instance_config(instance_config_json)
 
     blueprint_config = BlueprintConfig(
         instance_id=config.instance_id,
@@ -222,6 +359,7 @@ def render_instance(
         public_control_approved=opts.public_control_approved,
         postgres_volume_size_mb=opts.postgres_volume_size_mb,
         broker_volume_size_mb=opts.broker_volume_size_mb,
+        export_volume_size_mb=opts.export_volume_size_mb,
         control_api_image=images["controlApiImage"],
         workflow_worker_image=images["workflowWorkerImage"],
         sandbox_broker_image=images["sandboxBrokerImage"],
@@ -244,6 +382,8 @@ def render_instance(
         agent_authoring=False,
         deterministic_execution=config.feature_flags.deterministic_execution,
         secret_refs=secret_refs,
+        instance_config=instance_config_json,
+        broker_approved_targets_json=render_broker_approved_targets_json(config),
         sandbox_cap=opts.sandbox_cap,
         sandbox_cap_headroom=opts.sandbox_cap_headroom,
         max_instance_concurrency=(
@@ -604,6 +744,14 @@ def _evaluate_blueprint_python(
             "config": {"region": config.region, "sizeMB": config.broker_volume_size_mb},
         }
     )
+    resources.append(
+        {
+            "kind": "volume",
+            "name": "control-evidence-export",
+            "group": "Data",
+            "config": {"region": config.region, "sizeMB": config.export_volume_size_mb},
+        }
+    )
     return {
         "blueprintVersion": BLUEPRINT_VERSION,
         "project": {
@@ -655,6 +803,14 @@ def _fallback_manifest() -> list[OwnedResourceSpec]:
             stateful=True,
             privileged=False,
             parent="service.sandbox-broker",
+        ),
+        OwnedResourceSpec(
+            address="volume.control-evidence-export",
+            kind=ResourceKind.VOLUME,
+            name="control-evidence-export",
+            stateful=True,
+            privileged=False,
+            parent="service.control-api",
         ),
     ]
     for db in LOGICAL_DATABASES:

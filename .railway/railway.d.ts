@@ -7,7 +7,15 @@ declare const process: {
 };
 
 declare module "railway/iac" {
-  export type VariableValue = string | { readonly $ref: string };
+  export type VariableValue =
+    | string
+    | { readonly $ref: string }
+    | { readonly $shared: string }
+    | { readonly $preserve: true }
+    | { readonly type: "reference"; readonly resource: string; readonly output: string }
+    | { readonly type: "sharedReference"; readonly name: string }
+    | { readonly type: "preserve" }
+    | { readonly type: "literal"; readonly value: string };
 
   export type BucketRegion = "sjc" | "iad" | "ams" | "sin";
 
@@ -91,6 +99,14 @@ declare module "railway/iac" {
     autoInstrumentation?: boolean;
   }
 
+  export interface DeployConfig {
+    startCommand?: string;
+    preDeployCommand?: string[];
+    preDeployTimeoutSeconds?: number;
+    healthcheckPath?: string;
+    healthcheckTimeout?: number;
+  }
+
   export interface ServiceConfigInput {
     source?: SourceConfig;
     root?: string;
@@ -99,6 +115,7 @@ declare module "railway/iac" {
     start?: string;
     startCommand?: string;
     preDeploy?: string | string[];
+    deploy?: DeployConfig;
     healthcheck?: string;
     healthcheckTimeout?: number;
     replicas?: number | Record<string, number>;
@@ -114,6 +131,8 @@ declare module "railway/iac" {
     readonly kind: string;
     readonly name: string;
     readonly config: Record<string, unknown>;
+    readonly address?: string;
+    readonly type?: string;
   }
 
   export interface ServiceNode extends ResourceNodeBase {
@@ -214,5 +233,9 @@ declare module "railway/iac" {
     options?: Omit<SourceConfig, "type" | "repo" | "image" | "autoUpdates">,
   ): SourceConfig;
   export function preserve(): VariableValue;
+  export function ref(
+    resource: { readonly name: string; readonly address?: string },
+    output: string,
+  ): VariableValue;
   export function validateGraph(graph: ProjectDefinition): string[];
 }

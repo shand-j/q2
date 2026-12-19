@@ -71,7 +71,9 @@ def test_consultancy_and_client_profiles_render_independently(
         for svc, env in rendered.service_env.items():
             if svc != "sandbox-broker":
                 assert "RAILWAY_TOKEN" not in env
-        assert "BROKER_SIGNING_KEYS_JSON" in rendered.service_env["sandbox-broker"]
+        assert "BROKER_SIGNING_KEYS_JSON" not in rendered.service_env["sandbox-broker"]
+        broker_env = rendered.service_env["sandbox-broker"]
+        assert broker_env["BROKER_SIGNING_KEYS_PATH"] == "/data/keyring.json"
 
 
 @pytest.mark.at("AT-002-01")

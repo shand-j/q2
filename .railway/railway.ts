@@ -6,10 +6,12 @@ import {
   postgres,
   preserve,
   project,
+  ref,
   service,
   volume,
 } from "railway/iac";
 import type {
+  BucketNode,
   BucketRegion,
   ProjectDefinition,
   RailwayContext,
@@ -98,6 +100,9 @@ export interface BlueprintConfig {
   inventoryHmacKeySharedName: string;
   brokerSigningKeysSharedName: string;
   secretRefs: Record<string, string>;
+  instanceConfig: Record<string, unknown>;
+  brokerApprovedTargetsJson: string;
+  exportVolumeSizeMb: number;
   sandboxCap: number;
   sandboxCapHeadroom: number;
   maxInstanceConcurrency: number;
@@ -150,6 +155,57 @@ const PRIVATE_DOMAIN_SERVICES: ReadonlyArray<readonly [string, number]> = [
   ["otel-collector", 4317],
 ];
 
+export type BucketVariable =
+  | "BUCKET"
+  | "ENDPOINT"
+  | "REGION"
+  | "ACCESS_KEY_ID"
+  | "SECRET_ACCESS_KEY";
+
+const BROKER_TARGET_ALLOWED_KEYS = new Set([
+  "host",
+  "ports",
+  "allow_load",
+  "allow_security",
+  "allow_private_network",
+]);
+const BROKER_TARGET_HOST_RE = /^[a-z0-9][a-z0-9.-]*$/;
+const BROKER_TARGET_FORBIDDEN_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "100.100.100.200",
+  "168.63.129.16",
+  "fd00:ec2::254",
+  "metadata.google.internal",
+  "metadata.google",
+  "instance-data",
+  "instance-data.ec2.internal",
+  "metadata",
+  "api.railway.app",
+  "backboard.railway.app",
+  "backboard.railway.com",
+  "railway.app",
+  "railway.com",
+  "ssh.railway.app",
+  "ssh.railway.com",
+  "kubernetes.default",
+  "kubernetes.default.svc",
+  "kubernetes.default.svc.cluster.local",
+  "host.docker.internal",
+  "gateway.docker.internal",
+  "localhost",
+  "railway.internal",
+]);
+const BROKER_TARGET_FORBIDDEN_SUFFIXES = [
+  ".railway.app",
+  ".railway.com",
+  ".rlwy.net",
+  ".railway-registry.com",
+  ".railway.internal",
+  ".localhost",
+  ".local",
+];
+
 const SECRET_VARIABLES: ReadonlyArray<{
   service: string;
   variable: string;
@@ -157,14 +213,25 @@ const SECRET_VARIABLES: ReadonlyArray<{
 }> = [
   { service: "control-api", variable: "PGPASSWORD", privileged: true },
   { service: "control-api", variable: "AWS_SECRET_ACCESS_KEY", privileged: true },
+  {
+    service: "control-api",
+    variable: "RAILWAY_BUCKET_SECRET_ACCESS_KEY",
+    privileged: true,
+  },
   { service: "control-api", variable: "QAAS_INVENTORY_HMAC_KEY", privileged: true },
   { service: "control-api", variable: "CONTROL_API_TOKEN", privileged: true },
+  { service: "control-api", variable: "BROKER_SERVICE_TOKEN", privileged: true },
   { service: "temporal-server", variable: "SQL_PASSWORD", privileged: true },
   { service: "workflow-worker", variable: "PGPASSWORD", privileged: true },
+  { service: "workflow-worker", variable: "AWS_SECRET_ACCESS_KEY", privileged: true },
+  {
+    service: "workflow-worker",
+    variable: "RAILWAY_BUCKET_SECRET_ACCESS_KEY",
+    privileged: true,
+  },
   { service: "workflow-worker", variable: "BROKER_SERVICE_TOKEN", privileged: true },
   { service: "sandbox-broker", variable: "RAILWAY_TOKEN", privileged: true },
   { service: "sandbox-broker", variable: "BROKER_SERVICE_TOKEN", privileged: true },
-  { service: "sandbox-broker", variable: "BROKER_SIGNING_KEYS_JSON", privileged: true },
 ];
 
 function buildManifest(): OwnedResourceSpec[] {
@@ -222,6 +289,15 @@ function buildManifest(): OwnedResourceSpec[] {
     stateful: true,
     privileged: false,
     parent: "service.sandbox-broker",
+    public: false,
+  });
+  specs.push({
+    address: "volume.control-evidence-export",
+    kind: "volume",
+    name: "control-evidence-export",
+    stateful: true,
+    privileged: false,
+    parent: "service.control-api",
     public: false,
   });
   for (const [serviceName, port] of PRIVATE_DOMAIN_SERVICES) {
@@ -377,6 +453,141 @@ function requireSharedName(obj: Record<string, unknown>, key: string): string {
   return value;
 }
 
+function requireInstanceConfig(
+  obj: Record<string, unknown>,
+  expectedInstanceId: string,
+): Record<string, unknown> {
+  if (!isRecord(obj.instanceConfig)) {
+    throw new Error("blueprint config instanceConfig must be a JSON object");
+  }
+  const instanceConfig = obj.instanceConfig;
+  if (
+    typeof instanceConfig.instance_id !== "string" ||
+    instanceConfig.instance_id !== expectedInstanceId
+  ) {
+    throw new Error(
+      "blueprint config instanceConfig.instance_id must match instanceId",
+    );
+  }
+  if (!isRecord(instanceConfig.feature_flags)) {
+    throw new Error("blueprint config instanceConfig.feature_flags is required");
+  }
+  if (instanceConfig.feature_flags.agent_authoring !== false) {
+    throw new Error("instanceConfig feature_flags.agent_authoring must be false");
+  }
+  if (!isRecord(instanceConfig.inference_profile)) {
+    throw new Error("blueprint config instanceConfig.inference_profile is required");
+  }
+  if (instanceConfig.inference_profile.fallback_policy !== "fail_closed") {
+    throw new Error("instanceConfig inference fallback_policy must be fail_closed");
+  }
+  return instanceConfig;
+}
+
+function isIpv4Literal(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every(
+    (part) =>
+      /^[0-9]+$/.test(part) &&
+      (part.length === 1 || !part.startsWith("0")) &&
+      Number(part) <= 255,
+  );
+}
+
+function isBlueprintBrokerHostAllowed(normalizedHost: string): boolean {
+  if (!BROKER_TARGET_HOST_RE.test(normalizedHost) || isIpv4Literal(normalizedHost)) {
+    return false;
+  }
+  if (BROKER_TARGET_FORBIDDEN_HOSTS.has(normalizedHost)) {
+    return false;
+  }
+  if (
+    normalizedHost.startsWith("metadata.") &&
+    normalizedHost.endsWith(".google.internal")
+  ) {
+    return false;
+  }
+  return !BROKER_TARGET_FORBIDDEN_SUFFIXES.some((suffix) =>
+    normalizedHost.endsWith(suffix),
+  );
+}
+
+function requireBrokerApprovedTargets(
+  obj: Record<string, unknown>,
+  key: string,
+): string {
+  const value = requireString(obj, key);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error(`blueprint config ${key} must be valid JSON`);
+  }
+  if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 64) {
+    throw new Error(`blueprint config ${key} must encode 1..64 targets`);
+  }
+  for (const entry of parsed) {
+    let target: Record<string, unknown>;
+    if (typeof entry === "string") {
+      target = { host: entry };
+    } else if (isRecord(entry)) {
+      target = entry;
+    } else {
+      throw new Error(
+        `blueprint config ${key} entries must be strings or objects`,
+      );
+    }
+    for (const field of Object.keys(target)) {
+      if (!BROKER_TARGET_ALLOWED_KEYS.has(field)) {
+        throw new Error(`blueprint config ${key} has an unknown target field`);
+      }
+    }
+    const rawHost = target.host;
+    if (typeof rawHost !== "string") {
+      throw new Error(`blueprint config ${key} requires a host string`);
+    }
+    const host = rawHost.trim().toLowerCase().replace(/\.$/, "");
+    if (!isBlueprintBrokerHostAllowed(host)) {
+      throw new Error(
+        `blueprint config ${key} hosts must be non-private non-internal DNS names`,
+      );
+    }
+    const ports = target.ports ?? [443];
+    if (
+      !Array.isArray(ports) ||
+      ports.length < 1 ||
+      ports.length > 16 ||
+      !ports.every(
+        (p) =>
+          typeof p === "number" &&
+          Number.isInteger(p) &&
+          p >= 1 &&
+          p <= 65535,
+      )
+    ) {
+      throw new Error(
+        `blueprint config ${key} ports must be 1..16 integers in 1..65535`,
+      );
+    }
+    for (const flag of [
+      "allow_load",
+      "allow_security",
+      "allow_private_network",
+    ]) {
+      if (target[flag] !== undefined && typeof target[flag] !== "boolean") {
+        throw new Error(`blueprint config ${key} ${flag} must be a boolean`);
+      }
+    }
+    if (target.allow_private_network === true) {
+      throw new Error(
+        `blueprint config ${key} must not enable allow_private_network targets`,
+      );
+    }
+  }
+  return value;
+}
+
 export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
   if (!isRecord(raw)) {
     throw new Error("blueprint config must be a JSON object");
@@ -409,9 +620,9 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
     );
   }
 
-  const sandboxCap = requireInt(raw, "sandboxCap", 1, 10000);
-  const sandboxCapHeadroom = requireInt(raw, "sandboxCapHeadroom", 0, 9999);
-  const maxInstanceConcurrency = requireInt(raw, "maxInstanceConcurrency", 1, 10000);
+  const sandboxCap = requireInt(raw, "sandboxCap", 1, 1000);
+  const sandboxCapHeadroom = requireInt(raw, "sandboxCapHeadroom", 1, 100);
+  const maxInstanceConcurrency = requireInt(raw, "maxInstanceConcurrency", 1, 128);
   if (maxInstanceConcurrency > sandboxCap - sandboxCapHeadroom) {
     throw new Error(
       "maxInstanceConcurrency must not exceed sandboxCap - sandboxCapHeadroom",
@@ -442,8 +653,9 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
     }
   }
 
+  const instanceId = requireString(raw, "instanceId");
   const cfg: BlueprintConfig = {
-    instanceId: requireString(raw, "instanceId"),
+    instanceId,
     workspace: requireString(raw, "workspace"),
     workspaceOwner,
     projectName: requireString(raw, "projectName"),
@@ -475,10 +687,16 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
     inventoryHmacKeySharedName: requireSharedName(raw, "inventoryHmacKeySharedName"),
     brokerSigningKeysSharedName: requireSharedName(raw, "brokerSigningKeysSharedName"),
     secretRefs,
+    instanceConfig: requireInstanceConfig(raw, instanceId),
+    brokerApprovedTargetsJson: requireBrokerApprovedTargets(
+      raw,
+      "brokerApprovedTargetsJson",
+    ),
+    exportVolumeSizeMb: requireInt(raw, "exportVolumeSizeMb", 256, 1048576),
     sandboxCap,
     sandboxCapHeadroom,
     maxInstanceConcurrency,
-    maxSourceConcurrency: requireInt(raw, "maxSourceConcurrency", 1, 10000),
+    maxSourceConcurrency: requireInt(raw, "maxSourceConcurrency", 1, 128),
     replicas: requireInt(raw, "replicas", 1, 8),
   };
 
@@ -519,6 +737,10 @@ function sharedRef(ctx: RailwayContext, name: string): VariableValue {
   return ctx.shared[name];
 }
 
+function bucketRef(node: BucketNode, variable: BucketVariable): VariableValue {
+  return ref(node, variable);
+}
+
 export function buildRailwayProject(
   ctx: RailwayContext,
   overrides?: Partial<BlueprintConfig>,
@@ -538,6 +760,7 @@ export function buildRailwayProject(
     publicControlApproved: false,
     postgresVolumeSizeMb: 10240,
     brokerVolumeSizeMb: 1024,
+    exportVolumeSizeMb: 1024,
     inferenceEnabled: false,
     inferenceChatEndpoint: null,
     inferenceEmbeddingEndpoint: null,
@@ -575,6 +798,10 @@ export function buildRailwayProject(
     region,
     sizeMB: cfg.brokerVolumeSizeMb,
   });
+  const controlEvidenceExport = volume("control-evidence-export", {
+    region,
+    sizeMB: cfg.exportVolumeSizeMb,
+  });
 
   const pgEnv = {
     PGHOST: pg.env.PGHOST,
@@ -592,19 +819,40 @@ export function buildRailwayProject(
 
   const disabledFlags = {
     ...M0_M1_DISABLED_FLAGS,
-    INFERENCE_ENABLED: cfg.inferenceEnabled ? "true" : "false",
+    INFERENCE_ENABLED: "false",
+  };
+
+  const bucketEnv = {
+    RAILWAY_BUCKET_NAME: bucketRef(artifacts, "BUCKET"),
+    S3_BUCKET: bucketRef(artifacts, "BUCKET"),
+    AWS_S3_BUCKET: bucketRef(artifacts, "BUCKET"),
+    AWS_S3_BUCKET_NAME: bucketRef(artifacts, "BUCKET"),
+    RAILWAY_BUCKET_ENDPOINT: bucketRef(artifacts, "ENDPOINT"),
+    S3_ENDPOINT_URL: bucketRef(artifacts, "ENDPOINT"),
+    AWS_ENDPOINT_URL: bucketRef(artifacts, "ENDPOINT"),
+    RAILWAY_BUCKET_REGION: bucketRef(artifacts, "REGION"),
+    AWS_DEFAULT_REGION: bucketRef(artifacts, "REGION"),
+    AWS_REGION: bucketRef(artifacts, "REGION"),
+    RAILWAY_BUCKET_ACCESS_KEY_ID: bucketRef(artifacts, "ACCESS_KEY_ID"),
+    AWS_ACCESS_KEY_ID: bucketRef(artifacts, "ACCESS_KEY_ID"),
+    RAILWAY_BUCKET_SECRET_ACCESS_KEY: bucketRef(artifacts, "SECRET_ACCESS_KEY"),
+    AWS_SECRET_ACCESS_KEY: bucketRef(artifacts, "SECRET_ACCESS_KEY"),
+    S3_PATH_STYLE: "true",
+    S3_PREFIX: "evidence",
   };
 
   const controlApi = service("control-api", {
     source: image(cfg.controlApiImage),
     start: "uvicorn qaas.api.main:app --host 0.0.0.0 --port 8080",
     preDeploy: ["python -m qaas.deployment.migrations"],
+    deploy: { preDeployTimeoutSeconds: 600 },
     healthcheck: "/healthz",
     healthcheckTimeout: 300,
     replicas: { [region]: cfg.replicas },
     ...(publicControlEnabled && cfg.publicControlDomain
       ? { domains: [{ domain: cfg.publicControlDomain, port: 8080 }] }
       : {}),
+    volumeMounts: { "/evidence-exports": controlEvidenceExport },
     tracing: { enabled: true, autoInstrumentation: true },
     env: {
       QAAS_MANAGED_BY: MANAGED_BY,
@@ -613,6 +861,7 @@ export function buildRailwayProject(
       ...pgEnv,
       ...telemetryEnv,
       QAAS_INSTANCE_ID: cfg.instanceId,
+      QAAS_INSTANCE_CONFIG_JSON: JSON.stringify(cfg.instanceConfig),
       QAAS_ENVIRONMENT: environment,
       QAAS_DATABASE_NAME: "qaas_app",
       QAAS_EVIDENCE_DATABASE: "qaas_evidence",
@@ -621,13 +870,15 @@ export function buildRailwayProject(
       QAAS_LOGICAL_DATABASES: LOGICAL_DATABASES.join(","),
       QAAS_ARTIFACT_BUCKET: artifacts.name,
       QAAS_ARTIFACT_BUCKET_REGION: cfg.bucketRegion,
+      QAAS_EVIDENCE_MODE: "required",
+      QAAS_EXPORT_ROOT: "/evidence-exports",
+      ...bucketEnv,
       TEMPORAL_ADDRESS: "temporal-server.railway.internal:7233",
+      TEMPORAL_NAMESPACE: "default",
+      TEMPORAL_TASK_QUEUE: "qaas-deterministic",
+      BROKER_BASE_URL: "http://sandbox-broker.railway.internal:8080",
       SANDBOX_BROKER_URL: "http://sandbox-broker.railway.internal:8080",
-      AWS_S3_BUCKET_NAME: artifacts.name,
-      AWS_DEFAULT_REGION: cfg.bucketRegion,
-      AWS_ENDPOINT_URL: preserve(),
-      AWS_ACCESS_KEY_ID: preserve(),
-      AWS_SECRET_ACCESS_KEY: preserve(),
+      BROKER_SERVICE_TOKEN: sharedRef(ctx, cfg.brokerServiceTokenSharedName),
       QAAS_INVENTORY_HMAC_KEY: sharedRef(ctx, cfg.inventoryHmacKeySharedName),
       CONTROL_API_TOKEN: sharedRef(ctx, cfg.controlApiTokenSharedName),
       QAAS_SECRET_REFS_JSON: JSON.stringify(cfg.secretRefs),
@@ -692,24 +943,27 @@ export function buildRailwayProject(
       ...pgEnv,
       ...telemetryEnv,
       QAAS_INSTANCE_ID: cfg.instanceId,
+      QAAS_INSTANCE_CONFIG_JSON: JSON.stringify(cfg.instanceConfig),
       QAAS_ENVIRONMENT: environment,
       QAAS_DATABASE_NAME: "qaas_app",
+      QAAS_EVIDENCE_MODE: "required",
+      ...bucketEnv,
       TEMPORAL_ADDRESS: "temporal-server.railway.internal:7233",
       TEMPORAL_NAMESPACE: "default",
       TEMPORAL_TASK_QUEUE: "qaas-deterministic",
+      BROKER_BASE_URL: "http://sandbox-broker.railway.internal:8080",
       SANDBOX_BROKER_URL: "http://sandbox-broker.railway.internal:8080",
       BROKER_SERVICE_TOKEN: sharedRef(ctx, cfg.brokerServiceTokenSharedName),
       QAAS_SECRET_REFS_JSON: JSON.stringify(cfg.secretRefs),
       QAAS_RETRY_OWNER: "temporal",
+      QAAS_INFERENCE_FALLBACK_POLICY: "fail_closed",
       QAAS_DETERMINISTIC_EXECUTION: cfg.deterministicExecution ? "true" : "false",
     },
   });
 
   const sandboxBroker = service("sandbox-broker", {
-    source: image(cfg.sandboxBrokerImage, {
-      rootDirectory: "services/sandbox-broker",
-    }),
-    start: "node dist/index.js",
+    source: image(cfg.sandboxBrokerImage),
+    start: "/app/services/sandbox-broker/docker-entrypoint.sh",
     healthcheck: "/healthz",
     healthcheckTimeout: 120,
     replicas: { [region]: 1 },
@@ -720,6 +974,7 @@ export function buildRailwayProject(
       QAAS_BLUEPRINT_VERSION: BLUEPRINT_VERSION,
       ...disabledFlags,
       ...telemetryEnv,
+      NODE_ENV: "production",
       QAAS_INSTANCE_ID: cfg.instanceId,
       BROKER_INSTANCE_ID: cfg.instanceId,
       BROKER_HOST: "0.0.0.0",
@@ -735,9 +990,11 @@ export function buildRailwayProject(
       BROKER_MAX_SOURCE_CONCURRENCY: String(cfg.maxSourceConcurrency),
       BROKER_DEFAULT_REGION: region,
       BROKER_STATE_PATH: "/data/broker-state.json",
+      BROKER_STATE_REQUIRE_MOUNT: "true",
       BROKER_REQUIRE_MOUNT: "true",
-      BROKER_PROFILE_DIR: "/app/profiles/runners/v1",
-      BROKER_SIGNING_KEYS_JSON: sharedRef(ctx, cfg.brokerSigningKeysSharedName),
+      BROKER_SIGNING_KEYS_PATH: "/data/keyring.json",
+      BROKER_PROFILE_DIR: "/data/profiles",
+      BROKER_APPROVED_TARGETS_JSON: cfg.brokerApprovedTargetsJson,
       BROKER_ALLOW_PRIVATE_NETWORK: "false",
     },
   });
@@ -773,7 +1030,7 @@ export function buildRailwayProject(
       ]),
       ...group("Workers", [workflowWorker]),
       ...group("Execution", [sandboxBroker]),
-      ...group("Data", [pg, artifacts, brokerState]),
+      ...group("Data", [pg, artifacts, brokerState, controlEvidenceExport]),
     ],
   });
 }

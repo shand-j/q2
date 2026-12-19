@@ -108,10 +108,13 @@ class BlueprintConfig(DeploymentModel):
     inventory_hmac_key_shared_name: str = "QAAS_INSTANCE_HMAC_KEY"
     broker_signing_keys_shared_name: str = "QAAS_BROKER_SIGNING_KEYS"
     secret_refs: dict[str, str] = Field(default_factory=dict)
-    sandbox_cap: int = Field(default=50, ge=1)
-    sandbox_cap_headroom: int = Field(default=2, ge=0)
-    max_instance_concurrency: int = Field(default=8, ge=1)
-    max_source_concurrency: int = Field(default=4, ge=1)
+    instance_config: dict[str, Any] = Field(default_factory=dict)
+    broker_approved_targets_json: str = ""
+    export_volume_size_mb: int = Field(default=1024, ge=256, le=1048576)
+    sandbox_cap: int = Field(default=50, ge=1, le=1000)
+    sandbox_cap_headroom: int = Field(default=2, ge=1, le=100)
+    max_instance_concurrency: int = Field(default=8, ge=1, le=128)
+    max_source_concurrency: int = Field(default=4, ge=1, le=128)
     replicas: int = Field(default=1, ge=1, le=8)
 
 
