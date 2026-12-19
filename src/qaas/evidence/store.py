@@ -1945,7 +1945,12 @@ class SqlAlchemyEvidenceStore:
                     created_at=defect.created_at,
                 )
             )
-            await db.flush()
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                raise UploadConflictError(
+                    "concurrent conflicting defect insert"
+                ) from exc
             if journal is not None:
                 journal.defect_ids.append(defect.defect_id)
 
@@ -1971,30 +1976,33 @@ class SqlAlchemyEvidenceStore:
     async def put_hold(self, hold: EvidenceHold) -> EvidenceHold:
         """Create a hold idempotently; existing holds cannot be altered or released."""
         journal = _ACTIVE_RESTORE_JOURNAL.get()
-        async with self._write_tx() as db:
-            row = await db.get(EvidenceHoldRow, hold.hold_id)
-            if row is None:
-                db.add(
-                    EvidenceHoldRow(
-                        hold_id=hold.hold_id,
-                        instance_id=hold.instance_id,
-                        scope=hold.scope.value,
-                        target_id=hold.target_id,
-                        hold_type=hold.hold_type.value,
-                        reason=hold.reason,
-                        active=hold.active,
-                        created_by=hold.created_by,
-                        created_at=hold.created_at,
-                        released_at=hold.released_at,
-                        released_by=hold.released_by,
+        try:
+            async with self._write_tx() as db:
+                row = await db.get(EvidenceHoldRow, hold.hold_id)
+                if row is None:
+                    db.add(
+                        EvidenceHoldRow(
+                            hold_id=hold.hold_id,
+                            instance_id=hold.instance_id,
+                            scope=hold.scope.value,
+                            target_id=hold.target_id,
+                            hold_type=hold.hold_type.value,
+                            reason=hold.reason,
+                            active=hold.active,
+                            created_by=hold.created_by,
+                            created_at=hold.created_at,
+                            released_at=hold.released_at,
+                            released_by=hold.released_by,
+                        )
                     )
-                )
-                if journal is not None:
-                    journal.hold_ids.append(hold.hold_id)
-                return hold
-            existing = _hold_from_row(row)
-            _check_hold_compatible(existing, hold)
-            return existing
+                    if journal is not None:
+                        journal.hold_ids.append(hold.hold_id)
+                    return hold
+                existing = _hold_from_row(row)
+                _check_hold_compatible(existing, hold)
+                return existing
+        except IntegrityError as exc:
+            raise UploadConflictError("concurrent conflicting hold insert") from exc
 
     async def release_hold(
         self, instance_id: str, hold_id: str, *, released_by: str, released_at: datetime
@@ -2054,29 +2062,36 @@ class SqlAlchemyEvidenceStore:
     async def link_proposal(self, ref: ProposalEvidenceRef) -> None:
         """Link a proposal to a bundle."""
         journal = _ACTIVE_RESTORE_JOURNAL.get()
-        async with self._write_tx() as db:
-            row = await db.get(
-                EvidenceProposalRefRow, (ref.proposal_id, ref.evidence_id)
-            )
-            if row is None:
-                db.add(
-                    EvidenceProposalRefRow(
-                        proposal_id=ref.proposal_id,
-                        evidence_id=ref.evidence_id,
-                        instance_id=ref.instance_id,
-                        proposal_status=ref.proposal_status,
-                        updated_at=ref.updated_at,
+        try:
+            async with self._write_tx() as db:
+                row = await db.get(
+                    EvidenceProposalRefRow, (ref.proposal_id, ref.evidence_id)
+                )
+                if row is None:
+                    db.add(
+                        EvidenceProposalRefRow(
+                            proposal_id=ref.proposal_id,
+                            evidence_id=ref.evidence_id,
+                            instance_id=ref.instance_id,
+                            proposal_status=ref.proposal_status,
+                            updated_at=ref.updated_at,
+                        )
                     )
-                )
-                if journal is not None:
-                    journal.proposal_links.append((ref.proposal_id, ref.evidence_id))
-            elif row.instance_id != ref.instance_id:
-                raise CrossInstanceAccessError(
-                    "proposal reference belongs to another instance"
-                )
-            else:
-                row.proposal_status = ref.proposal_status
-                row.updated_at = ref.updated_at
+                    if journal is not None:
+                        journal.proposal_links.append(
+                            (ref.proposal_id, ref.evidence_id)
+                        )
+                elif row.instance_id != ref.instance_id:
+                    raise CrossInstanceAccessError(
+                        "proposal reference belongs to another instance"
+                    )
+                else:
+                    row.proposal_status = ref.proposal_status
+                    row.updated_at = ref.updated_at
+        except IntegrityError as exc:
+            raise UploadConflictError(
+                "concurrent conflicting proposal link insert"
+            ) from exc
 
     async def list_proposal_refs(
         self, instance_id: str, *, evidence_id: str | None = None
@@ -2133,7 +2148,12 @@ class SqlAlchemyEvidenceStore:
                     created_at=decision.evaluated_at,
                 )
             )
-            await db.flush()
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                raise UploadConflictError(
+                    "concurrent conflicting retention decision insert"
+                ) from exc
             if journal is not None:
                 journal.retention_decision_ids.append(decision.decision_id)
 
