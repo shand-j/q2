@@ -10,17 +10,21 @@ authenticated, execution-scoped HTTP API (``/execution/start``,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
+import math
 import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import quote
 
 import httpx
 from pydantic import Field, ValidationError, field_validator
+from temporalio import activity as temporal_activity
 
 from qaas.contracts.adapter_spi import (
     AdapterError,
@@ -47,7 +51,7 @@ from qaas.contracts.models import RunSpec
 from qaas.contracts.redaction import redact_text
 from qaas.deployment.errors import MissingScopedTokenError, PlaintextSecretError
 from qaas.deployment.secrets import SECRET_REF_RE
-from qaas.orchestration.errors import ProfileResolutionError
+from qaas.orchestration.errors import OrchestrationError, ProfileResolutionError
 from qaas.orchestration.models import (
     Clock,
     SideEffectKind,
@@ -99,6 +103,88 @@ _TERMINAL_SHARD_STATES = frozenset(
 _IDEMPOTENCY_CONFLICT_CODES = frozenset(
     {"IDEMPOTENCY_CONFLICT", "idempotency_conflict"}
 )
+_PARAM_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_MAX_PARAMETERS_PER_SHARD = 64
+_MAX_PARAMETER_STR_CHARS = 1024
+_MAX_PARAMETER_INT = (1 << 53) - 1
+_DOWNLOAD_PATH_RE = re.compile(r"^/v1/executions/[^/?#\\]+/artifacts/[0-9a-f]{64}$")
+_MAX_STAGED_DOWNLOAD_BYTES = 256 * 1024 * 1024
+
+
+class BrokerProviderError(OrchestrationError):
+    """Typed broker bridge read/stream error with taxonomy and retry flag."""
+
+    code = "broker_provider_error"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        error_class: ErrorClass = ErrorClass.INFRASTRUCTURE_FAILURE,
+        retryable: bool = True,
+        outcome: EffectOutcome | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.error_class = error_class
+        self.retryable = retryable
+        self.outcome = outcome
+
+    @classmethod
+    def from_outcome(cls, outcome: EffectOutcome) -> BrokerProviderError:
+        """Wrap a failed/unknown ``EffectOutcome`` as a typed exception."""
+        err = outcome.error
+        return cls(
+            _redact(err.message if err else "broker provider call failed", ""),
+            code=err.code if err else "broker_call_failed",
+            error_class=(err.error_class if err else ErrorClass.INFRASTRUCTURE_FAILURE),
+            retryable=bool(
+                err
+                and (
+                    err.retryable
+                    or err.error_class == ErrorClass.INFRASTRUCTURE_FAILURE
+                )
+            ),
+            outcome=outcome,
+        )
+
+
+def _bounded_parameters(raw: Any) -> dict[str, str | int | float | bool]:
+    """Extract only bounded primitive ``str|int|float|bool`` parameter entries."""
+    if not isinstance(raw, Mapping):
+        return {}
+    clean: dict[str, str | int | float | bool] = {}
+    for key in sorted(k for k in raw if isinstance(k, str)):
+        if len(clean) >= _MAX_PARAMETERS_PER_SHARD:
+            break
+        if not _PARAM_KEY_RE.match(key):
+            continue
+        value = raw[key]
+        if _is_bounded_primitive(value):
+            clean[key] = value
+    return clean
+
+
+def _is_bounded_primitive(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    if type(value) is int:
+        return abs(value) <= _MAX_PARAMETER_INT
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        return len(value) <= _MAX_PARAMETER_STR_CHARS
+    return False
+
+
+def _normalize_sha256(value: str) -> str:
+    digest = value.strip().lower()
+    normalized = digest if digest.startswith("sha256:") else f"sha256:{digest}"
+    if not _DIGEST_RE.match(normalized):
+        msg = "expected staged artifact digest is not sha256:<64 lowercase hex>"
+        raise ValueError(msg)
+    return normalized
+
 
 RunSpecLoader = Callable[[str, str], Awaitable[dict[str, Any] | None]]
 SecretResolver = Callable[[str], str | None]
@@ -225,6 +311,11 @@ class _ShardView:
     artifacts: list[dict[str, Any]]
     missing_evidence: list[str]
     egress_denials: int
+    exit_code: int | None = None
+    timed_out: bool = False
+    truncated: bool = False
+    provenance: dict[str, Any] | None = None
+    attempt: int = 1
 
     @property
     def terminal(self) -> bool:
@@ -312,6 +403,8 @@ def _parse_shard(raw: Any) -> _ShardView:
         msg = "broker shard artifacts must be a list of objects"
         raise ValueError(msg)
     egress_denials = latest.get("egress_denials", 0)
+    exit_code = latest.get("exit_code")
+    attempt_no = latest.get("attempt")
     return _ShardView(
         shard_key=_require_str(raw, "shard_key"),
         ordinal=ordinal,
@@ -328,6 +421,11 @@ def _parse_shard(raw: Any) -> _ShardView:
         artifacts=[dict(a) for a in artifacts],
         missing_evidence=_str_list(latest, "missing_evidence"),
         egress_denials=int(egress_denials) if type(egress_denials) is int else 0,
+        exit_code=exit_code if type(exit_code) is int else None,
+        timed_out=bool(latest.get("timed_out", False)),
+        truncated=bool(latest.get("truncated", False)),
+        provenance=dict(provenance) if isinstance(provenance, dict) else None,
+        attempt=attempt_no if type(attempt_no) is int and attempt_no >= 1 else 1,
     )
 
 
@@ -394,7 +492,7 @@ def _ordinal_from_shard_id(shard_id: str | None) -> int | None:
 
 
 def _redact(message: str, token: str) -> str:
-    return redact_text(message, [token])[:512]
+    return redact_text(message, [token] if token else [])[:512]
 
 
 class HttpBrokerEffectProvider:
@@ -457,6 +555,7 @@ class HttpBrokerEffectProvider:
         self._shard_plans: dict[tuple[str, str, int], int] = {}
         self._start_locks: dict[tuple[str, str, int], asyncio.Lock] = {}
         self._profile_digests: dict[tuple[str, str], str] = {}
+        self._profile_items: dict[tuple[str, str], dict[str, Any]] = {}
         self._state_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
@@ -501,6 +600,21 @@ class HttpBrokerEffectProvider:
             cached = self._profile_digests.get(cache_key)
         if cached and _DIGEST_RE.match(cached):
             return cached
+        profiles = await self._fetch_profiles()
+        async with self._state_lock:
+            self._cache_profile_entries(profiles)
+            resolved = self._profile_digests.get(cache_key)
+        if not resolved:
+            raise ProfileResolutionError(
+                f"runner profile {cache_key[0]}@{cache_key[1]} "
+                "has no signed digest on broker",
+                error_class=ErrorClass.MISSING_CONTEXT,
+                retryable=False,
+                code="profile_not_found",
+            )
+        return resolved
+
+    async def _fetch_profiles(self) -> list[dict[str, Any]]:
         try:
             payload = await self._call("GET", "/v1/profiles")
         except _BrokerCallError as exc:
@@ -527,28 +641,296 @@ class HttpBrokerEffectProvider:
                 retryable=False,
                 code="malformed_profiles_response",
             )
+        return [entry for entry in profiles if isinstance(entry, dict)]
+
+    def _cache_profile_entries(self, profiles: list[dict[str, Any]]) -> None:
+        for entry in profiles:
+            if (
+                isinstance(entry.get("profile_id"), str)
+                and isinstance(entry.get("version"), str)
+                and isinstance(entry.get("digest"), str)
+                and _DIGEST_RE.match(entry["digest"])
+            ):
+                key = (entry["profile_id"], entry["version"])
+                self._profile_digests[key] = entry["digest"]
+                self._profile_items[key] = dict(entry)
+
+    async def resolve_profile_metadata(self, spec: RunSpec) -> dict[str, Any]:
+        """Return profile ``digest`` and ``required_evidence`` for ``spec``.
+
+        Fetches and caches full ``/v1/profiles`` items so evidence planning can
+        verify the signed digest and read broker-required evidence kinds.
+        """
+        cache_key = (spec.execution_profile.profile_id, spec.execution_profile.version)
         async with self._state_lock:
-            for entry in profiles:
-                if (
-                    isinstance(entry, dict)
-                    and isinstance(entry.get("profile_id"), str)
-                    and isinstance(entry.get("version"), str)
-                    and isinstance(entry.get("digest"), str)
-                    and _DIGEST_RE.match(entry["digest"])
-                ):
-                    self._profile_digests[(entry["profile_id"], entry["version"])] = (
-                        entry["digest"]
-                    )
-            resolved = self._profile_digests.get(cache_key)
-        if not resolved:
+            item = self._profile_items.get(cache_key)
+        if item is None:
+            profiles = await self._fetch_profiles()
+            async with self._state_lock:
+                self._cache_profile_entries(profiles)
+                item = self._profile_items.get(cache_key)
+        if item is None or not _DIGEST_RE.match(str(item.get("digest") or "")):
             raise ProfileResolutionError(
                 f"runner profile {cache_key[0]}@{cache_key[1]} "
-                "has no signed digest on broker",
+                "has no signed profile metadata on broker",
                 error_class=ErrorClass.MISSING_CONTEXT,
                 retryable=False,
                 code="profile_not_found",
             )
-        return resolved
+        digest = str(item["digest"])
+        if spec.execution_profile.sha256 and spec.execution_profile.sha256 != digest:
+            raise ProfileResolutionError(
+                "broker /v1/profiles digest does not match execution_profile.sha256",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+                code="profile_digest_mismatch",
+            )
+        raw_required = item.get("required_evidence")
+        required_evidence: list[str] | None = None
+        if isinstance(raw_required, list) and all(
+            isinstance(v, str) for v in raw_required
+        ):
+            required_evidence = list(raw_required)
+        result = dict(item)
+        result["digest"] = digest
+        result["required_evidence"] = required_evidence
+        return result
+
+    async def get_execution_record(
+        self,
+        execution_id: str,
+        *,
+        expected_run_id: str | None = None,
+        expected_attempt: int | None = None,
+    ) -> dict[str, Any]:
+        """Fetch the full broker execution record from ``GET /v1/executions/{id}``.
+
+        Raises:
+            BrokerProviderError: On HTTP failure, malformed payload, or
+                cross-instance / run / attempt identity mismatch.
+        """
+        if not isinstance(execution_id, str) or not execution_id.strip():
+            raise BrokerProviderError(
+                "execution_id must be a non-empty string",
+                code="invalid_execution_id",
+                error_class=ErrorClass.MISSING_CONTEXT,
+                retryable=False,
+            )
+        try:
+            payload = await self._call(
+                "GET",
+                f"/v1/executions/{quote(execution_id, safe='')}",
+                handle=execution_id,
+            )
+        except _BrokerCallError as exc:
+            raise BrokerProviderError.from_outcome(exc.outcome) from exc
+        raw = payload.get("execution") if isinstance(payload, dict) else None
+        try:
+            view = _parse_execution(raw)
+        except ValueError as exc:
+            raise BrokerProviderError(
+                _redact(f"malformed broker execution record: {exc}", self._token),
+                code="malformed_execution",
+                error_class=ErrorClass.MALFORMED_RESPONSE,
+                retryable=False,
+            ) from exc
+        if view.instance_id != self.instance_id:
+            raise BrokerProviderError(
+                "broker execution belongs to another engagement",
+                code="cross_instance_access_denied",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+        if (expected_run_id is not None and view.run_id != expected_run_id) or (
+            expected_attempt is not None and view.attempt != expected_attempt
+        ):
+            raise BrokerProviderError(
+                "broker execution record does not match requested run/attempt",
+                code="broker_identity_mismatch",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+        async with self._state_lock:
+            self._executions[(view.instance_id, view.run_id, view.attempt)] = (
+                view.execution_id
+            )
+            self._run_idem_keys[(view.instance_id, view.run_id, view.attempt)] = (
+                view.idempotency_key
+            )
+            for shard in view.shards:
+                if shard.sandbox_id:
+                    self._sandbox_to_execution[shard.sandbox_id] = view.execution_id
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    async def fetch_staged_artifact(
+        self,
+        download_path: str,
+        *,
+        expected_size_bytes: int,
+        staged_sha256: str,
+        max_size_bytes: int = _MAX_STAGED_DOWNLOAD_BYTES,
+        timeout_seconds: float = 120.0,
+    ) -> bytes:
+        """Stream a staged artifact from broker and verify size and SHA-256.
+
+        Uses bearer auth on the broker origin, ``follow_redirects=False``, and
+        never returns bytes unless HTTP 200, Content-Length (when present),
+        streamed byte count, and ``staged_sha256`` all match.
+
+        Raises:
+            BrokerProviderError: On invalid path/digest, non-200 response,
+                redirect, timeout, size overrun/mismatch, or digest mismatch.
+        """
+        if (
+            not isinstance(download_path, str)
+            or not download_path.startswith("/")
+            or download_path.startswith("//")
+            or not _DOWNLOAD_PATH_RE.match(download_path)
+            or ".." in download_path.split("/")
+        ):
+            raise BrokerProviderError(
+                "artifact download_path is not a valid broker staged artifact path",
+                code="invalid_download_path",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+        try:
+            expected_digest = _normalize_sha256(staged_sha256)
+        except ValueError as exc:
+            raise BrokerProviderError(
+                str(exc),
+                code="invalid_staged_digest",
+                error_class=ErrorClass.MALFORMED_RESPONSE,
+                retryable=False,
+            ) from exc
+        ceiling = min(max(0, max_size_bytes), _MAX_STAGED_DOWNLOAD_BYTES)
+        if (
+            type(expected_size_bytes) is not int
+            or expected_size_bytes < 0
+            or expected_size_bytes > ceiling
+        ):
+            raise BrokerProviderError(
+                "expected staged artifact size exceeds bounded download limit",
+                code="artifact_size_limit",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+
+        base = httpx.URL(self.config.base_url)
+        target = httpx.URL(f"{self.config.base_url}{download_path}")
+        if (
+            target.scheme != base.scheme
+            or target.host != base.host
+            or target.port != base.port
+            or target.query
+            or target.fragment
+        ):
+            raise BrokerProviderError(
+                "artifact download URL does not stay on configured broker origin",
+                code="artifact_origin_mismatch",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+
+        total_budget = max(1.0, min(float(timeout_seconds), 300.0))
+        request_timeout = httpx.Timeout(
+            min(60.0, total_budget), connect=min(60.0, total_budget)
+        )
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/octet-stream",
+        }
+        deadline = time.monotonic() + total_budget
+        hasher = hashlib.sha256()
+        chunks: list[bytes] = []
+        received = 0
+        try:
+            async with self._client.stream(
+                "GET",
+                str(target),
+                headers=headers,
+                follow_redirects=False,
+                timeout=request_timeout,
+            ) as response:
+                status_code = response.status_code
+                if status_code != 200:
+                    if 300 <= status_code < 400:
+                        raise BrokerProviderError(
+                            f"artifact download redirect HTTP {status_code} refused",
+                            code="artifact_redirect_forbidden",
+                            error_class=ErrorClass.SECURITY_SIGNAL,
+                            retryable=False,
+                        )
+                    retryable = status_code in (408, 429) or status_code >= 500
+                    err_class = (
+                        ErrorClass.PROVIDER_THROTTLE
+                        if status_code == 429
+                        else ErrorClass.INFRASTRUCTURE_FAILURE
+                        if retryable
+                        else ErrorClass.SECURITY_SIGNAL
+                        if status_code in (401, 403)
+                        else ErrorClass.MALFORMED_RESPONSE
+                    )
+                    raise BrokerProviderError(
+                        f"broker artifact download failed with HTTP {status_code}",
+                        code="artifact_download_http_error",
+                        error_class=err_class,
+                        retryable=retryable,
+                    )
+                content_length = response.headers.get("content-length")
+                if content_length is not None:
+                    stripped = content_length.strip()
+                    if not stripped.isdigit() or int(stripped) != expected_size_bytes:
+                        raise BrokerProviderError(
+                            "artifact Content-Length does not match expected size",
+                            code="artifact_size_mismatch",
+                            error_class=ErrorClass.SECURITY_SIGNAL,
+                            retryable=False,
+                        )
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    received += len(chunk)
+                    if received > expected_size_bytes:
+                        raise BrokerProviderError(
+                            "artifact stream exceeded expected size; aborted",
+                            code="artifact_size_overrun",
+                            error_class=ErrorClass.SECURITY_SIGNAL,
+                            retryable=False,
+                        )
+                    if time.monotonic() > deadline:
+                        raise BrokerProviderError(
+                            "artifact download exceeded total time budget",
+                            code="artifact_download_timeout",
+                            error_class=ErrorClass.INFRASTRUCTURE_FAILURE,
+                            retryable=True,
+                        )
+                    hasher.update(chunk)
+                    chunks.append(chunk)
+        except BrokerProviderError:
+            raise
+        except (httpx.HTTPError, httpx.StreamError) as exc:
+            raise BrokerProviderError(
+                f"broker artifact download transport error: {type(exc).__name__}",
+                code="artifact_download_transport",
+                error_class=ErrorClass.INFRASTRUCTURE_FAILURE,
+                retryable=True,
+            ) from exc
+
+        if received != expected_size_bytes:
+            raise BrokerProviderError(
+                f"artifact byte count {received} != expected {expected_size_bytes}",
+                code="artifact_size_mismatch",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+        actual_digest = f"sha256:{hasher.hexdigest()}"
+        if not hmac.compare_digest(actual_digest, expected_digest):
+            raise BrokerProviderError(
+                "artifact SHA-256 does not match staged_sha256",
+                code="artifact_digest_mismatch",
+                error_class=ErrorClass.SECURITY_SIGNAL,
+                retryable=False,
+            )
+        return b"".join(chunks)
 
     def _remember_spec(self, spec: RunSpec, attempt: int) -> None:
         self._run_specs[(spec.instance_id, spec.run_id)] = spec
@@ -1007,25 +1389,16 @@ class HttpBrokerEffectProvider:
             )
             suite_digest = compute_suite_digest(spec, profile_digest)
             wire_spec = spec.canonical_wire_dict()
-            parameters = self._shard_parameters.get(
-                spec.execution_profile.profile_id
-            ) or self._shard_parameters.get(spec.playbook)
+            use_rest, shard_inputs = self._resolve_shard_parameters(spec, total)
 
-            if parameters is not None:
+            if use_rest:
                 payload = await self._call(
                     "POST",
                     "/v1/executions",
                     body={
                         "run_spec": wire_spec,
                         "identity": _dump_spi_request(run_identity),
-                        "shards": [
-                            {
-                                "ordinal": ordinal,
-                                "total": total,
-                                "parameters": dict(parameters.get(ordinal, {})),
-                            }
-                            for ordinal in range(1, total + 1)
-                        ],
+                        "shards": shard_inputs,
                     },
                     dispatched=True,
                 )
@@ -1089,6 +1462,58 @@ class HttpBrokerEffectProvider:
                 self._executions[key] = result.provider_handle
                 self._run_idem_keys[key] = spec.idempotency_key
             return result
+
+    def _resolve_shard_parameters(
+        self, spec: RunSpec, total: int
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        """Build fresh, bounded per-shard parameter mappings for one dispatch."""
+        configured = self._shard_parameters.get(
+            spec.execution_profile.profile_id
+        ) or self._shard_parameters.get(spec.playbook)
+        base = _bounded_parameters(getattr(spec, "parameters", None))
+        per_ordinal: dict[int, dict[str, str | int | float | bool]] = {}
+
+        def _ord_of(raw_ord: Any) -> int | None:
+            if type(raw_ord) is int:
+                return raw_ord if 1 <= raw_ord <= 10000 else None
+            if isinstance(raw_ord, str) and raw_ord.isdigit():
+                parsed = int(raw_ord)
+                return parsed if 1 <= parsed <= 10000 else None
+            return None
+
+        raw_shard_map = getattr(spec, "shard_parameters", None)
+        if isinstance(raw_shard_map, Mapping):
+            for raw_ord, raw_params in raw_shard_map.items():
+                ordinal = _ord_of(raw_ord)
+                if ordinal is not None:
+                    per_ordinal[ordinal] = _bounded_parameters(raw_params)
+
+        use_rest = configured is not None or bool(base) or any(per_ordinal.values())
+        if isinstance(configured, Mapping) and configured:
+            if all(isinstance(v, Mapping) for v in configured.values()):
+                for raw_ord, raw_params in configured.items():
+                    ordinal = _ord_of(raw_ord)
+                    if ordinal is not None:
+                        merged = {
+                            **per_ordinal.get(ordinal, {}),
+                            **_bounded_parameters(raw_params),
+                        }
+                        per_ordinal[ordinal] = merged
+            else:
+                base.update(_bounded_parameters(configured))
+                use_rest = True
+
+        shard_inputs = [
+            {
+                "ordinal": ordinal,
+                "total": total,
+                "parameters": _bounded_parameters(
+                    {**base, **per_ordinal.get(ordinal, {})}
+                ),
+            }
+            for ordinal in range(1, total + 1)
+        ]
+        return use_rest, shard_inputs
 
     @staticmethod
     def _record_to_operation(view: _ExecutionView) -> OperationResult:
@@ -1401,8 +1826,59 @@ class HttpBrokerEffectProvider:
                 )
         return list(dict.fromkeys(refs))
 
+    def _shard_result_payload(
+        self,
+        execution_id: str,
+        shard: _ShardView,
+        *,
+        shard_id_hint: str | None = None,
+        classification_override: str | None = None,
+    ) -> dict[str, Any]:
+        derived_id = (
+            f"shard-{shard.ordinal:03d}-{shard.shard_key.removeprefix('sha256:')[:12]}"
+        )
+        terminal_cls = _terminal_shard_status(shard)
+        complete = (
+            shard.outcome == "passed"
+            and shard.state == "passed"
+            and not shard.missing_evidence
+            and shard.egress_denials == 0
+            and not shard.timed_out
+        )
+        return {
+            "execution_id": execution_id,
+            "shard_id": shard_id_hint or derived_id,
+            "shard_key": shard.shard_key,
+            "ordinal": shard.ordinal,
+            "railway_sandbox_id": shard.sandbox_id,
+            "sandbox_id": shard.sandbox_id,
+            "exit_code": shard.exit_code,
+            "classification": classification_override or terminal_cls,
+            "broker_classification": shard.classification,
+            "terminal_classification": terminal_cls,
+            "outcome": shard.outcome or shard.state,
+            "state": shard.state,
+            "artifacts": [dict(a) for a in shard.artifacts],
+            "missing_evidence": list(shard.missing_evidence),
+            "missing_required": list(shard.missing_evidence),
+            "egress_denials": shard.egress_denials,
+            "provenance": (
+                dict(shard.provenance)
+                if shard.provenance is not None
+                else {"destroyed": shard.destroyed}
+            ),
+            "timed_out": shard.timed_out,
+            "truncated": shard.truncated,
+            "complete": complete,
+            "evidence_refs": self._evidence_refs(execution_id, shard),
+        }
+
     def _shard_test_outcome(
-        self, execution_id: str, shard: _ShardView | None
+        self,
+        execution_id: str,
+        shard: _ShardView | None,
+        *,
+        shard_id: str | None = None,
     ) -> EffectOutcome:
         if shard is None or not shard.terminal:
             return failed_outcome(
@@ -1411,6 +1887,11 @@ class HttpBrokerEffectProvider:
                 "broker execution reached terminal state without this shard result",
                 retryable=False,
                 handle=execution_id,
+                result={
+                    "execution_id": execution_id,
+                    "shard_id": shard_id,
+                    "classification": "incomplete",
+                },
             )
         outcome = shard.outcome or shard.state
         classification = shard.classification or ""
@@ -1420,19 +1901,27 @@ class HttpBrokerEffectProvider:
             and not shard.missing_evidence
             and shard.egress_denials == 0
         ):
+            result = self._shard_result_payload(
+                execution_id,
+                shard,
+                shard_id_hint=shard_id,
+                classification_override="passed",
+            )
+            result["exit_code"] = shard.exit_code if type(shard.exit_code) is int else 0
             return EffectOutcome(
                 state="succeeded",
                 provider_handle=execution_id,
-                result={
-                    "classification": "passed",
-                    "evidence_refs": self._evidence_refs(execution_id, shard),
-                    "artifacts": shard.artifacts,
-                    "exit_code": 0,
-                    "sandbox_id": shard.sandbox_id,
-                },
+                result=result,
             )
         if outcome == "unknown" or shard.state in ("unknown", "reconciling"):
-            return self._unknown(execution_id)
+            unknown = self._unknown(execution_id)
+            return unknown.model_copy(
+                update={
+                    "result": self._shard_result_payload(
+                        execution_id, shard, shard_id_hint=shard_id
+                    )
+                }
+            )
         if (
             classification == ErrorClass.SECURITY_SIGNAL.value
             or shard.egress_denials > 0
@@ -1466,6 +1955,9 @@ class HttpBrokerEffectProvider:
             _redact(message, self._token),
             retryable=error_class == ErrorClass.PROVIDER_THROTTLE,
             handle=execution_id,
+            result=self._shard_result_payload(
+                execution_id, shard, shard_id_hint=shard_id
+            ),
         )
 
     def _post_dispatch_outcome(
@@ -1630,6 +2122,15 @@ class HttpBrokerEffectProvider:
         deadline = self._clock.monotonic() + self.config.execution_timeout_seconds
         handle = sandbox_vm_id
         while True:
+            if temporal_activity.in_activity():
+                with contextlib.suppress(RuntimeError):
+                    temporal_activity.heartbeat(
+                        {
+                            "phase": "broker_execute_poll",
+                            "shard_id": shard_id,
+                            "handle": handle,
+                        }
+                    )
             try:
                 execution_id, status, _ = await self._resolve_execution(
                     identity, sandbox_vm_id, fallback_on_missing=False
@@ -1649,7 +2150,9 @@ class HttpBrokerEffectProvider:
                 if (shard is not None and shard.terminal) or (
                     status.state not in _ACTIVE_OPERATION_STATES
                 ):
-                    return self._shard_test_outcome(execution_id, shard)
+                    return self._shard_test_outcome(
+                        execution_id, shard, shard_id=shard_id
+                    )
             except _BrokerCallError as exc:
                 return self._post_dispatch_outcome(exc, handle)
             if self._clock.monotonic() >= deadline:
@@ -1665,7 +2168,13 @@ class HttpBrokerEffectProvider:
         identity: IdempotencyIdentity,
         shards: list[dict[str, Any]],
     ) -> EffectOutcome:
-        """Collect broker artifact manifests once every shard is terminal."""
+        """Collect broker artifact manifests once every shard is terminal.
+
+        Cancels and briefly polls active stragglers after cancellation grace;
+        still-active shards return a retryable ``infrastructure_failure``
+        outcome rather than ``unknown`` so callers can retry boundedly and
+        never strand run finalization.
+        """
         try:
             execution_id, status, _ = await self._resolve_execution(identity)
             if execution_id is None or status is None:
@@ -1679,10 +2188,28 @@ class HttpBrokerEffectProvider:
                 return self._unknown(execution_id)
             broker_shards = await self._get_shards(execution_id)
             if any(not s.terminal for s in broker_shards):
-                return self._unknown(
-                    execution_id,
-                    "broker shards are still active; cannot finalize artifacts",
+                with contextlib.suppress(Exception):
+                    await self.cancel_execution(
+                        identity=identity,
+                        reason="finalize_cancel_active_shards",
+                        term_grace_seconds=0,
+                        provider_handle=execution_id,
+                    )
+                grace = min(
+                    max(self.config.teardown_confirm_timeout_seconds, 0.5), 10.0
                 )
+                deadline = self._clock.monotonic() + grace
+                while (
+                    any(not s.terminal for s in broker_shards)
+                    and self._clock.monotonic() < deadline
+                ):
+                    await asyncio.sleep(
+                        max(
+                            0.02,
+                            min(self.config.poll_interval_seconds, 0.25),
+                        )
+                    )
+                    broker_shards = await self._get_shards(execution_id)
             view = await self._get_execution(
                 execution_id,
                 expected_run_id=identity.run_id,
@@ -1690,11 +2217,73 @@ class HttpBrokerEffectProvider:
             )
         except _BrokerCallError as exc:
             return exc.outcome
+
+        shard_details: list[dict[str, Any]] = []
+        for s in broker_shards:
+            derived_id = (
+                f"shard-{s.ordinal:03d}-{s.shard_key.removeprefix('sha256:')[:12]}"
+            )
+            shard_details.append(
+                {
+                    "shard_id": derived_id,
+                    "shard_key": s.shard_key,
+                    "ordinal": s.ordinal,
+                    "railway_sandbox_id": s.sandbox_id,
+                    "exit_code": s.exit_code,
+                    "classification": s.classification or _terminal_shard_status(s),
+                    "broker_classification": s.classification,
+                    "terminal_classification": _terminal_shard_status(s),
+                    "outcome": s.outcome,
+                    "state": s.state,
+                    "artifacts": [dict(a) for a in s.artifacts],
+                    "egress_denials": s.egress_denials,
+                    "provenance": (
+                        dict(s.provenance)
+                        if s.provenance is not None
+                        else {"destroyed": s.destroyed}
+                    ),
+                    "complete": (
+                        s.outcome == "passed"
+                        and s.state == "passed"
+                        and not s.missing_evidence
+                        and s.egress_denials == 0
+                        and not s.timed_out
+                    ),
+                    "missing_required": list(s.missing_evidence),
+                    "missing_evidence": list(s.missing_evidence),
+                    "timed_out": s.timed_out,
+                    "truncated": s.truncated,
+                }
+            )
+        active_count = sum(1 for s in broker_shards if not s.terminal)
+        manifest_id = deterministic_id(
+            "manifest", identity.instance_id, identity.run_id, str(identity.attempt)
+        )
         artifacts = [
-            {"shard_key": s.shard_key, **artifact}
-            for s in broker_shards
+            {
+                **artifact,
+                "shard_key": s.shard_key,
+                "shard_id": shard_details[idx]["shard_id"],
+            }
+            for idx, s in enumerate(broker_shards)
             for artifact in s.artifacts
         ]
+        if active_count:
+            return failed_outcome(
+                ErrorClass.INFRASTRUCTURE_FAILURE,
+                "broker_shards_still_active",
+                f"{active_count} broker shards still active after cancellation grace",
+                retryable=True,
+                handle=execution_id,
+                result={
+                    "execution_id": execution_id,
+                    "complete": False,
+                    "shards": shard_details,
+                    "artifacts": artifacts,
+                    "manifest_id": manifest_id,
+                },
+            )
+
         missing = list(
             dict.fromkeys(
                 [
@@ -1707,19 +2296,23 @@ class HttpBrokerEffectProvider:
                 ]
             )
         )
-        manifest_id = deterministic_id(
-            "manifest", identity.instance_id, identity.run_id, str(identity.attempt)
+        base_complete = bool(view.complete) if view else not missing
+        complete = base_complete and (
+            all(item["complete"] for item in shard_details)
+            if shard_details
+            else base_complete
         )
         return EffectOutcome(
             state="succeeded",
             provider_handle=manifest_id,
             result={
-                "evidence_id": manifest_id,
+                "manifest_id": manifest_id,
                 "execution_id": execution_id,
-                "shard_count": len(shards),
-                "complete": bool(view.complete) if view else not missing,
+                "shard_count": len(shards) if shards else len(broker_shards),
+                "complete": complete,
                 "missing_required": missing,
                 "artifacts": artifacts,
+                "shards": shard_details,
                 "broker_outcome": view.outcome if view else status.state,
             },
         )
@@ -2316,15 +2909,13 @@ class HttpBrokerEffectProvider:
                     state="succeeded",
                     provider_handle=execution_id,
                     result={
+                        **self._shard_result_payload(execution_id, shard),
                         "found": True,
                         "applied": True,
                         "classification": classification,
-                        "broker_classification": shard.classification,
-                        "missing_evidence": list(shard.missing_evidence),
-                        "egress_denials": shard.egress_denials,
-                        "exit_code": 0 if classification == "passed" else None,
-                        "evidence_refs": self._evidence_refs(execution_id, shard),
-                        "artifacts": shard.artifacts,
+                        "exit_code": (
+                            0 if classification == "passed" else shard.exit_code
+                        ),
                         "recovered_from": "unknown",
                     },
                 )
@@ -2574,6 +3165,7 @@ _EFFECT_PROVIDER_PROTOCOL_CHECK: type[EffectProvider] = HttpBrokerEffectProvider
 __all__ = [
     "DEFAULT_BROKER_TOKEN_REF",
     "BrokerProviderConfig",
+    "BrokerProviderError",
     "HttpBrokerEffectProvider",
     "constant_time_token_equals",
     "normalize_policy_checked_by",
