@@ -47,7 +47,7 @@
           "Done",
           "Ready"
         ],
-        "assignment_rule": "Lifecycle: Todo -> Ready -> In progress -> Done. Ready = unblocked and authorized for assignment; In progress = actively implemented (PRD-001 #2 Done under merged PR #20; M1 contract-backed preparation authorized by Technical Lead: PRD-002 #3, PRD-003 #4, PRD-004 #5, PRD-005 #6 In progress, completion gated on prerequisites + live Railway qualification; RAILWAY-SPIKE #16 Ready under PR #19 pending RAILWAY_TOKEN and R1 remediation); Todo = gated on depends_on.",
+        "assignment_rule": "Lifecycle: Todo -> Ready -> In progress -> Done. Ready = unblocked and authorized for assignment; In progress = actively implemented (PRD-001 #2 Done under merged PR #20; M1 code merged across PRs #27, #28, #29, #39, #41, #43, #45, #46, #49, #50, #51, #52 with PRD-002 #3, PRD-003 #4, PRD-004 #5, PRD-005 #6 kept In progress pending managed Railway PostgreSQL/S3 live qualification and final M1 live rehearsals; RAILWAY-SPIKE #16 kept Ready pending Project 5 token scope read:project + gh >= 2.33 and integrated PRD-002/004 live sign-off after live SPIKE-01..12 passed in PR #46); Todo = gated on depends_on.",
         "sync_rule": "project_status mirrors the live Project 5 Status at validation time. validate_backlog.py verifies map == live and that live Status, Priority, and Size are valid Project 5 field options (never hardcoded to Ready)."
       },
       "Priority": {
@@ -423,9 +423,42 @@
             "merged_at": "2026-12-16T09:32:43Z",
             "relationship": "Refs #3",
             "title": "feat(deployment): PRD-002 independent Railway instance deployment and lifecycle"
+          },
+          {
+            "number": 39,
+            "url": "https://github.com/shand-j/q2/pull/39",
+            "state": "MERGED",
+            "head_ref": "fix/deployment-rollback-flag-guard",
+            "head_sha": "3af446509a35fb6136b7da3cc5dfd9baf6a2617e",
+            "merge_commit": "fda5c47b679f6b8511fbf2e962ac2fdce1bfbef1",
+            "merged_at": "2026-12-17T12:16:11Z",
+            "relationship": "Refs #3, #34",
+            "title": "fix(deployment): make rollback feature-flag broadening guard inspect target flags"
+          },
+          {
+            "number": 49,
+            "url": "https://github.com/shand-j/q2/pull/49",
+            "state": "MERGED",
+            "head_ref": "feat/m1-evidence-alembic-migrations",
+            "head_sha": "a26fefc29c10a0e9be3f19ff2024665641c416c1",
+            "merge_commit": "7c6b30cb683477fb304ffee2b68b0f87ddacf626",
+            "merged_at": "2026-12-19T11:03:01Z",
+            "relationship": "Refs #3, #6",
+            "title": "feat(deployment): add PRD-005 evidence Alembic migration and harden migration runner"
+          },
+          {
+            "number": 50,
+            "url": "https://github.com/shand-j/q2/pull/50",
+            "state": "MERGED",
+            "head_ref": "feat/m1-iac-runtime-readiness",
+            "head_sha": "57c29790efc4cf70166a723bf5a627f7d67c77c9",
+            "merge_commit": "5c912ccb1acb978be436fa57978ce8f5ae39a99b",
+            "merged_at": "2026-12-19T11:16:17Z",
+            "relationship": "Refs #3, #5, #6",
+            "title": "feat(deployment): align Railway IaC runtime env, broker config, and service Dockerfiles for M1"
           }
         ],
-        "note": "PRD-002 code merged via PR #27 (merge commit 7194721, head e6e2325) on 2026-12-16T09:32:43Z with green CI, but no QA approval of the merged head is recorded on GitHub (sole QA review is REQUEST CHANGES at e6e2325, 2026-12-16T02:56Z); PR #39 merged 2026-12-17T12:16Z (main fda5c47) fixing part of that QA review's HIGH-3. Issue #3 intentionally stays OPEN / In progress: AT-002-01..04 require live Railway qualification, which remains BLOCKED on a scoped RAILWAY_TOKEN (no live deployments performed; coglabs website untouched). Completion also awaits the issue #40 gate set (independent developer peer review + independent QA/security review + Lead exact-head review + green required checks + dispositioned findings) on the integrated head."
+        "note": "PRD-002 code merged via PR #27 (7194721), PR #39 (fda5c47, rollback flag-guard fix), PR #49 (7c6b30c, Alembic 0003_evidence migration + hardened runner), and PR #50 (5c912cc, Railway IaC runtime env, broker config, and service Dockerfiles) with green CI and issue #40 peer + QA + Lead exact-head reviews on the wave-1 PRs. Post-wave cleanup aligns plan.py desired healthchecks (no healthcheck on workflow-worker) and control-evidence-export size_mb (export_volume_size_mb, default 1024) with PR #50 IaC. Issue #3 intentionally stays OPEN / In progress (not Done): managed Railway PostgreSQL + S3 live qualification (BLOCKED on clean dedicated project credentials; LiveRailwayBackend remains fail-closed _blocked()), GHCR image publication/signing (App packages:write 422 recorded), live PostgreSQL 15 sandbox qualification on 6ba3013 (running at sync time; /var/lib/q2/lead/evidence/live-pg-sandbox-qualification.json not yet present), and final M1 live rehearsals remain open; coglabs website untouched."
       }
     },
     {
@@ -507,8 +540,53 @@
         "branch": "feat/prd-003-temporal",
         "worktree": "/root/worktrees/m1-prd-003-temporal",
         "authorized_by": "Technical Lead",
-        "pull_requests": [],
-        "note": "Wave 3 contract-backed preparation authorized by Technical Lead in parallel with PRD-002 (roster on #25). Completion remains gated on PRD-002, AT-003-01..05, live Railway Temporal/PostgreSQL qualification, and the issue #40 gate set (independent developer peer review + independent QA/security review + Lead exact-head review + green required checks + dispositioned findings)."
+        "pull_requests": [
+          {
+            "number": 41,
+            "url": "https://github.com/shand-j/q2/pull/41",
+            "state": "MERGED",
+            "head_ref": "feat/prd-003-temporal",
+            "head_sha": "ea3613e3bad54738cd9edd944571d430c81bad2f",
+            "merge_commit": "a11454360edb74cba765aacf2bd0bd2fe52bcabd",
+            "merged_at": "2026-12-18T12:03:44Z",
+            "relationship": "Refs #4",
+            "title": "feat(orchestration): PRD-003 durable Temporal orchestration and side-effect ownership"
+          },
+          {
+            "number": 43,
+            "url": "https://github.com/shand-j/q2/pull/43",
+            "state": "MERGED",
+            "head_ref": "chore/m1-release-evidence-hygiene",
+            "head_sha": "84c149de86f79c37bf1bfd2a748c76553b31c6c1",
+            "merge_commit": "0a2d60119b555d8c4ce26798de027a6f3dd54b71",
+            "merged_at": "2026-12-18T12:16:00Z",
+            "relationship": "Refs #42",
+            "title": "chore(release): M1 evidence hygiene — aiosqlite dev lock, scoped AT-002, fail-closed aggregation/manifest"
+          },
+          {
+            "number": 45,
+            "url": "https://github.com/shand-j/q2/pull/45",
+            "state": "MERGED",
+            "head_ref": "feat/prd-003-integration-shims",
+            "head_sha": "c8fd5b8c867db91b024452465b88916877ddb026",
+            "merge_commit": "5467dc6c38fd456d4e70951cf4a15c092ce389c1",
+            "merged_at": "2026-12-19T01:20:46Z",
+            "relationship": "Refs #4, #5",
+            "title": "feat(orchestration): PRD-003 integration shims, 1-based shards, and PRD-004 HTTP bridge"
+          },
+          {
+            "number": 52,
+            "url": "https://github.com/shand-j/q2/pull/52",
+            "state": "MERGED",
+            "head_ref": "feat/m1-orchestration-evidence-glue",
+            "head_sha": "be7ac40aa1108016a665bf49c3511e0fd347a624",
+            "merge_commit": "6ba301383e6e027f99908f89b26f7cc634fd82f5",
+            "merged_at": "2026-12-19T11:37:11Z",
+            "relationship": "Refs #4, #6",
+            "title": "feat(orchestration): M1 evidence runtime wiring, broker handoff, and evidence API mount"
+          }
+        ],
+        "note": "Wave 3 durable Temporal orchestration and side-effect ownership merged via PR #41 (a114543), PR #43 (0a2d601, aiosqlite dev lock + scoped AT-002 + fail-closed aggregation/manifest), PR #45 (5467dc6, integration shims + 1-based shards + PRD-004 HTTP bridge), and PR #52 (6ba3013, M1 evidence runtime wiring + broker handoff + evidence API mount; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #4 stays OPEN / In progress (not Done) pending live PostgreSQL 15 sandbox qualification on 6ba3013 (running at sync time; result not yet recorded), managed Railway PostgreSQL + S3 live qualification, and final M1 live rehearsals under the issue #40 gate set."
       }
     },
     {
@@ -598,14 +676,38 @@
           {
             "number": 29,
             "url": "https://github.com/shand-j/q2/pull/29",
-            "state": "OPEN",
+            "state": "MERGED",
             "head_ref": "feat/prd-004-sandbox-broker",
-            "head_sha": "17fe2345d4b22d4aee6c90e8fa9410d6a44252fc",
+            "head_sha": "a978072905ceb781bb3e672a37a5837f8ae9cf10",
+            "merge_commit": "9b408743ac09132f0ac72bcaecfaf06461091b61",
+            "merged_at": "2026-12-19T01:18:30Z",
             "relationship": "Refs #5",
             "title": "feat(broker): PRD-004 Railway Sandbox broker with fail-closed trust and durable state"
+          },
+          {
+            "number": 51,
+            "url": "https://github.com/shand-j/q2/pull/51",
+            "state": "MERGED",
+            "head_ref": "feat/m1-broker-live-hardening",
+            "head_sha": "467fbca02185a730de330c625d175f22166f0578",
+            "merge_commit": "d4dc1f95a32cff2929cb751ced262dfd671af317",
+            "merged_at": "2026-12-19T11:17:15Z",
+            "relationship": "Refs #5",
+            "title": "fix(broker): M1 live project-token auth, egress counter telemetry, and durable artifact staging"
+          },
+          {
+            "number": 52,
+            "url": "https://github.com/shand-j/q2/pull/52",
+            "state": "MERGED",
+            "head_ref": "feat/m1-orchestration-evidence-glue",
+            "head_sha": "be7ac40aa1108016a665bf49c3511e0fd347a624",
+            "merge_commit": "6ba301383e6e027f99908f89b26f7cc634fd82f5",
+            "merged_at": "2026-12-19T11:37:11Z",
+            "relationship": "Refs #4, #5, #6",
+            "title": "feat(orchestration): M1 evidence runtime wiring, broker handoff, and evidence API mount"
           }
         ],
-        "note": "Wave 3 broker remediation and contract-backed preparation authorized by Technical Lead (roster on #25). PR #29 is OPEN at 17fe234 with green CI and QA + Lead approvals, held on PRD-003 implementation (#4 has no merged PR), live Railway spike #16 qualification (SPIKE-01..12 blocked on scoped RAILWAY_TOKEN), the issue #40 exact-head gate set (including independent developer peer review), and open security hardening #35/#36. Unreviewed execution and completion remain hard-gated on PRD-003 plus live spike #16 qualification and AT-004-01..05."
+        "note": "Wave 3 broker merged via PR #29 (9b40874), PR #51 (d4dc1f9, live project-token auth, egress counter telemetry, durable artifact staging; live broker QA on coglabs/q-agent-validation passed with 0 broker-left orphans and 473/473 sandboxes DESTROYED), and PR #52 (6ba3013, evidence runtime wiring + broker handoff; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #5 stays OPEN / In progress (not Done) pending integrated live PostgreSQL 15 sandbox qualification on 6ba3013 (running at sync time; result not yet recorded), managed Railway PostgreSQL + S3 live qualification, and final M1 live rehearsals; non-blocking cosmetic SHARD_PASSED fallback string on quarantined security_signal tracked in wave5-integration-followups.json."
       }
     },
     {
@@ -691,14 +793,38 @@
           {
             "number": 28,
             "url": "https://github.com/shand-j/q2/pull/28",
-            "state": "OPEN",
+            "state": "MERGED",
             "head_ref": "feat/prd-005-evidence",
-            "head_sha": "460aeb7146476ce8187c565c7b2492ebcf958b09",
+            "head_sha": "d1d68ce840b8201ba1da8fddfe5cbb1943dea7f1",
+            "merge_commit": "b22a821eef64ed2ed745f3b3eab5d5a442a35025",
+            "merged_at": "2026-12-19T03:01:44Z",
             "relationship": "Refs #6",
             "title": "feat(evidence): PRD-005 evidence bundles, artifact storage, and run history preparation"
+          },
+          {
+            "number": 49,
+            "url": "https://github.com/shand-j/q2/pull/49",
+            "state": "MERGED",
+            "head_ref": "feat/m1-evidence-alembic-migrations",
+            "head_sha": "a26fefc29c10a0e9be3f19ff2024665641c416c1",
+            "merge_commit": "7c6b30cb683477fb304ffee2b68b0f87ddacf626",
+            "merged_at": "2026-12-19T11:03:01Z",
+            "relationship": "Refs #6",
+            "title": "feat(deployment): add PRD-005 evidence Alembic migration and harden migration runner"
+          },
+          {
+            "number": 52,
+            "url": "https://github.com/shand-j/q2/pull/52",
+            "state": "MERGED",
+            "head_ref": "feat/m1-orchestration-evidence-glue",
+            "head_sha": "be7ac40aa1108016a665bf49c3511e0fd347a624",
+            "merge_commit": "6ba301383e6e027f99908f89b26f7cc634fd82f5",
+            "merged_at": "2026-12-19T11:37:11Z",
+            "relationship": "Refs #6",
+            "title": "feat(orchestration): M1 evidence runtime wiring, broker handoff, and evidence API mount"
           }
         ],
-        "note": "Wave 4 evidence/storage preparation authorized by Technical Lead (roster on #25), gated on PRD-003 DB patterns for persistence integration. PR #28 is OPEN at 460aeb7 with green CI and QA + Lead approvals, held on PRD-003 implementation (#4 has no merged PR), PRD-002 bucket provisioning and live Railway spike #16 gates (blocked on scoped RAILWAY_TOKEN), the issue #40 exact-head gate set (including independent developer peer review), and open security hardening #37. Completion requires PRD-001..004, AT-005-01..05, export/restore rehearsal, and the issue #40 gate set (independent developer peer review + independent QA/security review + Lead exact-head review + green required checks + dispositioned findings)."
+        "note": "Wave 4 evidence/storage merged via PR #28 (b22a821, PRD-005 evidence bundles, artifact storage, and run history), PR #49 (7c6b30c, 0003_evidence Alembic migration + hardened migration runner), and PR #52 (6ba3013, evidence runtime wiring, broker handoff, /v1/evidence API mount, egress_denials == 0 gate; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #6 stays OPEN / In progress (not Done) pending live managed Railway PostgreSQL + S3 export/restore rehearsal, integrated live PG 15 sandbox qualification on 6ba3013 (running at sync time; result not yet recorded), HTTP export/restore RBAC policy decision for PRD-014 (#15), and final M1 live rehearsals."
       }
     },
     {
@@ -1401,9 +1527,20 @@
             "merged_at": "2026-12-16T09:31:28Z",
             "relationship": "Refs #16",
             "title": "[SPIKE] Railway feasibility probe suite and local Docker default-deny egress proof"
+          },
+          {
+            "number": 46,
+            "url": "https://github.com/shand-j/q2/pull/46",
+            "state": "MERGED",
+            "head_ref": "fix/railway-spike-live-remediation",
+            "head_sha": "fdc3afcd815a10f15dc5db08ffd578692d36581c",
+            "merge_commit": "33c12b0ac90ed227914816cda56b7ae0875476e2",
+            "merged_at": "2026-12-18T23:57:20Z",
+            "relationship": "Refs #16",
+            "title": "fix(spike): remediate live Railway feasibility probes SPIKE-01..12 (#16)"
           }
         ],
-        "note": "PR #19 merged 2026-12-16T09:31:28Z (merge commit fb9c163, head 341f99e). R1-R4 remediation commits are present on the merged head (c9e6b42 setsid reaping + LOCAL-06 regression, dbccac3 SPIKE-10 byte counting, f151688 x32 seccomp kills, 341f99e R4 readiness disposition) and local proofs LOCAL-01..09 are claimed passing with committed evidence. Independent QA approval of the exact merged head was never recorded as a PR review on GitHub (all 3 PR reviews are REQUEST CHANGES; latest at dfd846e). The Lead-filed retrospective QA of main's spikes/railway-feasibility head landed on PR #19 at 2026-12-16T19:18:44Z with verdict PASS-WITH-GAPS: tree verified unchanged on main @7194721 at review time, R1-R4 verified fixed with executed proofs (9/9 local checks, 138/138 assertions), two non-blocking gaps: (1) no committed unit regression test for the exit-21 protected-environment path; (2) the single-active-run-bounded.sh-per-UID constraint the M1 broker must serialize or cgroup. Live Railway SPIKE-01..12 remain BLOCKED_MISSING_RAILWAY_CREDENTIALS (no scoped RAILWAY_TOKEN in sandbox; coglabs website untouched); issue #16 intentionally stays OPEN until live gates run. PRD-004 unreviewed execution remains blocked."
+        "note": "PR #19 merged 2026-12-16T09:31:28Z (fb9c163, head 341f99e) with R1-R4 local remediation; retrospective QA on #19 (2026-12-16T19:18:44Z) PASS-WITH-GAPS. PR #46 merged 2026-12-18T23:57:20Z (33c12b0, head fdc3afcd) after peer + independent live QA + Lead exact-head approvals: live SPIKE-01..12 passed 12/12 in coglabs/q-agent-validation (canonical run 1b839d63: 133/133 assertions, orphans: []; SPIKE_PRIVATE_TARGET_HOST run 59be55c2: 134/134; 463/463 sandboxes DESTROYED; committed docs/release/spike-16-live-report.json byte-identical). Issue #16 stays OPEN / Ready (not Done): Project 5 token scope (read:project + gh >= 2.33) is unavailable in this container (gh 2.23.0), and integrated PRD-002/004 managed Railway PostgreSQL + S3 live qualification and final M1 sign-off remain open. Protected coglabs website untouched."
       }
     }
   ],
@@ -1417,40 +1554,148 @@
     },
     "recently_merged_pull_requests": [
       {
-        "number": 18,
-        "url": "https://github.com/shand-j/q2/pull/18",
+        "number": 52,
+        "url": "https://github.com/shand-j/q2/pull/52",
         "state": "MERGED",
-        "head_ref": "ops/lark-collaboration",
-        "head_sha": "0954debc61bf6efe1111d41f1e104984017c6051",
-        "merge_commit": "037bdff7be7e653d4dd9dd51fb18b2d0b3edc06c",
-        "merged_at": "2026-12-17T12:34:57Z",
-        "related_issue": null,
-        "scope": "Coglabs Lark collaboration contract and routing configuration",
-        "gate_status": "Merged at 037bdff (head 0954deb) with green CI, QA APPROVE (2026-12-17T12:13:44Z) and Lead APPROVE (2026-12-17T12:23:34Z) at exact head 0954deb; prior 409d6f7 approvals superseded before merge"
+        "head_ref": "feat/m1-orchestration-evidence-glue",
+        "head_sha": "be7ac40aa1108016a665bf49c3511e0fd347a624",
+        "merge_commit": "6ba301383e6e027f99908f89b26f7cc634fd82f5",
+        "merged_at": "2026-12-19T11:37:11Z",
+        "related_issue": 4,
+        "scope": "M1 evidence runtime wiring, broker handoff, and /v1/evidence API mount (PRD-003/004/005 integration)",
+        "gate_status": "Merged at 6ba3013 (head be7ac40a) with all 3 CI jobs SUCCESS (run 50478828008), peer R3 APPROVE, QA R2 APPROVE, Lead APPROVE, and independent combined-tree verification PASS (1497 passed / 0 failed / 0 skipped, 87.03% cov, 24/24 AT parity); issues #3/#4/#5/#6 remain OPEN pending live managed PG/S3 qualification and final M1 rehearsals"
       },
       {
-        "number": 39,
-        "url": "https://github.com/shand-j/q2/pull/39",
+        "number": 51,
+        "url": "https://github.com/shand-j/q2/pull/51",
         "state": "MERGED",
-        "head_ref": "fix/deployment-rollback-flag-guard",
-        "head_sha": "3af446509a35fb6136b7da3cc5dfd9baf6a2617e",
-        "merge_commit": "fda5c47b679f6b8511fbf2e962ac2fdce1bfbef1",
-        "merged_at": "2026-12-17T12:16:11Z",
-        "related_issue": 34,
-        "scope": "Deployment rollback feature-flag broadening guard (security review F1)",
-        "gate_status": "Merged at fda5c47 (head 3af4465) with green CI and APPROVED review decision; fixes part of PR #27 QA HIGH-3; issue #34 closed; live AT-002-04 remains blocked on scoped RAILWAY_TOKEN"
+        "head_ref": "feat/m1-broker-live-hardening",
+        "head_sha": "467fbca02185a730de330c625d175f22166f0578",
+        "merge_commit": "d4dc1f95a32cff2929cb751ced262dfd671af317",
+        "merged_at": "2026-12-19T11:17:15Z",
+        "related_issue": 5,
+        "scope": "M1 broker live project-token auth, egress counter telemetry, and durable artifact staging",
+        "gate_status": "Merged at d4dc1f9 (head 467fbca0) with all 3 CI jobs SUCCESS (run 50472180569), peer R1 APPROVE, live QA R2 APPROVE (coglabs/q-agent-validation: 0 broker-left orphans, 473/473 sandboxes DESTROYED, 0 leaks), and Lead APPROVE"
       },
       {
-        "number": 32,
-        "url": "https://github.com/shand-j/q2/pull/32",
+        "number": 50,
+        "url": "https://github.com/shand-j/q2/pull/50",
         "state": "MERGED",
-        "head_ref": "ci/broker-tests",
-        "head_sha": "1d9f30ed8d9e0364300e99666bbeed28f910095c",
-        "merge_commit": "37c685273442725411f70fd0cfcc9160266e03e1",
-        "merged_at": "2026-12-17T12:13:45Z",
+        "head_ref": "feat/m1-iac-runtime-readiness",
+        "head_sha": "57c29790efc4cf70166a723bf5a627f7d67c77c9",
+        "merge_commit": "5c912ccb1acb978be436fa57978ce8f5ae39a99b",
+        "merged_at": "2026-12-19T11:16:17Z",
+        "related_issue": 3,
+        "scope": "Railway IaC runtime env, broker config, control-evidence-export volume (1024 MB default), and service Dockerfiles",
+        "gate_status": "Merged at 5c912cc (head 57c29790) with all 3 CI jobs SUCCESS (run 50441180640), peer R2 APPROVE, QA R1 APPROVE, and Lead APPROVE; plan.py healthcheck/export-volume residuals tracked for post-wave cleanup"
+      },
+      {
+        "number": 49,
+        "url": "https://github.com/shand-j/q2/pull/49",
+        "state": "MERGED",
+        "head_ref": "feat/m1-evidence-alembic-migrations",
+        "head_sha": "a26fefc29c10a0e9be3f19ff2024665641c416c1",
+        "merge_commit": "7c6b30cb683477fb304ffee2b68b0f87ddacf626",
+        "merged_at": "2026-12-19T11:03:01Z",
+        "related_issue": 6,
+        "scope": "PRD-005 0003_evidence Alembic migration and hardened migration runner",
+        "gate_status": "Merged at 7c6b30c (head a26fefc2) with all 3 CI jobs SUCCESS, peer R2 APPROVE, QA R1 APPROVE (53/53 SQLite DDL/ORM + 145/145 PG/fail-closed checks), and Lead APPROVE"
+      },
+      {
+        "number": 46,
+        "url": "https://github.com/shand-j/q2/pull/46",
+        "state": "MERGED",
+        "head_ref": "fix/railway-spike-live-remediation",
+        "head_sha": "fdc3afcd815a10f15dc5db08ffd578692d36581c",
+        "merge_commit": "33c12b0ac90ed227914816cda56b7ae0875476e2",
+        "merged_at": "2026-12-18T23:57:20Z",
+        "related_issue": 16,
+        "scope": "Live Railway feasibility spike SPIKE-01..12 remediation",
+        "gate_status": "Merged at 33c12b0 (head fdc3afcd) with all 3 CI jobs SUCCESS (run 50411950999), peer R5 APPROVE, independent live QA R5 APPROVE (12/12 live checks, 133/133 canonical assertions, 463/463 sandboxes DESTROYED), and Lead APPROVE; issue #16 stays OPEN / Ready pending Project 5 scope and integrated PRD-002/004 sign-off"
+      },
+      {
+        "number": 45,
+        "url": "https://github.com/shand-j/q2/pull/45",
+        "state": "MERGED",
+        "head_ref": "feat/prd-003-integration-shims",
+        "head_sha": "c8fd5b8c867db91b024452465b88916877ddb026",
+        "merge_commit": "5467dc6c38fd456d4e70951cf4a15c092ce389c1",
+        "merged_at": "2026-12-19T01:20:46Z",
+        "related_issue": 4,
+        "scope": "PRD-003 integration shims, 1-based shards, and PRD-004 HTTP bridge",
+        "gate_status": "Merged at 5467dc6 (head c8fd5b8c) with green CI and issue #40 reviews"
+      },
+      {
+        "number": 43,
+        "url": "https://github.com/shand-j/q2/pull/43",
+        "state": "MERGED",
+        "head_ref": "chore/m1-release-evidence-hygiene",
+        "head_sha": "84c149de86f79c37bf1bfd2a748c76553b31c6c1",
+        "merge_commit": "0a2d60119b555d8c4ce26798de027a6f3dd54b71",
+        "merged_at": "2026-12-18T12:16:00Z",
+        "related_issue": 42,
+        "scope": "aiosqlite dev lock, scoped AT-002 report, fail-closed partial-skip AT aggregation and manifest R1-R3 guards",
+        "gate_status": "Merged at 0a2d601 (head 84c149d) with green CI and issue #40 reviews; issue #42 items 1-4 substantially addressed on main, item 5 doc sync in post-wave cleanup"
+      },
+      {
+        "number": 41,
+        "url": "https://github.com/shand-j/q2/pull/41",
+        "state": "MERGED",
+        "head_ref": "feat/prd-003-temporal",
+        "head_sha": "ea3613e3bad54738cd9edd944571d430c81bad2f",
+        "merge_commit": "a11454360edb74cba765aacf2bd0bd2fe52bcabd",
+        "merged_at": "2026-12-18T12:03:44Z",
+        "related_issue": 4,
+        "scope": "PRD-003 durable Temporal orchestration and side-effect ownership",
+        "gate_status": "Merged at a114543 (head ea3613e3) with green CI and issue #40 reviews"
+      },
+      {
+        "number": 38,
+        "url": "https://github.com/shand-j/q2/pull/38",
+        "state": "MERGED",
+        "head_ref": "test/acceptance-harness",
+        "head_sha": "61c24a606097c1864c6d7d91dc57cca1dd901b9e",
+        "merge_commit": "19464061ac4ca62148b1e2c8dabe0d0b316a8915",
+        "merged_at": "2026-12-17T23:17:21Z",
         "related_issue": null,
-        "scope": "CI job running sandbox-broker workspace build and tests when present",
-        "gate_status": "Merged at 37c6852 (head 1d9f30e) with green CI and APPROVED review decision"
+        "scope": "AT aggregation and signed-manifest builder with offline verification",
+        "gate_status": "Merged at 1946406 (head 61c24a60) with green CI and issue #40 reviews; hardened further in #43 and post-wave cleanup"
+      },
+      {
+        "number": 33,
+        "url": "https://github.com/shand-j/q2/pull/33",
+        "state": "MERGED",
+        "head_ref": "delivery/m1-lead-integration",
+        "head_sha": "0c54a3afaec4ae772085eb3a7485153fd8e4c5ba",
+        "merge_commit": "3e3c25f56aee48f1948d06f5d906b21224da2f10",
+        "merged_at": "2026-12-17T17:38:33Z",
+        "related_issue": 25,
+        "scope": "M1 tracking docs sync and state recovery checkpoint",
+        "gate_status": "Merged at 3e3c25f (head 0c54a3af) with green CI and issue #40 reviews"
+      },
+      {
+        "number": 28,
+        "url": "https://github.com/shand-j/q2/pull/28",
+        "state": "MERGED",
+        "head_ref": "feat/prd-005-evidence",
+        "head_sha": "d1d68ce840b8201ba1da8fddfe5cbb1943dea7f1",
+        "merge_commit": "b22a821eef64ed2ed745f3b3eab5d5a442a35025",
+        "merged_at": "2026-12-19T03:01:44Z",
+        "related_issue": 6,
+        "scope": "PRD-005 evidence bundles, artifact storage, and run history preparation",
+        "gate_status": "Merged at b22a821 (head d1d68ce8) with green CI and issue #40 reviews; issue #6 stays OPEN / In progress pending live managed PG/S3 export/restore rehearsal"
+      },
+      {
+        "number": 29,
+        "url": "https://github.com/shand-j/q2/pull/29",
+        "state": "MERGED",
+        "head_ref": "feat/prd-004-sandbox-broker",
+        "head_sha": "a978072905ceb781bb3e672a37a5837f8ae9cf10",
+        "merge_commit": "9b408743ac09132f0ac72bcaecfaf06461091b61",
+        "merged_at": "2026-12-19T01:18:30Z",
+        "related_issue": 5,
+        "scope": "PRD-004 Railway Sandbox broker with fail-closed trust and durable state",
+        "gate_status": "Merged at 9b40874 (head a9780729) with green CI and issue #40 reviews; hardened live in #51; issue #5 stays OPEN / In progress pending integrated live qualification"
       }
     ],
     "open_pull_requests": [
@@ -1459,60 +1704,10 @@
         "url": "https://github.com/shand-j/q2/pull/23",
         "state": "OPEN",
         "head_ref": "ops/lark-event-router",
-        "head_sha": "716a51065b09c43229159f10bbd6f0fb069e5e07",
+        "head_sha": "e7660f487aed42c1424a6603b58938b86bfd4402",
         "related_issue": 21,
         "scope": "Lark incoming-message router",
-        "gate_status": "QA APPROVED at 7779fe4e (2026-12-16T02:48Z) and re-approved at 716a510 (2026-12-16T19:14Z, no blocking findings); mergeable=CONFLICTING against main and merge blocked on live Lark group-message scope round trip + app version publish; awaiting conflict resolution, Lead exact-head review, and independent developer peer review per issue #40"
-      },
-      {
-        "number": 24,
-        "url": "https://github.com/shand-j/q2/pull/24",
-        "state": "OPEN",
-        "head_ref": "delivery/quota-recovery",
-        "head_sha": "7da8b2cd62aabb080406f0c727fb0c9e1bda9611",
-        "related_issue": 22,
-        "scope": "Cloud quota monitoring and reset-aware resume scheduler",
-        "gate_status": "CI green at 7da8b2c; fresh independent QA review at 7da8b2c (2026-12-17T12:36Z) returned REQUEST CHANGES: B6a legacy-workspace refusal, registered-role restriction, and reset-churn fixes verified, but F1 (PTY fallback SIGTERM of verified-active turns), F2 (transient get_oauth_usage outage cancels/re-anchors jobs), and F3 (stale last_quota_error_at misclassifies manual pause) remain reproducible, B6b same-role/same-workspace supersession guard is missing, and F4/F5 redaction/identity hardening remain open; remediation required before re-review"
-      },
-      {
-        "number": 28,
-        "url": "https://github.com/shand-j/q2/pull/28",
-        "state": "OPEN",
-        "head_ref": "feat/prd-005-evidence",
-        "head_sha": "460aeb7146476ce8187c565c7b2492ebcf958b09",
-        "related_issue": 6,
-        "scope": "PRD-005 evidence bundles, artifact storage, and run history preparation",
-        "gate_status": "CI green at 460aeb7; QA + Lead approved at 460aeb7 (approval extended after pytest basename-collision fix landed); merge held on independent developer peer review per issue #40, PRD-003 implementation/live spike #16 gates, and open security hardening follow-up #37 (constrain export/restore to configured export root before router exposure beyond internal worker)"
-      },
-      {
-        "number": 29,
-        "url": "https://github.com/shand-j/q2/pull/29",
-        "state": "OPEN",
-        "head_ref": "feat/prd-004-sandbox-broker",
-        "head_sha": "17fe2345d4b22d4aee6c90e8fa9410d6a44252fc",
-        "related_issue": 5,
-        "scope": "PRD-004 Railway Sandbox broker with fail-closed trust and durable state",
-        "gate_status": "CI green; QA + Lead approved at 17fe234 (2026-12-16T18:45Z/18:47Z); merge blocked on PRD-003 implementation (#4 has no merged PR) and live spike #16 gates (SPIKE-01..12 blocked on RAILWAY_TOKEN); independent developer peer review per issue #40 and open security hardening follow-ups #35 (PolicyDecision signing / ADR-008 channel trust) and #36 (non-empty approved-targets in strict mode) tracked before production exposure"
-      },
-      {
-        "number": 31,
-        "url": "https://github.com/shand-j/q2/pull/31",
-        "state": "OPEN",
-        "head_ref": "feat/durable-team-orchestrator",
-        "head_sha": "a18f18fecd01aeb0a18696d6ab033d3da754f506",
-        "related_issue": 30,
-        "scope": "Durable Railway q2-team-orchestrator service",
-        "gate_status": "CI green at a18f18fe (including Railway deployment status check); prior QA REQUEST CHANGES at 8981434; fresh exact-head independent peer and QA reviews in progress"
-      },
-      {
-        "number": 38,
-        "url": "https://github.com/shand-j/q2/pull/38",
-        "state": "OPEN",
-        "head_ref": "test/acceptance-harness",
-        "head_sha": "5e8c12b1af2161b17866b8da294f942cfaded635",
-        "related_issue": null,
-        "scope": "AT aggregation and signed-manifest builder with offline verification",
-        "gate_status": "CI green at 5e8c12b1; QA REQUEST CHANGES at 0edb878 (2026-12-17T12:13:43Z); author remediation in progress with no exact-head approvals yet"
+        "gate_status": "HOLD (Lead gate status 2026-12-19): peer + QA/security code APPROVE and all 3 CI jobs SUCCESS at e7660f48; merge blocked on external live Lark gates: invalid Lark app secret (error 20002, lark_ready=false), missing im:message.group_at_msg:readonly / im:message.group_msg:readonly scope + unpublished app version, live CTO group round-trip on #21, single-listener topology decision vs PR #31 TS lark-consumer, and pre-live LOW hardening tracked in #48 followed by fresh exact-head reviews; Copilot retired per #40"
       }
     ]
   },
