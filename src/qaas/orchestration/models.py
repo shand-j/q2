@@ -309,6 +309,7 @@ class RunExecutionOptions(ContractModel):
     capacity_timeout_seconds: JsonInt = Field(default=300, ge=1)
     approval_on_timeout: WaitTimeoutAction = WaitTimeoutAction.REJECT
     capacity_on_timeout: WaitTimeoutAction = WaitTimeoutAction.REJECT
+    notify_on_complete: bool = True
 
 
 class BudgetDecision(ContractModel):
@@ -341,7 +342,7 @@ class ShardState(ContractModel):
     instance_id: Identifier
     run_id: Identifier
     attempt: JsonInt = Field(ge=1)
-    ordinal: JsonInt = Field(ge=0)
+    ordinal: JsonInt = Field(ge=1)
     total: JsonInt = Field(ge=1)
     idempotency_key: str = Field(min_length=8, max_length=256)
     phase: ShardPhase = ShardPhase.QUEUED

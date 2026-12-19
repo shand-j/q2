@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, Literal, cast
 
-from qaas.contracts.adapter_spi import IdempotencyIdentity
+from qaas.contracts.adapter_spi import AdapterError, IdempotencyIdentity
 from qaas.contracts.canonical import canonical_sha256
-from qaas.contracts.common import RunState, ShardStatus
+from qaas.contracts.common import ErrorClass, RunState, ShardStatus
 from qaas.contracts.models import InstanceConfig, RunSpec
+from qaas.contracts.state_machine import default_state_machine
 from qaas.orchestration.db import OrchestrationStore
+from qaas.orchestration.errors import (
+    CleanupUnconfirmedError,
+    InvalidTransitionError,
+    UnknownOutcomeError,
+)
 from qaas.orchestration.ledger import SideEffectLedger
 from qaas.orchestration.models import (
     CancellationSummary,
@@ -26,7 +34,7 @@ from qaas.orchestration.models import (
     parse_iso,
     shift_iso,
 )
-from qaas.orchestration.ports import EffectProvider
+from qaas.orchestration.ports import EffectOutcome, EffectProvider
 from qaas.orchestration.state import RunStateService
 from qaas.orchestration.telemetry import OrchestrationTelemetry
 
@@ -39,6 +47,85 @@ TERMINAL_STATES = frozenset(
         RunState.QUARANTINED,
     }
 )
+
+
+def is_genuine_pass_result(result: Mapping[str, Any]) -> bool:
+    """Return True only for a verified pass (classification, exit 0, evidence).
+
+    Shared by direct ``execute_shard``, lease/sweep ``reconcile_effect``, cached
+    pass fast paths, and ``finalize_run`` so contradictory results (e.g.
+    ``classification='passed'`` with non-zero exit or missing evidence) can
+    never be promoted to ``PASSED``/``PROPOSED`` (INV-013).
+    """
+    exit_code = result.get("exit_code", 0)
+    missing = result.get("missing_evidence") or []
+    egress = result.get("egress_denials", 0) or 0
+    return (
+        result.get("classification") == ShardStatus.PASSED.value
+        and type(exit_code) is int
+        and exit_code == 0
+        and not missing
+        and type(egress) is int
+        and egress == 0
+    )
+
+
+def _coerce_shard_status(
+    raw: Any, result: Mapping[str, Any] | None = None
+) -> ShardStatus:
+    """Map provider classification strings strictly to a non-fabricated status."""
+    if isinstance(raw, ShardStatus):
+        return raw
+    text = str(raw) if raw is not None else ""
+    if result is not None and (result.get("egress_denials") or 0) > 0:
+        return ShardStatus.QUARANTINED
+    if text == ShardStatus.PASSED.value:
+        return (
+            ShardStatus.PASSED
+            if is_genuine_pass_result(result or {})
+            else ShardStatus.INCOMPLETE
+        )
+    try:
+        status = ShardStatus(text)
+        return status if status != ShardStatus.PASSED else ShardStatus.INCOMPLETE
+    except ValueError:
+        return {
+            "product_failed": ShardStatus.FAILED,
+            "product_failure": ShardStatus.FAILED,
+            "test_failed": ShardStatus.FAILED,
+            "test_failure": ShardStatus.FAILED,
+            "security_signal": ShardStatus.QUARANTINED,
+            "infrastructure_failure": ShardStatus.INFRASTRUCTURE_FAILED,
+        }.get(text, ShardStatus.INCOMPLETE)
+
+
+async def _safe_wait_stopped(
+    provider: EffectProvider, handle: str, timeout_seconds: float
+) -> bool:
+    try:
+        return bool(
+            await provider.wait_command_stopped(
+                command_handle=handle, timeout_seconds=timeout_seconds
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _safe_terminate(
+    provider: EffectProvider,
+    identity: IdempotencyIdentity,
+    handle: str,
+    signal: str,
+) -> EffectOutcome | None:
+    try:
+        return await provider.terminate_command(
+            identity=identity,
+            command_handle=handle,
+            signal=cast("Literal['TERM', 'KILL']", signal),
+        )
+    except Exception:
+        return None
 
 
 async def terminate_and_cleanup_shard(
@@ -55,15 +142,18 @@ async def terminate_and_cleanup_shard(
     cancelled: bool,
     now: str,
     preserve_phase: bool = False,
+    reconciler: OrchestrationReconciler | None = None,
 ) -> tuple[int, int, int, int, int, list[str]]:
     """Terminate active work (TERM then KILL), revoke credentials, destroy VM.
 
-    Preserves partial evidence references and marks the shard incomplete or
-    cancelled without ever classifying missing results as passed (INV-013).
+    Increments signal/revoke/destroy counters only for confirmed outcomes,
+    marks the shard CANCELLED/INCOMPLETE only when every required cleanup step
+    is confirmed, and otherwise preserves unconfirmed resource handles in
+    ``TERMINATING`` phase for reconciliation (INV-013, fail-closed cleanup).
 
     Returns:
         ``(term_signals, kill_signals, vms_destroyed, credentials_revoked,
-        stopped, evidence_refs)``.
+        stopped, evidence_refs)`` counting confirmed actions only.
     """
     shard = await store.get_shard(instance_id, run_id, attempt, shard_id)
     if shard is None:
@@ -75,6 +165,9 @@ async def terminate_and_cleanup_shard(
     credentials_revoked = 0
     stopped = 0
     evidence_refs = list(shard.evidence_refs)
+    command_confirmed = True
+    credential_confirmed = True
+    vm_confirmed = True
 
     if shard.phase == ShardPhase.QUEUED:
         stopped = 1
@@ -86,26 +179,40 @@ async def terminate_and_cleanup_shard(
             shard_id=shard_id,
             idempotency_key=shard.idempotency_key,
         )
-        term = await provider.terminate_command(
-            identity=identity, command_handle=shard.command_handle, signal="TERM"
-        )
-        term_signals += 1
-        if not term.result.get("terminated", False):
-            stopped_in_grace = (
-                await provider.wait_command_stopped(
-                    command_handle=shard.command_handle,
-                    timeout_seconds=float(term_grace_seconds),
+        term = await _safe_terminate(provider, identity, shard.command_handle, "TERM")
+        if term is not None and term.state == "succeeded":
+            term_signals += 1
+            if term.result.get("terminated", False):
+                command_confirmed = True
+            else:
+                stopped_in_grace = (
+                    await _safe_wait_stopped(
+                        provider,
+                        shard.command_handle,
+                        float(term_grace_seconds),
+                    )
+                    if term_grace_seconds > 0
+                    else await _safe_wait_stopped(provider, shard.command_handle, 0.0)
                 )
-                if term_grace_seconds > 0
-                else False
-            )
-            if not stopped_in_grace:
-                await provider.terminate_command(
-                    identity=identity,
-                    command_handle=shard.command_handle,
-                    signal="KILL",
-                )
-                kill_signals += 1
+                if stopped_in_grace:
+                    command_confirmed = True
+                else:
+                    kill = await _safe_terminate(
+                        provider, identity, shard.command_handle, "KILL"
+                    )
+                    if kill is not None and kill.state == "succeeded":
+                        kill_signals += 1
+                        command_confirmed = bool(
+                            kill.result.get("terminated", False)
+                        ) or await _safe_wait_stopped(
+                            provider,
+                            shard.command_handle,
+                            max(0.25, min(2.0, float(term_grace_seconds))),
+                        )
+                    else:
+                        command_confirmed = False
+        else:
+            command_confirmed = False
 
     if shard.credential_id:
         creds = await store.list_credentials(instance_id, run_id)
@@ -119,7 +226,7 @@ async def terminate_and_cleanup_shard(
                     shard_id=shard_id,
                     idempotency_key=f"{shard.idempotency_key}:revoke",
                 )
-                await ledger_revoke(
+                revoked_ok = await ledger_revoke(
                     ledger=ledger,
                     provider=provider,
                     instance_id=instance_id,
@@ -128,11 +235,15 @@ async def terminate_and_cleanup_shard(
                     credential_id=cred.credential_id,
                     reason=reason,
                     now=now,
+                    reconciler=reconciler,
                 )
-                await store.upsert_credential(
-                    cred.model_copy(update={"revoked_at": now})
-                )
-                credentials_revoked += 1
+                if revoked_ok:
+                    await store.upsert_credential(
+                        cred.model_copy(update={"revoked_at": now})
+                    )
+                    credentials_revoked += 1
+                else:
+                    credential_confirmed = False
 
     if shard.sandbox_vm_id:
         prior_destroys = [
@@ -152,7 +263,7 @@ async def terminate_and_cleanup_shard(
             shard_id=shard_id,
             idempotency_key=f"{shard.idempotency_key}:destroy",
         )
-        await ledger_destroy(
+        destroyed_ok = await ledger_destroy(
             ledger=ledger,
             provider=provider,
             instance_id=instance_id,
@@ -161,16 +272,22 @@ async def terminate_and_cleanup_shard(
             sandbox_vm_id=shard.sandbox_vm_id,
             reason=reason,
             now=now,
+            reconciler=reconciler,
         )
-        if not prior_destroys:
-            vms_destroyed += 1
+        if destroyed_ok:
+            if not prior_destroys:
+                vms_destroyed += 1
+        else:
+            vm_confirmed = False
 
+    cleanup_ok = command_confirmed and credential_confirmed and vm_confirmed
     stats = {
         "term_signals": term_signals,
         "kill_signals": kill_signals,
         "vms_destroyed": vms_destroyed,
         "credentials_revoked": credentials_revoked,
         "queued_stopped": stopped,
+        "cleanup_unconfirmed": 0 if cleanup_ok else 1,
     }
     if preserve_phase:
         await store.upsert_shard(
@@ -187,20 +304,45 @@ async def terminate_and_cleanup_shard(
         ShardPhase.INCOMPLETE,
         ShardPhase.CANCELLED,
     ):
-        classification = ShardStatus.CANCELLED if cancelled else ShardStatus.INCOMPLETE
-        updated = shard.model_copy(
-            update={
+        next_command = (
+            None
+            if command_confirmed and shard.command_handle is not None
+            else shard.command_handle
+        )
+        next_credential = (
+            None
+            if credential_confirmed and shard.credential_id is not None
+            else shard.credential_id
+        )
+        next_vm = (
+            None
+            if vm_confirmed and shard.sandbox_vm_id is not None
+            else shard.sandbox_vm_id
+        )
+        if cleanup_ok:
+            updates: dict[str, Any] = {
                 "phase": (ShardPhase.CANCELLED if cancelled else ShardPhase.INCOMPLETE),
-                "classification": classification,
-                "command_handle": None,
-                "sandbox_vm_id": None,
-                "credential_id": None,
+                "classification": (
+                    ShardStatus.CANCELLED if cancelled else ShardStatus.INCOMPLETE
+                ),
+                "command_handle": next_command,
+                "sandbox_vm_id": next_vm,
+                "credential_id": next_credential,
                 "evidence_refs": evidence_refs,
                 "cleanup_stats": stats,
                 "updated_at": now,
             }
-        )
-        await store.upsert_shard(updated)
+        else:
+            updates = {
+                "phase": ShardPhase.TERMINATING,
+                "command_handle": next_command,
+                "sandbox_vm_id": next_vm,
+                "credential_id": next_credential,
+                "evidence_refs": evidence_refs,
+                "cleanup_stats": stats,
+                "updated_at": now,
+            }
+        await store.upsert_shard(shard.model_copy(update=updates))
 
     return (
         term_signals,
@@ -230,6 +372,207 @@ def shard_identity(
     )
 
 
+async def _reconcile_unknown_cleanup(
+    *,
+    ledger: SideEffectLedger,
+    provider: EffectProvider,
+    kind: SideEffectKind,
+    identity: IdempotencyIdentity,
+    now: str,
+) -> bool | None:
+    """Resolve an UNKNOWN cleanup row by read-only identity query.
+
+    Returns True when confirmed applied, False when confirmed not applied (safe
+    to re-dispatch), or None when still unknown/unconfirmed.
+    """
+    outcome = await provider.query_by_identity(
+        identity=identity, kind=kind, provider_handle=None
+    )
+    if outcome.state != "succeeded":
+        return None
+    unknown_rows = await ledger.list_effects(
+        identity.instance_id, identity.run_id, states=(SideEffectState.UNKNOWN,)
+    )
+    prior = next(
+        (e for e in unknown_rows if e.identity == identity and e.kind == kind),
+        None,
+    )
+    if prior is None:
+        return None
+    applied = bool(outcome.result.get("applied", True))
+    await ledger.mark_reconciled(
+        instance_id=identity.instance_id,
+        effect_id=prior.effect_id,
+        applied=applied,
+        provider_handle=outcome.provider_handle or prior.provider_handle,
+        result={**outcome.result, "reconcile_reason": "cleanup_pre_dispatch_query"},
+        now=now,
+    )
+    return applied
+
+
+async def _compensate_sandbox_create(
+    *,
+    ledger: SideEffectLedger,
+    instance_id: str,
+    run_id: str,
+    sandbox_vm_id: str,
+    reason: str,
+    now: str,
+) -> None:
+    effects = await ledger.list_effects(
+        instance_id,
+        run_id,
+        states=(SideEffectState.SUCCEEDED, SideEffectState.RECONCILED),
+    )
+    create_effect = next(
+        (
+            e
+            for e in effects
+            if e.kind == SideEffectKind.SANDBOX_CREATE
+            and e.provider_handle == sandbox_vm_id
+        ),
+        None,
+    )
+    if create_effect is not None:
+        await ledger.compensate(
+            instance_id=instance_id,
+            effect_id=create_effect.effect_id,
+            reason=reason,
+            now=now,
+        )
+
+
+async def _run_ledger_cleanup(
+    *,
+    ledger: SideEffectLedger,
+    provider: EffectProvider,
+    instance_id: str,
+    run_id: str,
+    kind: SideEffectKind,
+    identity: IdempotencyIdentity,
+    digest: str,
+    reason: str,
+    now: str,
+    confirm_key: str,
+    call: Callable[[IdempotencyIdentity], Awaitable[EffectOutcome]],
+    reconciler: OrchestrationReconciler | None = None,
+) -> bool:
+    """Dispatch a ledger-owned cleanup effect and report confirmed success only.
+
+    Stranded ``IN_FLIGHT`` rows (e.g. from graceful worker shutdown mid-call)
+    are reconciled read-only by original identity before returning unconfirmed.
+    """
+    base_key = identity.idempotency_key
+    current_identity = identity
+    for retry_index in range(12):
+        try:
+            record, dispatch = await ledger.begin(
+                instance_id=instance_id,
+                run_id=run_id,
+                kind=kind,
+                identity=current_identity,
+                request_sha256=digest,
+                now=now,
+            )
+        except UnknownOutcomeError:
+            reconciled = await _reconcile_unknown_cleanup(
+                ledger=ledger,
+                provider=provider,
+                kind=kind,
+                identity=current_identity,
+                now=now,
+            )
+            if reconciled is True:
+                return True
+            if reconciled is False:
+                continue
+            return False
+        except InvalidTransitionError as exc:
+            if exc.code != "effect_attempt_failed":
+                return False
+            current_identity = current_identity.model_copy(
+                update={"idempotency_key": f"{base_key}:r{retry_index + 1}"[:256]}
+            )
+            continue
+
+        if not dispatch:
+            if record.state in (
+                SideEffectState.SUCCEEDED,
+                SideEffectState.COMPENSATED,
+            ):
+                return True
+            if record.state == SideEffectState.RECONCILED:
+                return (record.result or {}).get("reconcile_applied") is not False
+            if record.state == SideEffectState.IN_FLIGHT and reconciler is not None:
+                resolved = await reconciler.reconcile_effect(
+                    instance_id=instance_id,
+                    effect_id=record.effect_id,
+                    reason="cleanup_in_flight_reattach",
+                    force=True,
+                )
+                if resolved.state == SideEffectState.RECONCILED:
+                    return (resolved.result or {}).get("reconcile_applied") is not False
+                if resolved.state == SideEffectState.FAILED:
+                    return False
+            return False
+
+        try:
+            outcome = await call(current_identity)
+        except asyncio.CancelledError:
+            # Keep the IN_FLIGHT row for read-only reconcile-reattach on retry.
+            raise
+        except Exception as exc:
+            await ledger.fail(
+                instance_id=instance_id,
+                effect_id=record.effect_id,
+                error=AdapterError(
+                    error_class=ErrorClass.INFRASTRUCTURE_FAILURE,
+                    code="cleanup_call_exception",
+                    message=f"cleanup call raised {type(exc).__name__}",
+                    retryable=True,
+                    outcome_unknown=False,
+                ),
+                now=now,
+            )
+            return False
+        if outcome.state == "succeeded":
+            if outcome.result.get(confirm_key, True) is False:
+                return False
+            await ledger.succeed(
+                instance_id=instance_id,
+                effect_id=record.effect_id,
+                provider_handle=outcome.provider_handle,
+                result={**outcome.result, "reason": reason},
+                now=now,
+            )
+            return True
+        if outcome.state == "unknown":
+            error = outcome.error or AdapterError(
+                error_class=ErrorClass.UNKNOWN,
+                code="cleanup_outcome_unknown",
+                message="cleanup outcome unknown; reconcile before retry",
+                retryable=False,
+                outcome_unknown=True,
+            )
+            await ledger.mark_unknown(
+                instance_id=instance_id,
+                effect_id=record.effect_id,
+                error=error,
+                now=now,
+            )
+            return False
+        if outcome.error is not None:
+            await ledger.fail(
+                instance_id=instance_id,
+                effect_id=record.effect_id,
+                error=outcome.error,
+                now=now,
+            )
+        return False
+    return False
+
+
 async def ledger_revoke(
     *,
     ledger: SideEffectLedger,
@@ -240,36 +583,26 @@ async def ledger_revoke(
     credential_id: str,
     reason: str,
     now: str,
-) -> None:
-    """Revoke credentials through the side-effect ledger."""
+    reconciler: OrchestrationReconciler | None = None,
+) -> bool:
+    """Revoke credentials through the ledger; return True only when confirmed."""
     digest = canonical_sha256({"credential_id": credential_id, "action": "revoke"})
-    record, dispatch = await ledger.begin(
+    return await _run_ledger_cleanup(
+        ledger=ledger,
+        provider=provider,
         instance_id=instance_id,
         run_id=run_id,
         kind=SideEffectKind.CREDENTIAL_REVOKE,
         identity=identity,
-        request_sha256=digest,
+        digest=digest,
+        reason=reason,
         now=now,
+        confirm_key="revoked",
+        call=lambda ident: provider.revoke_credentials(
+            identity=ident, credential_id=credential_id, reason=reason
+        ),
+        reconciler=reconciler,
     )
-    if dispatch:
-        outcome = await provider.revoke_credentials(
-            identity=identity, credential_id=credential_id, reason=reason
-        )
-        if outcome.state == "succeeded":
-            await ledger.succeed(
-                instance_id=instance_id,
-                effect_id=record.effect_id,
-                provider_handle=outcome.provider_handle,
-                result={**outcome.result, "reason": reason},
-                now=now,
-            )
-        elif outcome.error is not None:
-            await ledger.fail(
-                instance_id=instance_id,
-                effect_id=record.effect_id,
-                error=outcome.error,
-                now=now,
-            )
 
 
 async def ledger_destroy(
@@ -282,57 +615,37 @@ async def ledger_destroy(
     sandbox_vm_id: str,
     reason: str,
     now: str,
-) -> None:
-    """Destroy a sandbox VM through the side-effect ledger and compensate create."""
+    reconciler: OrchestrationReconciler | None = None,
+) -> bool:
+    """Destroy a sandbox via the ledger; return True only when confirmed."""
     digest = canonical_sha256({"sandbox_vm_id": sandbox_vm_id, "action": "destroy"})
-    record, dispatch = await ledger.begin(
+
+    confirmed = await _run_ledger_cleanup(
+        ledger=ledger,
+        provider=provider,
         instance_id=instance_id,
         run_id=run_id,
         kind=SideEffectKind.SANDBOX_DESTROY,
         identity=identity,
-        request_sha256=digest,
+        digest=digest,
+        reason=reason,
         now=now,
+        confirm_key="destroyed",
+        call=lambda ident: provider.destroy_sandbox(
+            identity=ident, sandbox_vm_id=sandbox_vm_id, reason=reason
+        ),
+        reconciler=reconciler,
     )
-    if dispatch:
-        outcome = await provider.destroy_sandbox(
-            identity=identity, sandbox_vm_id=sandbox_vm_id, reason=reason
+    if confirmed:
+        await _compensate_sandbox_create(
+            ledger=ledger,
+            instance_id=instance_id,
+            run_id=run_id,
+            sandbox_vm_id=sandbox_vm_id,
+            reason=reason,
+            now=now,
         )
-        if outcome.state == "succeeded":
-            await ledger.succeed(
-                instance_id=instance_id,
-                effect_id=record.effect_id,
-                provider_handle=outcome.provider_handle,
-                result={**outcome.result, "reason": reason},
-                now=now,
-            )
-            effects = await ledger.list_effects(
-                instance_id,
-                run_id,
-                states=(SideEffectState.SUCCEEDED, SideEffectState.RECONCILED),
-            )
-            create_effect = next(
-                (
-                    e
-                    for e in effects
-                    if e.kind == SideEffectKind.SANDBOX_CREATE
-                    and e.provider_handle == sandbox_vm_id
-                ),
-                None,
-            )
-            if create_effect is not None:
-                await ledger.compensate(
-                    instance_id=instance_id,
-                    effect_id=create_effect.effect_id,
-                    reason=reason,
-                    now=now,
-                )
-        elif outcome.error is not None:
-            await ledger.fail(
-                instance_id=instance_id,
-                effect_id=record.effect_id,
-                error=outcome.error,
-                now=now,
-            )
+    return confirmed
 
 
 class OrchestrationReconciler:
@@ -428,9 +741,37 @@ class OrchestrationReconciler:
         )
         if outcome.state == "unknown":
             return effect
-        applied = outcome.state == "succeeded" and bool(
-            outcome.result.get("applied", True)
-        )
+        if outcome.state == "failed":
+            error = outcome.error or AdapterError(
+                error_class=ErrorClass.INFRASTRUCTURE_FAILURE,
+                code="reconcile_query_failed",
+                message="provider identity query returned an unclassified failure",
+                retryable=False,
+                outcome_unknown=False,
+            )
+            failed_record = await self._ledger.fail(
+                instance_id=instance_id,
+                effect_id=effect_id,
+                error=error,
+                now=self._clock.now_iso(),
+            )
+            if error.error_class == ErrorClass.SECURITY_SIGNAL:
+                run = await self._store.get_run(instance_id, effect.run_id)
+                if (
+                    run is not None
+                    and RunState.QUARANTINED
+                    in default_state_machine().allowed_targets(run.state)
+                ):
+                    await self._state.transition(
+                        instance_id=instance_id,
+                        run_id=run.run_id,
+                        to_state=RunState.QUARANTINED,
+                        actor="security_policy",
+                        causation_id=f"{run.causation_id}:reconcile_security:{effect_id}",
+                        policy_version=run.policy_version,
+                    )
+            return failed_record
+        applied = bool(outcome.result.get("applied", True))
         resolved = await self._ledger.mark_reconciled(
             instance_id=instance_id,
             effect_id=effect_id,
@@ -490,20 +831,32 @@ class OrchestrationReconciler:
                                 expires_at=shift_iso(now, seconds=900),
                             )
                         )
-                if effect.kind == SideEffectKind.TEST_EXECUTE and outcome.result.get(
-                    "classification"
-                ):
-                    classification = ShardStatus(str(outcome.result["classification"]))
+                if effect.kind == SideEffectKind.TEST_EXECUTE:
+                    genuine_pass = is_genuine_pass_result(outcome.result)
+                    classification = _coerce_shard_status(
+                        outcome.result.get("classification"), outcome.result
+                    )
                     updates["classification"] = classification
-                    updates["phase"] = ShardPhase.COMPLETED
-                    updates["evidence_refs"] = list(
-                        dict.fromkeys(
-                            [
-                                *shard.evidence_refs,
-                                *outcome.result.get("evidence_refs", []),
-                            ]
+                    updates["phase"] = (
+                        ShardPhase.COMPLETED
+                        if genuine_pass and classification == ShardStatus.PASSED
+                        else (
+                            ShardPhase.CANCELLED
+                            if classification == ShardStatus.CANCELLED
+                            else ShardPhase.INCOMPLETE
                         )
                     )
+                    updates["cleanup_stats"] = {
+                        **shard.cleanup_stats,
+                        "verified_pass": 1 if genuine_pass else 0,
+                        "exit_code": int(outcome.result.get("exit_code") or 0),
+                        "missing_evidence_count": len(
+                            outcome.result.get("missing_evidence") or []
+                        ),
+                        "egress_denials": int(
+                            outcome.result.get("egress_denials") or 0
+                        ),
+                    }
                     await terminate_and_cleanup_shard(
                         store=self._store,
                         ledger=self._ledger,
@@ -517,10 +870,35 @@ class OrchestrationReconciler:
                         cancelled=False,
                         now=now,
                         preserve_phase=True,
+                        reconciler=self,
                     )
                 if updates:
+                    fresh = await self._store.get_shard(
+                        instance_id,
+                        effect.run_id,
+                        effect.attempt,
+                        shard.shard_id,
+                    )
+                    base = fresh or shard
+                    if base.cleanup_stats.get("cleanup_unconfirmed"):
+                        # Never close phase or mark PASSED over unconfirmed cleanup.
+                        updates["phase"] = ShardPhase.TERMINATING
+                        updates.pop("cleanup_stats", None)
+                        if updates.get("classification") == ShardStatus.PASSED:
+                            updates["classification"] = ShardStatus.INCOMPLETE
+                    if "evidence_refs" in updates or outcome.result.get(
+                        "evidence_refs"
+                    ):
+                        updates["evidence_refs"] = list(
+                            dict.fromkeys(
+                                [
+                                    *base.evidence_refs,
+                                    *outcome.result.get("evidence_refs", []),
+                                ]
+                            )
+                        )
                     updates["updated_at"] = now
-                    await self._store.upsert_shard(shard.model_copy(update=updates))
+                    await self._store.upsert_shard(base.model_copy(update=updates))
         # Run-level gate evaluation (EXECUTING -> EVALUATING -> PROPOSED/REJECTED)
         # and ARTIFACT_FINALIZE belong exclusively to the owning workflow's
         # finalize_run join, which verifies all shards of the attempt.
@@ -554,7 +932,7 @@ class OrchestrationReconciler:
         total_shards: int | None = None,
         started_shards: int | None = None,
     ) -> CancellationSummary:
-        """Terminate all shards of a cancelled run and compute propagation lag."""
+        """Terminate shards of a cancelled run; raise if cleanup is unconfirmed."""
         run = await self._store.get_run(instance_id, run_id)
         if run is None:
             msg = f"unknown run {run_id}"
@@ -575,6 +953,7 @@ class OrchestrationReconciler:
         credentials_revoked = 0
         partial_refs: list[str] = []
         incomplete: list[str] = []
+        unconfirmed_shards: set[str] = set()
 
         for shard in shards:
             if shard.phase in (
@@ -590,7 +969,9 @@ class OrchestrationReconciler:
                     vms_destroyed += stats.get("vms_destroyed", 0)
                     credentials_revoked += stats.get("credentials_revoked", 0)
                     queued_stopped += stats.get("queued_stopped", 0)
-                    if stats.get("vms_destroyed", 0) or stats.get("term_signals", 0):
+                    if stats.get("cleanup_unconfirmed"):
+                        unconfirmed_shards.add(shard.shard_id)
+                    elif stats.get("vms_destroyed", 0) or stats.get("term_signals", 0):
                         active_terminated += 1
                 if shard.phase in (ShardPhase.INCOMPLETE, ShardPhase.CANCELLED):
                     incomplete.append(shard.shard_id)
@@ -615,13 +996,22 @@ class OrchestrationReconciler:
                 term_grace_seconds=term_grace_seconds,
                 cancelled=True,
                 now=now,
+                reconciler=self,
             )
             term_signals += term
             kill_signals += kill
             vms_destroyed += vms
             credentials_revoked += creds
             queued_stopped += stopped
-            if was_active:
+            after = await self._store.get_shard(
+                instance_id, run_id, shard.attempt, shard.shard_id
+            )
+            if after is not None and (
+                after.phase == ShardPhase.TERMINATING
+                or after.cleanup_stats.get("cleanup_unconfirmed", 0) != 0
+            ):
+                unconfirmed_shards.add(shard.shard_id)
+            elif was_active:
                 active_terminated += 1
             partial_refs.extend(refs)
             incomplete.append(shard.shard_id)
@@ -633,17 +1023,19 @@ class OrchestrationReconciler:
                 incomplete.append(f"unscheduled-ordinal-{ordinal + 1}")
 
         # Revoke any remaining active credentials for the run (INV-009).
+        cred_unconfirmed = False
+        attempt_by_shard = {s.shard_id: s.attempt for s in shards}
         for cred in await self._store.list_credentials(
             instance_id, run_id, active_only=True
         ):
             identity = shard_identity(
                 instance_id=instance_id,
                 run_id=run_id,
-                attempt=1,
+                attempt=attempt_by_shard.get(cred.shard_id, run.attempt),
                 shard_id=cred.shard_id,
                 idempotency_key=f"revoke:{cred.credential_id}",
             )
-            await ledger_revoke(
+            revoked_ok = await ledger_revoke(
                 ledger=self._ledger,
                 provider=self._provider,
                 instance_id=instance_id,
@@ -652,11 +1044,15 @@ class OrchestrationReconciler:
                 credential_id=cred.credential_id,
                 reason=reason,
                 now=now,
+                reconciler=self,
             )
-            await self._store.upsert_credential(
-                cred.model_copy(update={"revoked_at": now})
-            )
-            credentials_revoked += 1
+            if revoked_ok:
+                await self._store.upsert_credential(
+                    cred.model_copy(update={"revoked_at": now})
+                )
+                credentials_revoked += 1
+            else:
+                cred_unconfirmed = True
 
         stopped_mono = observed_mono if observed_mono is not None else started_mono
         elapsed_ms = (
@@ -669,6 +1065,13 @@ class OrchestrationReconciler:
             run_id=run_id,
             propagation_ms=elapsed_ms,
         )
+        if unconfirmed_shards or cred_unconfirmed:
+            raise CleanupUnconfirmedError(
+                f"cleanup unconfirmed for run {run_id}; resource handles "
+                f"preserved for reconciliation "
+                f"(unconfirmed_shards={len(unconfirmed_shards)}, "
+                f"credential_unconfirmed={cred_unconfirmed})"
+            )
         return CancellationSummary(
             instance_id=instance_id,
             run_id=run_id,
@@ -695,16 +1098,25 @@ class OrchestrationReconciler:
         unknown = await self._store.list_effects(
             instance_id, states=(SideEffectState.UNKNOWN,)
         )
+        inflight = await self._store.list_effects(
+            instance_id, states=(SideEffectState.IN_FLIGHT,)
+        )
+        expired_inflight = [
+            effect
+            for effect in inflight
+            if not effect.lease_expires_at
+            or parse_iso(started_at) >= parse_iso(effect.lease_expires_at)
+        ]
         resolved_count = 0
         pending_count = 0
-        for effect in unknown:
+        for effect in (*unknown, *expired_inflight):
             result = await self.reconcile_effect(
                 instance_id=instance_id, effect_id=effect.effect_id
             )
             if result.state == SideEffectState.RECONCILED:
                 resolved_count += 1
                 details.append(f"reconciled:{effect.effect_id}")
-            else:
+            elif result.state in (SideEffectState.UNKNOWN, SideEffectState.IN_FLIGHT):
                 pending_count += 1
 
         stuck_waits = 0
@@ -804,11 +1216,19 @@ class OrchestrationReconciler:
                 instance_config=instance_config,
                 ttl_override=ttl_seconds,
             )
-            if (run_terminal or expired or lifetime_exceeded) and shard.phase not in (
-                ShardPhase.COMPLETED,
-                ShardPhase.CANCELLED,
-                ShardPhase.INCOMPLETE,
-            ):
+            unconfirmed_cleanup = bool(shard.cleanup_stats.get("cleanup_unconfirmed"))
+            closed_clean = (
+                shard.phase
+                in (
+                    ShardPhase.COMPLETED,
+                    ShardPhase.CANCELLED,
+                    ShardPhase.INCOMPLETE,
+                )
+                and not unconfirmed_cleanup
+            )
+            if (
+                run_terminal or expired or lifetime_exceeded or unconfirmed_cleanup
+            ) and not closed_clean:
                 (
                     _term,
                     _kill,
@@ -828,10 +1248,19 @@ class OrchestrationReconciler:
                     term_grace_seconds=0,
                     cancelled=run.state == RunState.CANCELLED,
                     now=started_at,
+                    reconciler=self,
                 )
                 orphan_vms += vms
                 orphan_creds += rcreds
-                orphan_shards += 1
+                closed_shard = await self._store.get_shard(
+                    instance_id, shard.run_id, shard.attempt, shard.shard_id
+                )
+                if closed_shard is not None and closed_shard.phase in (
+                    ShardPhase.COMPLETED,
+                    ShardPhase.CANCELLED,
+                    ShardPhase.INCOMPLETE,
+                ):
+                    orphan_shards += 1
                 if shard.sandbox_vm_id:
                     orphan_ids.add(shard.sandbox_vm_id)
                 if shard.command_handle:
@@ -841,6 +1270,13 @@ class OrchestrationReconciler:
                 details.append(f"orphan_shard:{shard.shard_id}")
 
         # Catch provider-side resources whose owning run is missing or terminal.
+        attempt_by_resource: dict[str, int] = {}
+        for item in shards:
+            for handle in (item.sandbox_vm_id, item.command_handle, item.credential_id):
+                if handle:
+                    attempt_by_resource[handle] = item.attempt
+        resolve_attempt = getattr(self._provider, "resolve_resource_attempt", None)
+
         owners = await self._provider.list_resource_owners(instance_id=instance_id)
         for resource_id, owner_run_id in sorted(owners.items()):
             owner = runs.get(owner_run_id)
@@ -851,14 +1287,19 @@ class OrchestrationReconciler:
             ):
                 continue
             orphan_ids.add(resource_id)
+            attempt = attempt_by_resource.get(resource_id)
+            if attempt is None and callable(resolve_attempt):
+                attempt = await resolve_attempt(resource_id)
+            if attempt is None:
+                attempt = owner.attempt if owner is not None else 1
             ident = IdempotencyIdentity(
                 instance_id=instance_id,
                 run_id=owner_run_id,
-                attempt=1,
+                attempt=attempt,
                 idempotency_key=f"orphan-cleanup:{resource_id}",
             )
             if resource_id in active.sandbox_vm_ids:
-                await ledger_destroy(
+                destroyed_ok = await ledger_destroy(
                     ledger=self._ledger,
                     provider=self._provider,
                     instance_id=instance_id,
@@ -867,19 +1308,22 @@ class OrchestrationReconciler:
                     sandbox_vm_id=resource_id,
                     reason="ttl_orphan_backstop",
                     now=started_at,
+                    reconciler=self,
                 )
-                orphan_vms += 1
+                if destroyed_ok:
+                    orphan_vms += 1
             elif resource_id in active.command_handles:
-                term = await self._provider.terminate_command(
-                    identity=ident, command_handle=resource_id, signal="TERM"
-                )
-                if not term.result.get("terminated", False):
-                    await self._provider.terminate_command(
-                        identity=ident, command_handle=resource_id, signal="KILL"
-                    )
+                term = await _safe_terminate(self._provider, ident, resource_id, "TERM")
+                if (
+                    term is not None
+                    and term.state == "succeeded"
+                    and not term.result.get("terminated", False)
+                    and not (await _safe_wait_stopped(self._provider, resource_id, 1.0))
+                ):
+                    await _safe_terminate(self._provider, ident, resource_id, "KILL")
                 details.append(f"orphan_command:{resource_id}")
             elif resource_id in active.credential_ids:
-                await ledger_revoke(
+                revoked_ok = await ledger_revoke(
                     ledger=self._ledger,
                     provider=self._provider,
                     instance_id=instance_id,
@@ -888,22 +1332,28 @@ class OrchestrationReconciler:
                     credential_id=resource_id,
                     reason="ttl_orphan_backstop",
                     now=started_at,
+                    reconciler=self,
                 )
-                if resource_id in creds:
-                    await self._store.upsert_credential(
-                        creds[resource_id].model_copy(update={"revoked_at": started_at})
-                    )
-                orphan_creds += 1
+                if revoked_ok:
+                    if resource_id in creds:
+                        await self._store.upsert_credential(
+                            creds[resource_id].model_copy(
+                                update={"revoked_at": started_at}
+                            )
+                        )
+                    orphan_creds += 1
 
         after = await self._provider.list_active_resources(instance_id=instance_id)
-        remaining = sum(
-            1
-            for rid in (
-                *after.sandbox_vm_ids,
-                *after.command_handles,
-                *after.credential_ids,
-            )
-            if rid in orphan_ids
+        remaining = len(
+            {
+                rid
+                for rid in (
+                    *after.sandbox_vm_ids,
+                    *after.command_handles,
+                    *after.credential_ids,
+                )
+                if rid in orphan_ids
+            }
         )
         self._telemetry.record_orphans(
             instance_id=instance_id, resource_kind="sandbox", count=orphan_vms

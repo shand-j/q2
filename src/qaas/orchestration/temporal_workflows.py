@@ -43,6 +43,7 @@ _NON_RETRYABLE = [
     "malformed_response",
     "effect_attempt_failed",
     "run_not_found",
+    "invalid_shard_ordinal",
 ]
 
 
@@ -69,7 +70,7 @@ class RunWorkflowInput:
 
 @dataclass
 class _ShardPoolState:
-    next_ordinal: int = 0
+    next_ordinal: int = 1
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
 
 
@@ -192,7 +193,7 @@ class DeterministicRunWorkflow:
     async def _shard_worker(self, inp: RunWorkflowInput) -> None:
         while not self._is_cancelled() and not self._is_halting():
             ordinal = self._pool.next_ordinal
-            if ordinal >= inp.shard_count:
+            if ordinal > inp.shard_count:
                 return
             self._pool.next_ordinal += 1
             self._started_shards += 1
@@ -213,7 +214,7 @@ class DeterministicRunWorkflow:
         )
         workers = min(max(1, inp.max_concurrent_shards), max(1, inp.shard_count))
         self._pool = _ShardPoolState(
-            next_ordinal=0,
+            next_ordinal=1,
             tasks=[
                 asyncio.create_task(self._shard_worker(inp)) for _ in range(workers)
             ],

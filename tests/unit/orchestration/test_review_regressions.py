@@ -1240,8 +1240,8 @@ async def test_r2b1_multi_shard_reconcile_waits_for_siblings_and_finalize(
         s.ordinal: s
         for s in await harness.rig.store.list_shards(spec["instance_id"], run_id)
     }
-    assert shards_mid[0].classification == ShardStatus.PASSED
-    assert shards_mid[1].phase == ShardPhase.RUNNING
+    assert shards_mid[1].classification == ShardStatus.PASSED
+    assert shards_mid[2].phase == ShardPhase.RUNNING
     assert provider.artifact_finalize_calls == 0
 
     # Background sweep must not promote or reap shard 2's live VM mid-run.
@@ -1249,7 +1249,7 @@ async def test_r2b1_multi_shard_reconcile_waits_for_siblings_and_finalize(
     run_sweep = await harness.rig.store.get_run(spec["instance_id"], run_id)
     assert run_sweep is not None and run_sweep.state == RunState.EXECUTING
     active = await provider.list_active_resources(instance_id=spec["instance_id"])
-    assert shards_mid[1].sandbox_vm_id in active.sandbox_vm_ids
+    assert shards_mid[2].sandbox_vm_id in active.sandbox_vm_ids
     assert provider.artifact_finalize_calls == 0
 
     # Once sibling shard 2 finishes, the workflow join finalizes artifacts and proposes.
@@ -1475,7 +1475,7 @@ async def test_nb_r3_evaluating_approval_wait_resumes_to_proposed(rig: Any) -> N
     )
     await rig.service.activities.policy_check(run_id)
     assert await rig.service.activities.check_capacity(run_id, 1) == "granted"
-    provisioned = await rig.service.activities.provision_shard(run_id, 1, 0, 1)
+    provisioned = await rig.service.activities.provision_shard(run_id, 1, 1, 1)
     await rig.service.activities.mark_executing(run_id, 1)
     await rig.service.activities.execute_shard(run_id, 1, provisioned["shard_id"])
     await rig.service.state.transition(
