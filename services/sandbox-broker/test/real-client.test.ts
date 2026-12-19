@@ -84,14 +84,15 @@ class MockWebSocket {
 }
 
 test("RealRailwayClient speaks Railway GraphQL pagination and /ws/exec + /ws/files protocols offline", async () => {
-  const graphqlCalls: Array<{ query: string; variables: Record<string, unknown>; auth: string | null }> = [];
+  const graphqlCalls: Array<{ query: string; variables: Record<string, unknown>; auth: string | null; projectToken: string | null }> = [];
   MockWebSocket.instances = [];
   let sandboxStatus = "PENDING";
 
   const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
     const auth = new Headers(init?.headers).get("authorization");
-    graphqlCalls.push({ query: body.query, variables: body.variables, auth });
+    const projectToken = new Headers(init?.headers).get("project-access-token");
+    graphqlCalls.push({ query: body.query, variables: body.variables, auth, projectToken });
     if (body.query.includes("RailwayGenerateShellToken")) {
       return Response.json({ data: { generateShellToken: "shell.jwt.token" } });
     }
@@ -211,7 +212,8 @@ test("RealRailwayClient speaks Railway GraphQL pagination and /ws/exec + /ws/fil
   assert.equal(page2.items[0]?.id, "sbx_2");
   const listCalls = graphqlCalls.filter((c) => c.query.includes("RailwaySandboxes"));
   assert.equal(listCalls.length, 2);
-  assert.equal(listCalls[0]?.auth, "Bearer rw_project_scoped_token_123456");
+  assert.equal(listCalls[0]?.auth, null);
+  assert.equal(listCalls[0]?.projectToken, "rw_project_scoped_token_123456");
   assert.equal(listCalls[1]?.variables["after"], "sbx_2");
 
   const handle = await client.create({

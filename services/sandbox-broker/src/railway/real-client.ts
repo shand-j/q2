@@ -2,6 +2,7 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { NetworkIsolation } from "../contracts.js";
+import { redactSensitive } from "../errors.js";
 import {
   ExecInterruptedError,
   ExecNotStartedError,
@@ -95,6 +96,7 @@ interface PendingHandshake {
   retryAfter?: string;
 }
 
+const BROKER_USER_AGENT = "qaas-sandbox-broker/1.0 (railway-sdk/3.22.1)";
 const SHELL_SUBPROTOCOL = "railway-shell";
 const STDOUT_FRAME = 0x01;
 const STDERR_FRAME = 0x03;
@@ -217,7 +219,10 @@ export class RealRailwayClient implements SandboxClient {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${this.#token}`,
+            "user-agent": BROKER_USER_AGENT,
+            ...(this.#authType === "project-token"
+              ? { "project-access-token": this.#token }
+              : { authorization: `Bearer ${this.#token}` }),
           },
           body: JSON.stringify({ query, variables }),
           signal: fetchSignal ?? null,
@@ -228,9 +233,11 @@ export class RealRailwayClient implements SandboxClient {
       if (options?.signal?.aborted) {
         throw options.signal.reason instanceof Error
           ? options.signal.reason
-          : new RailwayConnectionError("Railway GraphQL request aborted", { cause: error });
+          : new RailwayConnectionError("Railway GraphQL request aborted");
       }
-      throw new RailwayConnectionError("Railway GraphQL transport failed", { cause: error });
+      const cause = error instanceof Error ? new Error(this.#redactSecrets(error.message)) : undefined;
+      if (cause) cause.name = error instanceof Error ? error.name : "Error";
+      throw new RailwayConnectionError("Railway GraphQL transport failed", cause ? { cause } : undefined);
     }
     if (response.status === 429) {
       throw new RailwayRateLimitError("Railway GraphQL rate limited", {
@@ -251,9 +258,13 @@ export class RealRailwayClient implements SandboxClient {
     }
     if (!response.ok || (payload.errors && payload.errors.length > 0) || !payload.data) {
       const message = payload.errors?.map((e) => e.message ?? "unknown").join("; ") || `HTTP ${response.status}`;
-      throw new RailwayGraphQLError(`Railway GraphQL error: ${message}`, response.status);
+      throw new RailwayGraphQLError(`Railway GraphQL error: ${this.#redactSecrets(message)}`, response.status);
     }
     return payload.data;
+  }
+
+  #redactSecrets(text: string): string {
+    return redactSensitive(text).split(this.#token).join("[REDACTED]");
   }
 
   async #withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
