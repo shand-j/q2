@@ -10,6 +10,7 @@ import {
   realpath,
   rename,
   rm,
+  statfs as fsStatfs,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
@@ -47,9 +48,22 @@ export class StagedArtifactCeilingError extends BrokerError {
   }
 }
 
+export interface StagedStatFs {
+  readonly bavail: number;
+  readonly bsize: number;
+}
+
+export type StagedStatFsFn = (dir: string) => Promise<StagedStatFs>;
+
+export interface StagedSpaceReservation {
+  readonly id: string;
+  readonly bytes: number;
+  release(): Promise<void>;
+}
+
 type StagedManagerConfig = Pick<
   BrokerConfig,
-  "statePath" | "stagedMaxTotalBytes" | "stagedRetentionSec"
+  "statePath" | "stagedMaxTotalBytes" | "stagedMinFreeBytes" | "stagedRetentionSec"
 >;
 
 function isRecordExpired(record: StagedArtifactRecord, nowMs: number, retentionSec: number): boolean {
@@ -66,10 +80,18 @@ export class StagedArtifactManager {
   #ready: Promise<void> | null = null;
   #mutexTail: Promise<void> = Promise.resolve();
   readonly #activeReads = new Map<string, number>();
+  readonly #reservations = new Map<string, number>();
+  readonly #statfs: StagedStatFsFn;
 
-  constructor(options: { store: StateStore; config: StagedManagerConfig }) {
+  constructor(options: { store: StateStore; config: StagedManagerConfig; statfs?: StagedStatFsFn }) {
     this.#store = options.store;
     this.#config = options.config;
+    this.#statfs =
+      options.statfs ??
+      (async (dir: string): Promise<StagedStatFs> => {
+        const s = await fsStatfs(dir);
+        return { bavail: s.bavail, bsize: s.bsize };
+      });
     this.#explicitRoot = options.config.statePath
       ? path.join(path.dirname(path.resolve(options.config.statePath)), STAGED_DIR_NAME)
       : null;
@@ -328,6 +350,7 @@ export class StagedArtifactManager {
     bareHex: string;
     stagedSha256: string;
     stagedSizeBytes: number;
+    reservationId?: string;
   }): Promise<{ relativePath: string; downloadPath: string }> {
     await this.init();
     if (
@@ -340,29 +363,43 @@ export class StagedArtifactManager {
       throw new BrokerError("VALIDATION_FAILED", "Invalid staged artifact commit metadata");
     }
     return this.#locked(async () => {
+      if (input.reservationId) {
+        this.#reservations.delete(input.reservationId);
+      }
       await this.#pruneExpiredLocked();
       const root = this.#requireRoot();
       const relativePath = `${sha256Hex(`${input.executionId}\0${input.bareHex}`)}.bin`;
       const existing = await this.#store.getStagedArtifact(input.executionId, input.bareHex);
-
-      const all = await this.#store.listStagedArtifacts();
-      const seenPaths = new Set<string>();
-      let currentTotal = 0;
-      for (const rec of all) {
-        if (rec.relative_path === relativePath || seenPaths.has(rec.relative_path)) continue;
-        seenPaths.add(rec.relative_path);
-        currentTotal += rec.staged_size_bytes;
-      }
-      const nextTotal = currentTotal + input.stagedSizeBytes;
-      if (!Number.isSafeInteger(nextTotal) || nextTotal > this.#config.stagedMaxTotalBytes) {
-        throw new StagedArtifactCeilingError();
-      }
 
       const finalPath = path.join(root, relativePath);
       const resolvedTmp = path.resolve(input.tmpPath);
       if (path.dirname(resolvedTmp) !== root) {
         throw new BrokerError("VALIDATION_FAILED", "Staged temp file is outside managed root");
       }
+      const tmpStat = await lstat(resolvedTmp);
+      if (tmpStat.isSymbolicLink() || !tmpStat.isFile() || tmpStat.size !== input.stagedSizeBytes) {
+        throw new BrokerError("STATE_UNAVAILABLE", "Staged temp file size mismatch before commit", {
+          retryable: true,
+        });
+      }
+
+      const otherReserved = await this.#reservedSum();
+      const currentTotal = await this.#committedTotalLocked(relativePath);
+      const nextTotal = currentTotal + input.stagedSizeBytes + otherReserved;
+      if (!Number.isSafeInteger(nextTotal) || nextTotal > this.#config.stagedMaxTotalBytes) {
+        throw new StagedArtifactCeilingError();
+      }
+
+      const freeBytes = await this.#freeBytesLocked();
+      const requiredFree = this.#config.stagedMinFreeBytes + otherReserved;
+      if (!Number.isSafeInteger(requiredFree) || freeBytes < requiredFree) {
+        throw new BrokerError(
+          "STATE_UNAVAILABLE",
+          "Insufficient free space on staged artifact volume at commit above minimum free reserve",
+          { retryable: true },
+        );
+      }
+
       try {
         await rename(resolvedTmp, finalPath);
         await this.#syncDir(root);
@@ -395,6 +432,113 @@ export class StagedArtifactManager {
         downloadPath: `/v1/executions/${encodeURIComponent(input.executionId)}/artifacts/${input.bareHex}`,
       };
     });
+  }
+
+  async #reservedSum(): Promise<number> {
+    let sum = 0;
+    for (const value of this.#reservations.values()) {
+      sum += value;
+      if (!Number.isSafeInteger(sum)) {
+        throw new BrokerError("STATE_UNAVAILABLE", "Staged reservation byte total overflowed safe integer", {
+          retryable: true,
+        });
+      }
+    }
+    return sum;
+  }
+
+  async #committedTotalLocked(excludeRelativePath?: string): Promise<number> {
+    const all = await this.#store.listStagedArtifacts();
+    const seenPaths = new Set<string>();
+    let total = 0;
+    for (const rec of all) {
+      if (rec.relative_path === excludeRelativePath || seenPaths.has(rec.relative_path)) continue;
+      seenPaths.add(rec.relative_path);
+      total += rec.staged_size_bytes;
+      if (!Number.isSafeInteger(total)) {
+        throw new BrokerError("STATE_UNAVAILABLE", "Committed staged byte total overflowed safe integer", {
+          retryable: true,
+        });
+      }
+    }
+    return total;
+  }
+
+  async #freeBytesLocked(): Promise<number> {
+    const root = this.#requireRoot();
+    let s: StagedStatFs;
+    try {
+      s = await this.#statfs(root);
+    } catch (error) {
+      throw new BrokerError("STATE_UNAVAILABLE", "Failed to stat staged filesystem free space", {
+        retryable: true,
+        cause: error,
+      });
+    }
+    if (
+      !s ||
+      typeof s.bavail !== "number" ||
+      typeof s.bsize !== "number" ||
+      !Number.isFinite(s.bavail) ||
+      !Number.isFinite(s.bsize) ||
+      !Number.isInteger(s.bavail) ||
+      !Number.isInteger(s.bsize) ||
+      s.bavail < 0 ||
+      s.bsize <= 0
+    ) {
+      throw new BrokerError("STATE_UNAVAILABLE", "Staged filesystem statfs free-space fields are invalid", {
+        retryable: true,
+      });
+    }
+    const freeBytes = s.bavail * s.bsize;
+    if (!Number.isSafeInteger(freeBytes) || freeBytes < 0) {
+      throw new BrokerError("STATE_UNAVAILABLE", "Staged filesystem free byte count is unsafe", {
+        retryable: true,
+      });
+    }
+    return freeBytes;
+  }
+
+  async #assertSpaceAvailableForReservationLocked(bytes: number): Promise<void> {
+    await this.#pruneExpiredLocked();
+    const reserved = await this.#reservedSum();
+    const committed = await this.#committedTotalLocked();
+    const projectedTotal = committed + reserved + bytes;
+    if (!Number.isSafeInteger(projectedTotal) || projectedTotal > this.#config.stagedMaxTotalBytes) {
+      throw new StagedArtifactCeilingError();
+    }
+    const freeBytes = await this.#freeBytesLocked();
+    const requiredFree = this.#config.stagedMinFreeBytes + reserved + bytes;
+    if (!Number.isSafeInteger(requiredFree) || freeBytes < requiredFree) {
+      throw new BrokerError(
+        "STATE_UNAVAILABLE",
+        "Insufficient free space on staged artifact volume above minimum free reserve",
+        { retryable: true },
+      );
+    }
+  }
+
+  async acquireReservation(bytes: number): Promise<StagedSpaceReservation> {
+    await this.init();
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new BrokerError("VALIDATION_FAILED", "Staged reservation bytes must be a non-negative safe integer");
+    }
+    const id = await this.#locked(async () => {
+      await this.#assertSpaceAvailableForReservationLocked(bytes);
+      const reservationId = randomUUID();
+      this.#reservations.set(reservationId, bytes);
+      return reservationId;
+    });
+    let released = false;
+    return {
+      id,
+      bytes,
+      release: async (): Promise<void> => {
+        if (released) return;
+        released = true;
+        this.#reservations.delete(id);
+      },
+    };
   }
 
   async sweepExpired(): Promise<void> {

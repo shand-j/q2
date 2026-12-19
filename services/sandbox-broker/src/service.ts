@@ -55,7 +55,13 @@ import {
   type MergedPlaywrightReport,
 } from "./reports.js";
 import { RealRailwayClient } from "./railway/real-client.js";
-import { StagedArtifactManager, type OpenedStagedArtifact, type StagedTempFile } from "./staged-artifacts.js";
+import {
+  StagedArtifactManager,
+  type OpenedStagedArtifact,
+  type StagedSpaceReservation,
+  type StagedStatFsFn,
+  type StagedTempFile,
+} from "./staged-artifacts.js";
 import { FileStateStore, StateStore } from "./store.js";
 
 const RECOVERABLE_STATES = new Set<ShardAttemptRecord["state"]>([
@@ -200,6 +206,7 @@ export class BrokerService {
     store: StateStore;
     client?: SandboxClient;
     credentials?: TaskCredentialBroker;
+    stagedStatFs?: StagedStatFsFn;
     logger?: (event: Record<string, unknown>) => void;
   }) {
     this.config = options.config;
@@ -255,7 +262,11 @@ export class BrokerService {
       maxFuzzers: options.config.maxFuzzers,
       maxTargetConcurrency: options.config.maxTargetConcurrency,
     });
-    this.#staged = new StagedArtifactManager({ store: this.store, config: this.config });
+    this.#staged = new StagedArtifactManager({
+      store: this.store,
+      config: this.config,
+      ...(options.stagedStatFs ? { statfs: options.stagedStatFs } : {}),
+    });
     this.#logger = options.logger ?? (() => undefined);
   }
 
@@ -2711,9 +2722,16 @@ export class BrokerService {
         return false;
       }
 
+      const plannedBytes =
+        Number.isSafeInteger(stat.size) && stat.size >= 0
+          ? Math.min(stat.size, this.config.artifactMaxBytes)
+          : this.config.artifactMaxBytes;
+      let reservation: StagedSpaceReservation | null = null;
       let temp: StagedTempFile | null = null;
       let committed = false;
       try {
+        reservation = await this.#staged.acquireReservation(plannedBytes);
+        const activeReservation = reservation;
         temp = await this.#staged.createTempFile();
         const activeTemp = temp;
         const stream = await sandbox.readFileStream(resolved, { maxBytes: this.config.artifactMaxBytes });
@@ -2765,6 +2783,7 @@ export class BrokerService {
           bareHex: stagedHex,
           stagedSha256,
           stagedSizeBytes: size,
+          reservationId: activeReservation.id,
         });
         committed = true;
         artifacts.push({
@@ -2791,6 +2810,10 @@ export class BrokerService {
           throw error;
         }
         return false;
+      } finally {
+        if (reservation) {
+          await reservation.release().catch(() => undefined);
+        }
       }
     };
 
