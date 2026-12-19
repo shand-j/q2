@@ -169,9 +169,21 @@ attestation, the broker enforces a channel-trust boundary:
    referenced only by `secret://broker/task-credentials/<id>`, and are revoked on
    completion, cancellation, or teardown. No Docker socket or host mount is ever
    attached.
-7. **Explicit destruction:** every terminal path attempts `sandbox.destroy()`;
-   failures leave `provenance.destroyed = false` so `reconcile()` retries
-   destruction and records the orphan metric.
+7. **Explicit destruction and terminal teardown retry:** every terminal path
+   attempts `sandbox.destroy()`. If that fails (leaving `provenance.destroyed
+   = false` on a terminal attempt), `reconcileShard()`, `reconcile()` (SPI
+   `/execution/reconcile` with `include_orphans: false`, and REST `/v1/reconcile`
+   with `include_orphans: false` or `true`), and `cancelExecution()` on an
+   already-terminal execution all retry `#destroySandbox` for that attempt's
+   own recorded `sandbox_id` via the same per-attempt single-flight map. The
+   retry never touches other runs'/shards' VMs, never sets
+   `cancellation_requested` on a terminal run, and never alters terminal
+   `state`/`outcome`/`classification`/`ended_at`/artifacts. On success (or
+   remote `SandboxNotFoundError`), `provenance.destroyed = true` and
+   `provision_intent.state = "destroyed"` are persisted; `/v1/reconcile`
+   reports them in `destroyed_bound`. PRD-003's bridge (`destroy_sandbox`)
+   therefore converges by calling `/execution/reconcile` (or `/execution/cancel`)
+   and re-reading `GET /v1/executions/{id}` for `provenance.destroyed == true`.
 
 ## 5. Execution, Cancellation, and Failure Semantics
 
@@ -303,7 +315,7 @@ verified in constant time. Request bodies are capped at 256 KiB.
 | `POST /v1/compile` | Dry-run compile; returns digests, shard keys, argv, and egress hash without side effects |
 | `GET /v1/executions/:id`, `/shards`, `/logs`, `/report` | Rich execution, shard lineage, bounded logs, merged workload report |
 | `POST /v1/executions/:id/cancel` | Broker REST cancel (`instance_id`, `reason`, `term_grace_seconds`) |
-| `POST /v1/reconcile` | Instance-wide or single-execution reconciliation + orphan sweep |
+| `POST /v1/reconcile` | Instance-wide or single-execution reconciliation, terminal-undestroyed bound teardown retry (`destroyed_bound`), and optional orphan sweep (`include_orphans`) |
 | `GET /v1/profiles`, `/v1/metrics` | Public profile metadata (no secrets) and execution/orphan/quota metrics |
 | `GET /v1/debug/sandboxes` | Fake-mode only (`404` in Railway/production mode) |
 
@@ -342,9 +354,10 @@ and asserts at build time that no `*synthetic*` or `*test-only*` file exists in
 ## 8. Verification and Remaining Gates
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (105 offline tests passing:
+- `npm --workspace @qaas/sandbox-broker test` (110 offline tests passing:
   53 prior + 47 round-4 regression tests in `remediation-r4.test.ts` and
-  `real-client-r4.test.ts` + 5 round-5 reattach/event-loop tests in `remediation-r5.test.ts`).
+  `real-client-r4.test.ts` + 5 round-5 reattach/event-loop tests in `remediation-r5.test.ts`
+  + 5 round-6 terminal-teardown retry tests in `remediation-r6.test.ts`).
   `RealRailwayClient` operation timers stay ref'd until settlement (cleared on
   settle/close/cancel) so pending exec/file calls never let Node exit unsettled.
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`

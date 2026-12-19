@@ -197,8 +197,7 @@ contracts.
   remote VM not in `DESTROYED`/`DESTROYING` and not backing a non-terminal
   protected `sandbox_id` (plus VMs adopted in this pass) is destroyed, counted
   in `orphan_count` / `destroyed_orphans`, and marked destroyed in durable
-  state. Terminal attempts whose prior `destroy()` failed are still swept and
-  destroyed. `RealSandboxHandle.destroy()` polls `DESTROYING -> DESTROYED`
+  state. `RealSandboxHandle.destroy()` polls `DESTROYING -> DESTROYED`
   bounded by `BROKER_DESTROY_TIMEOUT_MS` (default 15s). Routine SPI
   `/execution/reconcile` (and `/sandbox/reconcile`) runs **one**
   `service.reconcile({ execution_id, include_orphans: false })` call — no
@@ -206,6 +205,43 @@ contracts.
   destruction from routine status reconciliation. REST `/v1/reconcile` still
   honors explicit `include_orphans` (default `true`) with globally protected
   `liveTrackedIds`.
+- **Terminal-undestroyed destroy retry (`R3-B1`, PRD-003 bridge contract):**
+  when a terminal attempt (`passed`, `failed`, `cancelled`,
+  `infrastructure_failed`, `incomplete`, or `quarantined`) has a bound
+  `sandbox_id` and `provenance.destroyed === false` (because `#destroySandbox`
+  hit a transport error during terminal teardown), `#reconcileShardPinned`
+  retries `#destroySandbox` directly against **that attempt's own recorded
+  `sandbox_id`** — never adopting or sweeping any other VM. This retry runs
+  through the same per-attempt `#reconcileInFlight` single-flight map and is
+  triggered by:
+  - `reconcileShard(executionId, shardKey)`;
+  - `reconcile({ execution_id, ... })` — including SPI `POST /execution/reconcile`
+    and `/sandbox/reconcile` (`include_orphans: false`) and REST `POST /v1/reconcile`
+    (with `include_orphans: false` or `true`) for every terminal-undestroyed
+    attempt of the target execution(s);
+  - `cancelExecution()` on an already-terminal execution (which retries teardown
+    of its own undestroyed bound VMs **without** setting
+    `cancellation_requested` or altering any terminal outcome).
+
+  On success — or `SandboxNotFoundError` confirming the remote VM is already
+  absent — `#markSandboxDestroyedById` sets `provenance.destroyed = true` and
+  `provision_intent.state = "destroyed"` while leaving `attempt.state`,
+  `attempt.outcome`, `classification`, `ended_at`, `artifacts`, and audit
+  handles untouched. On persistent transport failure, the terminal outcome
+  remains intact and `provenance.destroyed` stays `false` so the next reconcile
+  or cancel nudge retries again. REST `/v1/reconcile` reports confirmed bound
+  teardowns in `destroyed_bound: [{ execution_id, shard_key, attempt, sandbox_id }]`
+  (distinct from untracked `destroyed_orphans`). Thus the PRD-003 Temporal HTTP
+  bridge (PR #45 `HttpBrokerEffectProvider.destroy_sandbox` /
+  `query_by_identity(SANDBOX_DESTROY)`), upon observing a terminal shard with
+  `provenance.destroyed == false`, can call `POST /execution/reconcile`
+  (`{ contract_version: "1.1.0", identity: <original IdempotencyIdentity>,
+  provider_handle: "exec_...", reason: "destroy" }`) or `POST /execution/cancel`,
+  receive `200 operationResult` with the unchanged terminal `state`
+  (`succeeded` / `cancelled` / `failed`), and observe
+  `shards[].attempts[].provenance.destroyed == true` on `GET /v1/executions/{id}`
+  (or `/execution/shards`) — converging teardown without `include_orphans: true`
+  or a broker restart.
 - **Single-flight and monotonic terminal outcomes:** `reconcileShard()` is
   single-flight per `(executionId, shardKey, attemptNumber)` via
   `#reconcileInFlight`: concurrent callers (from `#executeShard` disconnect
@@ -216,16 +252,18 @@ contracts.
   destroyed the VM. `attemptNumber` is pinned once and passed through the
   entire pinned run (never re-reading `latestAttempt` mid-run or after
   adoption). Entry checks and store callbacks return early when the attempt
-  is missing, `attemptNumber !== shard.current_attempt`, or already terminal
-  (`isTerminalState(attempt.state)` or non-`unknown` non-null `outcome`).
-  `#setShardOutcome` enforces monotonic terminal outcomes globally (never
-  overwrites an already-terminal attempt) and only writes `shard.state` /
+  is missing or `attemptNumber !== shard.current_attempt`; already-terminal
+  attempts (`isTerminalState(attempt.state)` or non-`unknown` non-null
+  `outcome`) run only `#retryTerminalDestroy` above, never reattach or outcome
+  mutation. `#setShardOutcome` enforces monotonic terminal outcomes globally
+  (never overwrites an already-terminal attempt) and only writes `shard.state` /
   `shard.outcome` when `attemptNumber === shard.current_attempt`. `#log`
   bounds and durable `cancellation_requested` checks apply throughout.
   During bound reconciliation, reattach controllers are registered in
   `#reattachControllers`, linked to the active shard controller signal when
-  present, given bounded `timeoutSec` (`5..180s` derived from profile timeout)
-  and `idleTimeoutMs`, re-check durable `cancellation_requested` before and
+  present, given `timeoutSec` derived from the remaining runner/execution
+  deadline and `idleTimeoutMs >= timeoutSec * 1000` (§8.1), re-check durable
+  `cancellation_requested` before and
   after `reattach`/`handle` and before `#finalizeFromSandbox`, and are aborted
   by `cancelExecution()` and `close()`. If `client.connect()` raises
   `SandboxNotFoundError` on a non-terminal attempt with no recovered result,
@@ -758,7 +796,7 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   cannot overwrite, no silent log loss, no leaked orphan VMs, and no false
   `passed` or false `failed`/`cancelled` classifications after cancellation.
 - Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all
-  105 TypeScript broker tests and the Python SPI/startup/regression tests run
+  110 TypeScript broker tests and the Python SPI/startup/regression tests run
   offline in seconds.
 
 ### Negative / Trade-offs
@@ -783,10 +821,11 @@ qualification previously performed on `fix/railway-spike-live-remediation`
 ## Verification
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (105/105 passing: 53 prior broker
+- `npm --workspace @qaas/sandbox-broker test` (110/110 passing: 53 prior broker
   tests + 47 round-4 regression tests across `remediation-r4.test.ts` and
   `real-client-r4.test.ts`, plus 5 round-5 reattach/event-loop regression tests
-  in `remediation-r5.test.ts`, exercising real-client mock WS/abort frames,
+  in `remediation-r5.test.ts` and 5 round-6 terminal-teardown retry tests in
+  `remediation-r6.test.ts`, exercising real-client mock WS/abort frames,
   label-less open intents, concurrent single-flight reconcile, loopback nft
   rendering/classification, fd-pinned `stage_file` shell tests, and ZIP bombs).
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
