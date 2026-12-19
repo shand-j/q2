@@ -374,7 +374,10 @@ def _check_artifact_compatible(
         raise CrossInstanceAccessError(
             f"artifact {candidate.artifact_id} belongs to another instance"
         )
-    if existing.evidence_id not in (None, candidate.evidence_id):
+    if candidate.evidence_id is not None and existing.evidence_id not in (
+        None,
+        candidate.evidence_id,
+    ):
         msg = (
             f"artifact {candidate.artifact_id} already finalized with a "
             "different digest or bundle binding"
@@ -1251,51 +1254,54 @@ class SqlAlchemyEvidenceStore:
         """Insert or update an unfinalized run plan."""
         journal = _ACTIVE_RESTORE_JOURNAL.get()
         now = datetime.now(UTC)
-        async with self._write_tx() as session:
-            existing_bundle = await session.scalar(
-                select(EvidenceBundleRow.evidence_id).where(
-                    EvidenceBundleRow.instance_id == plan.instance_id,
-                    EvidenceBundleRow.run_id == plan.run_id,
-                    EvidenceBundleRow.attempt == plan.attempt,
-                )
-            )
-            if existing_bundle is not None:
-                return
-            row = await session.get(EvidenceRunRow, (plan.run_id, plan.attempt))
-            payload = plan.model_dump(mode="json")
-            if row is None:
-                session.add(
-                    EvidenceRunRow(
-                        run_id=plan.run_id,
-                        instance_id=plan.instance_id,
-                        attempt=plan.attempt,
-                        run_spec_sha256=plan.run_spec_sha256,
-                        status="running",
-                        plan=payload,
-                        started_at=plan.started_at_dt,
-                        created_at=now,
-                        updated_at=now,
+        try:
+            async with self._write_tx() as session:
+                existing_bundle = await session.scalar(
+                    select(EvidenceBundleRow.evidence_id).where(
+                        EvidenceBundleRow.instance_id == plan.instance_id,
+                        EvidenceBundleRow.run_id == plan.run_id,
+                        EvidenceBundleRow.attempt == plan.attempt,
                     )
                 )
-                if journal is not None:
-                    journal.run_keys.append((plan.run_id, plan.attempt))
-            elif row.instance_id != plan.instance_id:
-                raise CrossInstanceAccessError(
-                    "run attempt already exists under another instance"
-                )
-            else:
-                if _records_field_identical(_plan_from_row(row), plan):
+                if existing_bundle is not None:
                     return
-                staged = (
-                    row.plan.get("shard_results")
-                    if isinstance(row.plan, dict)
-                    else None
-                )
-                if staged:
-                    payload["shard_results"] = staged
-                row.plan = payload
-                row.run_spec_sha256 = plan.run_spec_sha256
-                row.updated_at = now
+                row = await session.get(EvidenceRunRow, (plan.run_id, plan.attempt))
+                payload = plan.model_dump(mode="json")
+                if row is None:
+                    session.add(
+                        EvidenceRunRow(
+                            run_id=plan.run_id,
+                            instance_id=plan.instance_id,
+                            attempt=plan.attempt,
+                            run_spec_sha256=plan.run_spec_sha256,
+                            status="running",
+                            plan=payload,
+                            started_at=plan.started_at_dt,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    if journal is not None:
+                        journal.run_keys.append((plan.run_id, plan.attempt))
+                elif row.instance_id != plan.instance_id:
+                    raise CrossInstanceAccessError(
+                        "run attempt already exists under another instance"
+                    )
+                else:
+                    if _records_field_identical(_plan_from_row(row), plan):
+                        return
+                    staged = (
+                        row.plan.get("shard_results")
+                        if isinstance(row.plan, dict)
+                        else None
+                    )
+                    if staged:
+                        payload["shard_results"] = staged
+                    row.plan = payload
+                    row.run_spec_sha256 = plan.run_spec_sha256
+                    row.updated_at = now
+        except IntegrityError as exc:
+            raise UploadConflictError("concurrent conflicting plan insert") from exc
 
     async def get_plan(
         self, instance_id: str, run_id: str, attempt: int

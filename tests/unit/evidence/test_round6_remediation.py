@@ -132,26 +132,23 @@ async def test_r5_b1_zero_mock_memory_cross_process_restore_converges(
     src_exp = tmp_path / "mem-exp"
     src_exp.mkdir()
     shared_blobs = LocalFilesystemBlobStore(tmp_path / "mem-blobs")
+    src_svc = EvidenceService(
+        InMemoryEvidenceStore(), shared_blobs, export_root=src_exp
+    )
     winner = EvidenceService(store, shared_blobs, export_root=src_exp)
     loser = EvidenceService(store, shared_blobs, export_root=src_exp)
     winner.restorer._in_process_serialization = False
     loser.restorer._in_process_serialization = False
 
     bundle = await register_complete_run(
-        winner, build_plan(run_spec_dict, evidence_fixtures), evidence_fixtures
+        src_svc, build_plan(run_spec_dict, evidence_fixtures), evidence_fixtures
     )
-    await winner.export_bundles(
+    await src_svc.export_bundles(
         instance_id=INSTANCE_ID,
         evidence_ids=[bundle.evidence_id],
         destination=Path("s.tar"),
         permissions=ALL_PERMISSIONS,
     )
-    from qaas.evidence.store import RestoreRollback
-
-    for art in await store.list_artifacts(INSTANCE_ID):
-        await store.rollback_restore(
-            RestoreRollback(instance_id=INSTANCE_ID, artifact_ids=(art.artifact_id,))
-        )
 
     real_put = store.put_artifact
     gated = False
@@ -209,7 +206,47 @@ async def test_r5_b1_put_artifact_adopts_identical_binding_and_rejects_conflicts
             created_at=now,
             updated_at=now,
         )
-        await store.put_artifact(bound)
+        await store.put_artifact(bound.model_copy(update={"evidence_id": None}))
+        from qaas.evidence.specs import BundleRecord
+
+        await store.save_bundle(
+            BundleRecord(
+                evidence_id=bound.evidence_id,
+                instance_id=INSTANCE_ID,
+                run_id=RUN_ID,
+                attempt=1,
+                bundle={
+                    "schema_version": "1.1.0",
+                    "evidence_id": bound.evidence_id,
+                    "instance_id": INSTANCE_ID,
+                    "run_id": RUN_ID,
+                    "attempt": 1,
+                    "run_spec_sha256": "sha256:" + "a" * 64,
+                    "status": "incomplete",
+                    "shards": [],
+                    "artifacts": [],
+                    "environment": {
+                        "images": ["ghcr.io/x/y@sha256:" + "a" * 64],
+                        "dependencies": [],
+                        "runtime": {"language": "python", "version": "3.11"},
+                        "network_policy": "netpol",
+                        "data_snapshot": None,
+                    },
+                    "started_at": "2026-12-16T09:00:00Z",
+                    "ended_at": "2026-12-16T09:15:00Z",
+                    "completeness": {
+                        "complete": False,
+                        "missing_required": ["shard:x:terminal_result"],
+                        "reasons": ["x"],
+                    },
+                    "bundle_sha256": "sha256:" + "8" * 64,
+                },
+                finalized_at=now,
+            ),
+            [],
+            artifact_ids=[bound.artifact_id],
+            check_verified_snapshot=False,
+        )
 
         adopted = await store.put_artifact(
             bound.model_copy(update={"evidence_id": None})
@@ -244,8 +281,6 @@ async def test_r5_b1_conflicting_rebind_during_restore_fails_closed(
     run_spec_dict: dict[str, Any],
     evidence_fixtures: Path,
 ) -> None:
-    from qaas.evidence.store import RestoreRollback
-
     src_exp = tmp_path / "conflict-exp"
     src_exp.mkdir()
     src_blobs = LocalFilesystemBlobStore(tmp_path / "conflict-src-blobs")
@@ -297,22 +332,26 @@ async def test_r5_b1_conflicting_rebind_during_restore_fails_closed(
                 }
                 from qaas.evidence.specs import BundleRecord
 
-                await store.save_bundle(
-                    BundleRecord(
-                        evidence_id=other_bundle_id,
-                        instance_id=INSTANCE_ID,
-                        run_id=RUN_ID,
-                        attempt=1,
-                        bundle=doc,
-                        finalized_at=utc_now(),
-                    ),
-                    [],
-                    artifact_ids=[],
-                    check_verified_snapshot=False,
-                )
-                await store.put_artifact(
-                    artifact.model_copy(update={"evidence_id": other_bundle_id})
-                )
+                token = _ACTIVE_RESTORE_JOURNAL.set(None)
+                try:
+                    await store.save_bundle(
+                        BundleRecord(
+                            evidence_id=other_bundle_id,
+                            instance_id=INSTANCE_ID,
+                            run_id=RUN_ID,
+                            attempt=1,
+                            bundle=doc,
+                            finalized_at=utc_now(),
+                        ),
+                        [],
+                        artifact_ids=[],
+                        check_verified_snapshot=False,
+                    )
+                    await store.put_artifact(
+                        artifact.model_copy(update={"evidence_id": other_bundle_id})
+                    )
+                finally:
+                    _ACTIVE_RESTORE_JOURNAL.reset(token)
             return await real_put(artifact)
 
         store.put_artifact = rebind_to_other_bundle  # type: ignore[method-assign]
@@ -327,7 +366,6 @@ async def test_r5_b1_conflicting_rebind_during_restore_fails_closed(
         assert kept.evidence_id == "99999999-9999-4999-8999-999999999999"
         assert await dst_blobs.exists(kept.storage_key)
         assert await store.get_bundle_for_attempt(INSTANCE_ID, RUN_ID, 1) is not None
-        _ = RestoreRollback
 
 
 @pytest.mark.at("AT-005-05")

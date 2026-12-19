@@ -136,7 +136,14 @@ def _is_concurrent_restore_race(exc: BaseException) -> bool:
     if isinstance(exc, UploadConflictError):
         return exc.code == "upload_conflict" and "concurrent conflicting" in str(exc)
     if isinstance(exc, EvidenceImmutableError):
-        return "concurrent bundle" in str(exc)
+        text = str(exc)
+        return (
+            "concurrent bundle" in text
+            or "already finalized with a different digest or bundle binding" in text
+            or "already bound to another bundle" in text
+            or "cannot finalize a new artifact after the attempt bundle is finalized"
+            in text
+        )
     if isinstance(exc, CrossInstanceAccessError):
         return "foreign or missing artifact" in str(exc)
     return False
