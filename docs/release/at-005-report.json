@@ -230,10 +230,18 @@
         {
           "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[sql]",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_put_artifact_adopts_identical_binding_and_rejects_conflicts[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_put_artifact_adopts_identical_binding_and_rejects_conflicts[sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 43,
+      "passed": 45,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -279,7 +287,9 @@
         "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[required-memory]",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[required-sql]",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[memory]",
-        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[sql]"
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[sql]",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_put_artifact_adopts_identical_binding_and_rejects_conflicts[memory]",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_put_artifact_adopts_identical_binding_and_rejects_conflicts[sql]"
       ]
     },
     {
@@ -917,10 +927,30 @@
         {
           "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-sql]",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_conflicting_rebind_during_restore_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_cross_process_plan_insert_race_converges",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_upsert_plan_commit_integrity_error_maps_to_conflict",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_zero_mock_memory_cross_process_restore_converges",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_zero_mock_nullpool_cross_process_restore_converges",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 79,
+      "passed": 84,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -1002,7 +1032,12 @@
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-memory]",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-sql]",
         "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-memory]",
-        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-sql]"
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-sql]",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_conflicting_rebind_during_restore_fails_closed",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_cross_process_plan_insert_race_converges",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_upsert_plan_commit_integrity_error_maps_to_conflict",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_zero_mock_memory_cross_process_restore_converges",
+        "tests/unit/evidence/test_round6_remediation.py::test_r5_b1_zero_mock_nullpool_cross_process_restore_converges"
       ]
     }
   ],
