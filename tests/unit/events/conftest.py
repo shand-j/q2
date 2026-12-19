@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import time
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -387,7 +388,8 @@ async def temporal_env() -> Any:
     try:
         yield env
     finally:
-        await env.shutdown()
+        with suppress(Exception):
+            await asyncio.wait_for(env.shutdown(), timeout=8.0)
 
 
 @pytest.fixture
@@ -577,8 +579,9 @@ class TemporalWorkerController:
 
     async def stop(self) -> None:
         if self._worker is not None:
-            await self._worker.__aexit__(None, None, None)
-            self._worker = None
+            worker, self._worker = self._worker, None
+            with suppress(Exception):
+                await asyncio.wait_for(worker.__aexit__(None, None, None), timeout=5.0)
 
     async def restart(self) -> None:
         await self.stop()
@@ -597,10 +600,14 @@ class TemporalWorkerController:
         last: dict[str, Any] = {}
         terminal = {"PROPOSED", "FAILED", "CANCELLED", "REJECTED", "QUARANTINED"}
         while time.monotonic() < deadline:
-            last = await handle.query("snapshot")
+            try:
+                last = await asyncio.wait_for(handle.query("snapshot"), timeout=2.0)
+            except TimeoutError:
+                await asyncio.sleep(0.05)
+                continue
             if str(last.get("stage", "")).upper() == state.upper():
                 if state.upper() in terminal:
-                    result = await handle.result()
+                    result = await asyncio.wait_for(handle.result(), timeout=5.0)
                     assert result.get("state") == state.upper(), result
                     return result
                 return last
