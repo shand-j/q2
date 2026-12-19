@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from typing import Any, NoReturn
+import logging
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -14,6 +16,7 @@ from qaas.contracts.adapter_spi import AdapterError, IdempotencyIdentity
 from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import ErrorClass, RunState, ShardStatus
 from qaas.contracts.models import InstanceConfig, RunSpec
+from qaas.contracts.state_machine import default_state_machine
 from qaas.orchestration.budgets import BudgetEnforcer
 from qaas.orchestration.db import OrchestrationStore
 from qaas.orchestration.errors import (
@@ -24,6 +27,7 @@ from qaas.orchestration.errors import (
     RepeatedFailureSignatureError,
     UnknownOutcomeError,
 )
+from qaas.orchestration.evidence_bridge import EvidenceBridgeError
 from qaas.orchestration.ledger import SideEffectLedger
 from qaas.orchestration.models import (
     BudgetUsage,
@@ -56,8 +60,24 @@ from qaas.orchestration.sharding import shard_identity_parts
 from qaas.orchestration.state import RunStateService
 from qaas.orchestration.telemetry import OrchestrationTelemetry
 
+if TYPE_CHECKING:
+    from qaas.orchestration.evidence_bridge import EvidenceRunRecorder
+
+logger = logging.getLogger("qaas.orchestration.activities")
+
 _POLICY_VERSION = "1.1.0"
 _IN_FLIGHT_RECONCILE_BUDGET_SECONDS = 30.0
+_CLOSED_SHARD_PHASES = (
+    ShardPhase.COMPLETED,
+    ShardPhase.INCOMPLETE,
+    ShardPhase.CANCELLED,
+)
+_ACTIVE_SHARD_PHASES = (
+    ShardPhase.QUEUED,
+    ShardPhase.PROVISIONING,
+    ShardPhase.RUNNING,
+    ShardPhase.TERMINATING,
+)
 
 
 def _is_worker_shutdown_cancel() -> bool:
@@ -92,6 +112,8 @@ class ActivityDeps:
     reconciler: OrchestrationReconciler
     telemetry: OrchestrationTelemetry
     clock: Clock
+    evidence_recorder: EvidenceRunRecorder | None = None
+    halted_run_ids: set[str] = field(default_factory=set)
 
 
 def _heartbeat(*details: Any) -> None:
@@ -109,6 +131,10 @@ class OrchestrationActivities:
     def __init__(self, deps: ActivityDeps) -> None:
         """Bind activities to the instance-scoped orchestration dependencies."""
         self._deps = deps
+
+    def set_evidence_recorder(self, recorder: EvidenceRunRecorder | None) -> None:
+        """Attach or clear the optional evidence run recorder collaborator."""
+        self._deps.evidence_recorder = recorder
 
     @property
     def instance_id(self) -> str:
@@ -763,6 +789,8 @@ class OrchestrationActivities:
             total=total,
             resolved_profile_digest=resolved_profile or None,
         )
+        if self._deps.evidence_recorder is not None:
+            await self._ensure_evidence_plan(run, spec, attempt=attempt, total=total)
 
         existing = await self._deps.store.get_shard(
             self.instance_id, run_id, attempt, shard_id
@@ -1032,7 +1060,9 @@ class OrchestrationActivities:
         return cancelled
 
     async def _watch_run_cancelled(self, run_id: str) -> bool:
-        while not await self._is_run_cancelled(run_id):
+        while not (
+            await self._is_run_cancelled(run_id) or run_id in self._deps.halted_run_ids
+        ):
             await asyncio.sleep(0.05)
         return True
 
@@ -1049,11 +1079,21 @@ class OrchestrationActivities:
                     timeout=5.0,
                 )
                 if watch_task in done and watch_task.result():
+                    durable_cancel = await self._is_run_cancelled(run.run_id)
                     call_task.cancel()
                     await asyncio.gather(call_task, return_exceptions=True)
-                    await self._cleanup_one_shard(run, shard, "cancel_requested")
+                    if durable_cancel:
+                        await self._cleanup_one_shard(run, shard, "cancel_requested")
+                        raise ApplicationError(
+                            "run cancelled",
+                            type="cancelled",
+                            non_retryable=True,
+                        )
+                    await self._cleanup_one_shard(run, shard, "sibling_failure_halt")
                     raise ApplicationError(
-                        "run cancelled", type="cancelled", non_retryable=True
+                        "run halted after non-retryable sibling shard failure",
+                        type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                        non_retryable=True,
                     )
                 if call_task in done:
                     break
@@ -1134,6 +1174,248 @@ class OrchestrationActivities:
             )
         )
 
+    async def _ensure_evidence_plan(
+        self, run: RunRecord, spec: RunSpec, *, attempt: int, total: int
+    ) -> None:
+        recorder = self._deps.evidence_recorder
+        if recorder is None:
+            return
+        try:
+            await recorder.ensure_plan(run, spec, attempt=attempt, total=total)
+        except EvidenceBridgeError as exc:
+            raise ApplicationError(
+                str(exc),
+                type=exc.error_class.value,
+                non_retryable=not exc.retryable,
+            ) from exc
+        except (asyncio.CancelledError, TemporalCancelledError):
+            raise
+        except Exception as exc:
+            raise ApplicationError(
+                f"evidence plan creation failed ({type(exc).__name__})",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=False,
+            ) from exc
+
+    @staticmethod
+    def _first_exec_handle(*candidates: Any) -> str | None:
+        for value in candidates:
+            if isinstance(value, str) and value.startswith("exec_"):
+                return value
+        return None
+
+    async def _record_evidence_best_effort(
+        self,
+        run: RunRecord,
+        attempt: int,
+        shard: ShardState,
+        *handle_candidates: Any,
+    ) -> None:
+        """Best-effort ingestion for already non-pass shards (never masks cause)."""
+        recorder = self._deps.evidence_recorder
+        if recorder is None:
+            return
+        exec_id = self._first_exec_handle(*handle_candidates)
+        if exec_id is None:
+            return
+        try:
+            spec = RunSpec.model_validate(run.run_spec)
+            await self._ensure_evidence_plan(
+                run, spec, attempt=attempt, total=shard.total
+            )
+            await recorder.record_shard(
+                run=run,
+                spec=spec,
+                attempt=attempt,
+                shard_id=shard.shard_id,
+                ordinal=shard.ordinal,
+                total=shard.total,
+                execution_id=exec_id,
+            )
+        except (asyncio.CancelledError, TemporalCancelledError):
+            raise
+        except Exception as exc:
+            logger.warning(
+                "non-pass shard evidence ingest deferred run=%s shard=%s type=%s",
+                run.run_id,
+                shard.shard_id,
+                type(exc).__name__,
+            )
+
+    async def _record_pass_evidence_or_fail_closed(
+        self,
+        run: RunRecord,
+        attempt: int,
+        shard: ShardState,
+        test_result: dict[str, Any],
+        test_outcome: EffectOutcome | None,
+        test_record: SideEffectRecord,
+    ) -> None:
+        """Require verified evidence upload + result before a shard can pass."""
+        recorder = self._deps.evidence_recorder
+        if recorder is None:
+            return
+        exec_id = self._first_exec_handle(
+            test_result.get("execution_id"),
+            test_outcome.provider_handle if test_outcome else None,
+            test_record.provider_handle,
+            shard.command_handle,
+            shard.sandbox_vm_id,
+        )
+        err_type = ErrorClass.INFRASTRUCTURE_FAILURE.value
+        non_retryable = False
+        failure_msg: str | None = None
+        if exec_id is None:
+            failure_msg = "broker execution id unavailable for evidence upload"
+        else:
+            try:
+                spec = RunSpec.model_validate(run.run_spec)
+                await self._ensure_evidence_plan(
+                    run, spec, attempt=attempt, total=shard.total
+                )
+                summary = await recorder.record_shard(
+                    run=run,
+                    spec=spec,
+                    attempt=attempt,
+                    shard_id=shard.shard_id,
+                    ordinal=shard.ordinal,
+                    total=shard.total,
+                    execution_id=exec_id,
+                )
+                if summary.get("complete") is True:
+                    return
+                failure_msg = "evidence ingestion did not verify shard pass"
+                non_retryable = True
+            except ApplicationError as exc:
+                if exc.type == "cancelled":
+                    raise
+                failure_msg = exc.message
+                err_type = exc.type or ErrorClass.INFRASTRUCTURE_FAILURE.value
+                non_retryable = exc.non_retryable
+            except EvidenceBridgeError as exc:
+                failure_msg = str(exc)
+                err_type = exc.error_class.value
+                non_retryable = not exc.retryable
+            except (asyncio.CancelledError, TemporalCancelledError):
+                raise
+            except Exception as exc:
+                failure_msg = f"evidence ingestion failed ({type(exc).__name__})"
+
+        current = (
+            await self._deps.store.get_shard(
+                self.instance_id, shard.run_id, shard.attempt, shard.shard_id
+            )
+            or shard
+        )
+        is_security = err_type == ErrorClass.SECURITY_SIGNAL.value
+        await self._deps.store.upsert_shard(
+            current.model_copy(
+                update={
+                    "phase": ShardPhase.COMPLETED
+                    if is_security
+                    else ShardPhase.INCOMPLETE,
+                    "classification": (
+                        ShardStatus.QUARANTINED
+                        if is_security
+                        else ShardStatus.INCOMPLETE
+                    ),
+                    "command_handle": None,
+                    "cleanup_stats": {
+                        **current.cleanup_stats,
+                        "verified_pass": 0,
+                        "cleanup_unconfirmed": 0,
+                    },
+                    "updated_at": self._deps.clock.now_iso(),
+                }
+            )
+        )
+        raise ApplicationError(
+            failure_msg or "evidence verification failed",
+            type=err_type,
+            non_retryable=non_retryable,
+        )
+
+    async def _resolve_execution_handles(
+        self, run_id: str, attempt: int, shards: list[ShardState]
+    ) -> tuple[dict[str, str], str | None]:
+        mapping: dict[str, str] = {}
+        candidates: list[str] = []
+        try:
+            effects = await self._deps.store.list_effects(self.instance_id, run_id)
+        except Exception:
+            effects = []
+        for effect in effects:
+            if effect.attempt != attempt:
+                continue
+            handle = (
+                effect.provider_handle
+                if isinstance(effect.provider_handle, str)
+                and effect.provider_handle.startswith("exec_")
+                else None
+            )
+            if handle is None and isinstance(effect.result, dict):
+                raw = effect.result.get("execution_id")
+                handle = (
+                    raw if isinstance(raw, str) and raw.startswith("exec_") else None
+                )
+            if handle:
+                candidates.append(handle)
+                if effect.identity.shard_id:
+                    mapping.setdefault(effect.identity.shard_id, handle)
+        for item in shards:
+            if item.shard_id in mapping:
+                continue
+            found = self._first_exec_handle(item.command_handle, item.sandbox_vm_id)
+            if found:
+                mapping[item.shard_id] = found
+                candidates.append(found)
+        fallback: str | None = None
+        if candidates:
+            counts = Counter(candidates)
+            fallback = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        return mapping, fallback
+
+    async def _safe_evidence_finalize(
+        self,
+        *,
+        run: RunRecord,
+        spec: RunSpec,
+        attempt: int,
+        local_shards: list[ShardState],
+        exec_ids: dict[str, str],
+        fallback_exec: str | None,
+        local_all_passed: bool,
+    ) -> dict[str, Any] | None:
+        recorder = self._deps.evidence_recorder
+        if recorder is None:
+            return None
+        total = (
+            local_shards[0].total
+            if local_shards
+            else spec.resources.resolved_shard_limit
+        )
+        try:
+            return await recorder.finalize(
+                run=run,
+                spec=spec,
+                attempt=attempt,
+                total=max(1, total),
+                local_shards=[s.model_dump(mode="json") for s in local_shards],
+                local_all_passed=local_all_passed,
+                execution_ids=exec_ids,
+                fallback_execution_id=fallback_exec,
+                run_state=run.state.value,
+            )
+        except (asyncio.CancelledError, TemporalCancelledError):
+            raise
+        except Exception as exc:
+            logger.warning(
+                "evidence bundle finalize failed run=%s type=%s",
+                run.run_id,
+                type(exc).__name__,
+            )
+            return None
+
     @activity.defn(name="orchestration.execute_shard")
     async def execute_shard(
         self, run_id: str, attempt: int, shard_id: str
@@ -1192,6 +1474,14 @@ class OrchestrationActivities:
                 activity_attempt=activity_attempt,
             )
             if cmd_outcome is not None and cmd_outcome.state != "succeeded":
+                await self._record_evidence_best_effort(
+                    run,
+                    attempt,
+                    shard,
+                    cmd_outcome.provider_handle,
+                    shard.command_handle,
+                    shard.sandbox_vm_id,
+                )
                 error = self._outcome_error(cmd_outcome, "command_start_failed")
                 await self._classify_shard_failure(
                     run, shard, error, identity, activity_attempt
@@ -1256,6 +1546,13 @@ class OrchestrationActivities:
             raise
         except ApplicationError as exc:
             if exc.type == ErrorClass.UNKNOWN.value:
+                await self._record_evidence_best_effort(
+                    run,
+                    attempt,
+                    shard,
+                    shard.command_handle,
+                    shard.sandbox_vm_id,
+                )
                 await self._classify_shard_failure(
                     run,
                     shard,
@@ -1272,6 +1569,18 @@ class OrchestrationActivities:
             raise
 
         if test_outcome is not None and test_outcome.state != "succeeded":
+            await self._record_evidence_best_effort(
+                run,
+                attempt,
+                shard,
+                test_outcome.result.get("execution_id")
+                if isinstance(test_outcome.result, dict)
+                else None,
+                test_outcome.provider_handle,
+                test_record.provider_handle,
+                shard.command_handle,
+                shard.sandbox_vm_id,
+            )
             error = self._outcome_error(test_outcome, "test_execute_failed")
             await self._classify_shard_failure(
                 run, shard, error, identity, activity_attempt
@@ -1287,6 +1596,16 @@ class OrchestrationActivities:
         )
         shard_with_refs = shard.model_copy(update={"evidence_refs": refs})
         if not self._is_genuine_pass_result(test_result):
+            await self._record_evidence_best_effort(
+                run,
+                attempt,
+                shard_with_refs,
+                test_result.get("execution_id"),
+                test_outcome.provider_handle if test_outcome else None,
+                test_record.provider_handle,
+                shard.command_handle,
+                shard.sandbox_vm_id,
+            )
             await self._record_non_passed_test_result(
                 run,
                 shard_with_refs,
@@ -1321,6 +1640,14 @@ class OrchestrationActivities:
                 type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
                 non_retryable=not retry_decision.retryable,
             )
+        await self._record_pass_evidence_or_fail_closed(
+            run,
+            attempt,
+            shard_with_refs,
+            test_result,
+            test_outcome,
+            test_record,
+        )
         completed = shard_with_refs.model_copy(
             update={
                 "phase": ShardPhase.COMPLETED,
@@ -1592,92 +1919,313 @@ class OrchestrationActivities:
             return record.to_state.value
         return run.state.value
 
+    async def _transition_nonpass_terminal(
+        self, *, run_id: str, attempt: int, tag: str
+    ) -> RunRecord:
+        current = await self._load_run(run_id)
+        if current.state in TERMINAL_STATES:
+            return current
+        machine = default_state_machine()
+        candidates = (
+            (RunState.FAILED, "temporal"),
+            (RunState.REJECTED, "acceptance_service"),
+            (RunState.QUARANTINED, "security_policy"),
+            (RunState.CANCELLED, "authenticated_caller"),
+        )
+        for to_state, actor in candidates:
+            if not machine.evaluate(current.state, to_state, actor).allowed:
+                continue
+            try:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=to_state,
+                    actor=actor,
+                    causation_id=f"{current.causation_id}:{tag}:{attempt}",
+                    policy_version=current.policy_version,
+                )
+            except (asyncio.CancelledError, TemporalCancelledError):
+                raise
+            except Exception:
+                continue
+            return await self._load_run(run_id)
+        return await self._load_run(run_id)
+
+    async def _cleanup_nonclosed_shards(
+        self,
+        run: RunRecord,
+        shards: list[ShardState],
+        *,
+        reason: str,
+        only_active: bool = False,
+    ) -> list[ShardState]:
+        for shard in shards:
+            needs = shard.phase in _ACTIVE_SHARD_PHASES or (
+                not only_active
+                and (
+                    shard.phase not in _CLOSED_SHARD_PHASES
+                    or bool(shard.cleanup_stats.get("cleanup_unconfirmed"))
+                )
+            )
+            if not needs:
+                continue
+            try:
+                await self._cleanup_one_shard(run, shard, reason)
+            except (asyncio.CancelledError, TemporalCancelledError):
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "finalize shard cleanup deferred run=%s shard=%s type=%s",
+                    run.run_id,
+                    shard.shard_id,
+                    type(exc).__name__,
+                )
+        if not shards:
+            return []
+        attempt = shards[0].attempt
+        return [
+            s
+            for s in await self._deps.store.list_shards(self.instance_id, run.run_id)
+            if s.attempt == attempt
+        ]
+
+    async def _terminal_finalize_result(
+        self,
+        run: RunRecord,
+        attempt: int,
+    ) -> dict[str, Any]:
+        recorder = self._deps.evidence_recorder
+        if run.state in (RunState.QUARANTINED, RunState.FAILED, RunState.REJECTED):
+            await self._cleanup_nonclosed_shards(
+                run,
+                [
+                    s
+                    for s in await self._deps.store.list_shards(
+                        self.instance_id, run.run_id
+                    )
+                    if s.attempt == attempt
+                ],
+                reason=f"terminal_cleanup_{run.state.value}",
+            )
+        attempt_shards = [
+            s
+            for s in await self._deps.store.list_shards(self.instance_id, run.run_id)
+            if s.attempt == attempt
+        ]
+        if recorder is None:
+            return {"state": run.state.value, "run_id": run.run_id}
+
+        spec = RunSpec.model_validate(run.run_spec)
+        exec_ids, fallback_exec = await self._resolve_execution_handles(
+            run.run_id, attempt, attempt_shards
+        )
+        ev_summary = await self._safe_evidence_finalize(
+            run=run,
+            spec=spec,
+            attempt=attempt,
+            local_shards=attempt_shards,
+            exec_ids=exec_ids,
+            fallback_exec=fallback_exec,
+            local_all_passed=False,
+        )
+        result: dict[str, Any] = {
+            "state": run.state.value,
+            "run_id": run.run_id,
+            "evidence_id": (ev_summary.get("evidence_id") if ev_summary else None),
+            "all_passed": False,
+            "shards": [s.model_dump(mode="json") for s in attempt_shards],
+        }
+        if ev_summary is not None:
+            result["bundle_sha256"] = ev_summary.get("bundle_sha256")
+            result["bundle_status"] = ev_summary.get("bundle_status")
+        return result
+
     @activity.defn(name="orchestration.finalize_run")
-    async def finalize_run(self, run_id: str, attempt: int) -> dict[str, Any]:
-        """Finalize artifacts via the ledger and evaluate terminal gate state."""
+    async def finalize_run(
+        self, run_id: str, attempt: int, force_terminal: bool = False
+    ) -> dict[str, Any]:
+        """Finalize artifacts via the ledger and evaluate terminal gate state.
+
+        Always settles the durable run into a terminal state on completion.
+        Active shards are reconciled/cleaned before evaluation and residual
+        active broker shards yield retryable cleanup/finalize outcomes rather
+        than stranding the run in ``EXECUTING``/``EVALUATING``/``PROVISIONING``.
+        ``force_terminal`` is a last-resort non-pass settlement path invoked by
+        the workflow after bounded finalize retries fail.
+        """
         run = await self._load_run(run_id)
+        recorder = self._deps.evidence_recorder
+
+        if force_terminal:
+            if run.state not in TERMINAL_STATES:
+                attempt_shards = [
+                    s
+                    for s in await self._deps.store.list_shards(
+                        self.instance_id, run_id
+                    )
+                    if s.attempt == attempt
+                ]
+                await self._cleanup_nonclosed_shards(
+                    run,
+                    attempt_shards,
+                    reason="force_finalize_terminal_cleanup",
+                )
+                await self._transition_nonpass_terminal(
+                    run_id=run_id, attempt=attempt, tag="force_finalize_terminal"
+                )
+            final = await self._load_run(run_id)
+            final_shards = [
+                s
+                for s in await self._deps.store.list_shards(self.instance_id, run_id)
+                if s.attempt == attempt
+            ]
+            return {
+                "state": final.state.value,
+                "run_id": run_id,
+                "evidence_id": None,
+                "all_passed": False,
+                "shards": [s.model_dump(mode="json") for s in final_shards],
+            }
+
         if run.state in TERMINAL_STATES:
-            if run.state in (RunState.QUARANTINED, RunState.FAILED, RunState.REJECTED):
-                for shard in await self._deps.store.list_shards(
-                    self.instance_id, run_id
-                ):
-                    if shard.phase not in (
-                        ShardPhase.COMPLETED,
-                        ShardPhase.CANCELLED,
-                        ShardPhase.INCOMPLETE,
-                    ) or shard.cleanup_stats.get("cleanup_unconfirmed"):
-                        await self._cleanup_one_shard(
-                            run, shard, f"terminal_cleanup_{run.state.value}"
-                        )
-            return {"state": run.state.value, "run_id": run_id}
+            return await self._terminal_finalize_result(run, attempt)
+
         attempt_shards = [
             s
             for s in await self._deps.store.list_shards(self.instance_id, run_id)
             if s.attempt == attempt
         ]
-        if any(
-            s.phase
-            in (
-                ShardPhase.QUEUED,
-                ShardPhase.PROVISIONING,
-                ShardPhase.RUNNING,
-                ShardPhase.TERMINATING,
+        if any(s.phase in _ACTIVE_SHARD_PHASES for s in attempt_shards):
+            attempt_shards = await self._cleanup_nonclosed_shards(
+                run,
+                attempt_shards,
+                reason="finalize_active_shard_reconcile",
+                only_active=True,
             )
-            for s in attempt_shards
-        ):
-            raise ApplicationError(
-                "attempt shards still active; finalize after join",
-                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
-                non_retryable=False,
-            )
+
+        run = await self._load_run(run_id)
+        if run.state in TERMINAL_STATES:
+            return await self._terminal_finalize_result(run, attempt)
         if run.state == RunState.EXECUTING:
-            run = await self._load_run(run_id)
-            await self._deps.state.transition(
+            try:
+                await self._deps.state.transition(
+                    instance_id=self.instance_id,
+                    run_id=run_id,
+                    to_state=RunState.EVALUATING,
+                    actor="temporal",
+                    causation_id=f"{run.causation_id}:shards_terminal:{attempt}",
+                    policy_version=run.policy_version,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "finalize EXECUTING->EVALUATING transition deferred run=%s type=%s",
+                    run_id,
+                    type(exc).__name__,
+                )
+
+        run = await self._load_run(run_id)
+        shards = [
+            s
+            for s in await self._deps.store.list_shards(self.instance_id, run_id)
+            if s.attempt == attempt
+        ]
+        activity_attempt = activity.info().attempt if activity.in_activity() else 1
+        ledger_handle: str | None = None
+        artifact_finalize_ok = False
+        if run.state in (RunState.EVALUATING, RunState.EXECUTING):
+            identity = IdempotencyIdentity(
                 instance_id=self.instance_id,
                 run_id=run_id,
-                to_state=RunState.EVALUATING,
-                actor="temporal",
-                causation_id=f"{run.causation_id}:shards_terminal:{attempt}",
-                policy_version=run.policy_version,
+                attempt=attempt,
+                idempotency_key=f"{run.idempotency_key}:finalize:{attempt}",
+                request_sha256=run.input_digest,
             )
-        run = await self._load_run(run_id)
-        shards = attempt_shards
-        identity = IdempotencyIdentity(
-            instance_id=self.instance_id,
-            run_id=run_id,
-            attempt=attempt,
-            idempotency_key=f"{run.idempotency_key}:finalize:{attempt}",
-            request_sha256=run.input_digest,
-        )
-        record, outcome = await self._run_effect(
-            run=run,
-            kind=SideEffectKind.ARTIFACT_FINALIZE,
-            identity=identity,
-            request_digest=run.input_digest,
-            call=lambda: self._deps.provider.finalize_artifacts(
-                identity=identity,
-                shards=[s.model_dump(mode="json") for s in shards],
-            ),
-        )
-        evidence_id = (
-            outcome.provider_handle if outcome is not None else record.provider_handle
-        )
-        all_passed = bool(shards) and all(
+            try:
+                record, outcome = await self._run_effect(
+                    run=run,
+                    kind=SideEffectKind.ARTIFACT_FINALIZE,
+                    identity=identity,
+                    request_digest=run.input_digest,
+                    call=lambda: self._deps.provider.finalize_artifacts(
+                        identity=identity,
+                        shards=[s.model_dump(mode="json") for s in shards],
+                    ),
+                    raise_on_failure=False,
+                    activity_attempt=activity_attempt,
+                )
+                ledger_handle = (
+                    outcome.provider_handle
+                    if outcome is not None
+                    else record.provider_handle
+                )
+                if outcome is not None:
+                    artifact_finalize_ok = outcome.state == "succeeded"
+                else:
+                    artifact_finalize_ok = record.state in (
+                        SideEffectState.SUCCEEDED,
+                        SideEffectState.RECONCILED,
+                    )
+            except (asyncio.CancelledError, TemporalCancelledError):
+                raise
+            except ApplicationError as exc:
+                logger.warning(
+                    "ARTIFACT_FINALIZE ledger effect raised run=%s type=%s",
+                    run_id,
+                    exc.type,
+                )
+                artifact_finalize_ok = False
+            except Exception as exc:
+                logger.warning(
+                    "ARTIFACT_FINALIZE ledger effect error run=%s err=%s",
+                    run_id,
+                    type(exc).__name__,
+                )
+                artifact_finalize_ok = False
+
+        local_all_passed = bool(shards) and all(
             s.classification == ShardStatus.PASSED
             and s.phase == ShardPhase.COMPLETED
             and self._is_verified_pass_stats(s.cleanup_stats)
             for s in shards
         )
+        ev_summary: dict[str, Any] | None = None
+        evidence_gate_ok = True
+        if recorder is not None:
+            spec = RunSpec.model_validate(run.run_spec)
+            exec_ids, fallback_exec = await self._resolve_execution_handles(
+                run_id, attempt, shards
+            )
+            ev_summary = await self._safe_evidence_finalize(
+                run=run,
+                spec=spec,
+                attempt=attempt,
+                local_shards=shards,
+                exec_ids=exec_ids,
+                fallback_exec=fallback_exec,
+                local_all_passed=local_all_passed,
+            )
+            evidence_gate_ok = bool(
+                ev_summary is not None and ev_summary.get("evidence_pass_ok")
+            )
+
         current = await self._load_run(run_id)
+        can_propose = (
+            local_all_passed
+            and artifact_finalize_ok
+            and evidence_gate_ok
+            and not current.cancel_requested
+            and not current.dormant
+            and current.state == RunState.EVALUATING
+        )
         if current.state == RunState.EVALUATING:
-            if all_passed:
+            if can_propose:
                 await self._deps.state.transition(
                     instance_id=self.instance_id,
                     run_id=run_id,
                     to_state=RunState.PROPOSED,
                     actor="proposal_publisher",
                     causation_id=f"{run.causation_id}:all_gates_passed:{attempt}",
-                    policy_version=run.policy_version,
+                    policy_version=current.policy_version,
                 )
             else:
                 await self._deps.state.transition(
@@ -1686,31 +2234,56 @@ class OrchestrationActivities:
                     to_state=RunState.REJECTED,
                     actor="acceptance_service",
                     causation_id=f"{run.causation_id}:mandatory_gate_failed:{attempt}",
-                    policy_version=run.policy_version,
+                    policy_version=current.policy_version,
                 )
         final = await self._load_run(run_id)
+        if final.state not in TERMINAL_STATES:
+            final = await self._transition_nonpass_terminal(
+                run_id=run_id, attempt=attempt, tag="finalize_gate_fallback"
+            )
         if final.state != RunState.PROPOSED:
             for shard in shards:
-                if shard.phase not in (
-                    ShardPhase.COMPLETED,
-                    ShardPhase.CANCELLED,
-                    ShardPhase.INCOMPLETE,
-                ) or shard.cleanup_stats.get("cleanup_unconfirmed"):
-                    await self._cleanup_one_shard(
-                        final, shard, f"gate_cleanup_{final.state.value}"
-                    )
+                if shard.phase not in _CLOSED_SHARD_PHASES or shard.cleanup_stats.get(
+                    "cleanup_unconfirmed"
+                ):
+                    try:
+                        await self._cleanup_one_shard(
+                            final, shard, f"gate_cleanup_{final.state.value}"
+                        )
+                    except (asyncio.CancelledError, TemporalCancelledError):
+                        raise
+                    except Exception:
+                        logger.warning(
+                            "gate cleanup deferred run=%s shard=%s",
+                            run_id,
+                            shard.shard_id,
+                        )
             shards = [
                 s
                 for s in await self._deps.store.list_shards(self.instance_id, run_id)
                 if s.attempt == attempt
             ]
-        return {
+
+        if recorder is None:
+            return {
+                "state": final.state.value,
+                "run_id": run_id,
+                "evidence_id": ledger_handle,
+                "all_passed": local_all_passed,
+                "shards": [s.model_dump(mode="json") for s in shards],
+            }
+        result = {
             "state": final.state.value,
             "run_id": run_id,
-            "evidence_id": evidence_id,
-            "all_passed": all_passed,
+            "evidence_id": (ev_summary.get("evidence_id") if ev_summary else None),
+            "all_passed": bool(final.state == RunState.PROPOSED and can_propose),
             "shards": [s.model_dump(mode="json") for s in shards],
         }
+        if ev_summary is not None:
+            result["bundle_sha256"] = ev_summary.get("bundle_sha256")
+            result["bundle_status"] = ev_summary.get("bundle_status")
+        result["ledger_artifact_handle"] = ledger_handle
+        return result
 
     @activity.defn(name="orchestration.cancel_run_work")
     async def cancel_run_work(
@@ -1722,6 +2295,7 @@ class OrchestrationActivities:
         started_shards: int | None = None,
     ) -> dict[str, Any]:
         """Stop queued shards, TERM/KILL active work, revoke creds, keep evidence."""
+        self._deps.halted_run_ids.add(run_id)
         summary = await self._deps.reconciler.cancel_run(
             instance_id=self.instance_id,
             run_id=run_id,

@@ -66,6 +66,7 @@ class RunWorkflowInput:
     capacity_on_timeout: str = "reject"
     notify_on_complete: bool = True
     term_grace_seconds: float = 10.0
+    execution_timeout_seconds: int = 1800
 
 
 @dataclass
@@ -171,17 +172,20 @@ class DeterministicRunWorkflow:
         provisioned = await workflow.execute_activity(
             "orchestration.provision_shard",
             args=[inp.run_id, inp.attempt, ordinal, inp.shard_count],
-            start_to_close_timeout=timedelta(seconds=60),
+            start_to_close_timeout=timedelta(seconds=420),
             retry_policy=self._transient_retry_policy(),
             cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
         )
         if self._is_cancelled():
             return
+        exec_timeout_seconds = max(
+            2100, int(inp.execution_timeout_seconds or 1800) + 300
+        )
         await workflow.execute_activity(
             "orchestration.execute_shard",
             args=[inp.run_id, inp.attempt, provisioned["shard_id"]],
-            start_to_close_timeout=timedelta(seconds=120),
-            heartbeat_timeout=timedelta(seconds=15),
+            start_to_close_timeout=timedelta(seconds=exec_timeout_seconds),
+            heartbeat_timeout=timedelta(seconds=60),
             retry_policy=self._transient_retry_policy(),
             cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
         )
@@ -190,7 +194,7 @@ class DeterministicRunWorkflow:
     def _is_halting(self) -> bool:
         return self._halt_shards
 
-    async def _shard_worker(self, inp: RunWorkflowInput) -> None:
+    async def _shard_worker(self, inp: RunWorkflowInput, worker_index: int = 0) -> None:
         while not self._is_cancelled() and not self._is_halting():
             ordinal = self._pool.next_ordinal
             if ordinal > inp.shard_count:
@@ -204,6 +208,44 @@ class DeterministicRunWorkflow:
                     self._halt_shards = True
                 raise
 
+    async def _finalize_settled(self, inp: RunWorkflowInput) -> dict[str, Any]:
+        """Run bounded ``finalize_run`` retries with terminal fallback."""
+        try:
+            result = cast(
+                "dict[str, Any]",
+                await workflow.execute_activity(
+                    "orchestration.finalize_run",
+                    args=[inp.run_id, inp.attempt],
+                    start_to_close_timeout=timedelta(seconds=120),
+                    retry_policy=RetryPolicy(
+                        initial_interval=timedelta(seconds=1),
+                        maximum_interval=timedelta(seconds=5),
+                        backoff_coefficient=2.0,
+                        maximum_attempts=3,
+                        non_retryable_error_types=list(_NON_RETRYABLE),
+                    ),
+                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                ),
+            )
+            if result.get("state") in _TERMINAL_STATE_VALUES:
+                return result
+        except Exception:
+            if self._is_cancelled():
+                raise
+            self._stage = "finalize_retry_exhausted"
+        return cast(
+            "dict[str, Any]",
+            await workflow.execute_activity(
+                "orchestration.finalize_run",
+                args=[inp.run_id, inp.attempt, True],
+                start_to_close_timeout=timedelta(seconds=60),
+                retry_policy=RetryPolicy(
+                    maximum_attempts=2, non_retryable_error_types=["cancelled"]
+                ),
+                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            ),
+        )
+
     async def _execute_shards(self, inp: RunWorkflowInput) -> dict[str, Any] | None:
         self._stage = "executing"
         await workflow.execute_activity(
@@ -216,29 +258,57 @@ class DeterministicRunWorkflow:
         self._pool = _ShardPoolState(
             next_ordinal=1,
             tasks=[
-                asyncio.create_task(self._shard_worker(inp)) for _ in range(workers)
+                asyncio.create_task(self._shard_worker(inp, idx))
+                for idx in range(workers)
             ],
         )
-        results = await asyncio.gather(*self._pool.tasks, return_exceptions=True)
+        done, _pending = await workflow.wait(
+            list(self._pool.tasks),
+            return_when=asyncio.FIRST_EXCEPTION,
+        )
         if self._is_cancelled():
             return await self._cancel_cleanup(inp)
-        fatal = next((r for r in results if isinstance(r, BaseException)), None)
-        if fatal is not None:
-            run_state = cast(
-                "dict[str, Any]",
+        errors: list[BaseException] = []
+        for task in done:
+            if task.cancelled():
+                continue
+            task_exc = task.exception()
+            if task_exc is not None:
+                errors.append(task_exc)
+        fatal: BaseException | None = errors[0] if errors else None
+        if fatal is not None or self._halt_shards:
+            self._halt_shards = True
+            self._stage = "halting_shards"
+            try:
                 await workflow.execute_activity(
-                    "orchestration.finalize_run",
-                    args=[inp.run_id, inp.attempt],
-                    start_to_close_timeout=timedelta(seconds=60),
-                    retry_policy=self._transient_retry_policy(),
-                ),
-            )
-            # finalize_run re-reads durable shard state, runs ARTIFACT_FINALIZE,
-            # and applies all_mandatory_gates_passed; its terminal gate verdict
-            # (including PROPOSED after reconciliation) is authoritative.
+                    "orchestration.cancel_run_work",
+                    args=[
+                        inp.run_id,
+                        "non_retryable_shard_failure_halt",
+                        min(max(0.0, float(inp.term_grace_seconds)), 5.0),
+                        inp.shard_count,
+                        self._started_shards,
+                    ],
+                    start_to_close_timeout=timedelta(seconds=90),
+                    retry_policy=RetryPolicy(
+                        initial_interval=timedelta(seconds=1),
+                        maximum_interval=timedelta(seconds=5),
+                        maximum_attempts=2,
+                        non_retryable_error_types=["cancelled"],
+                    ),
+                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
+            except Exception:
+                self._stage = "halt_cleanup_deferred_to_finalize"
+            await asyncio.gather(*self._pool.tasks, return_exceptions=True)
+            if self._is_cancelled():
+                return await self._cancel_cleanup(inp)
+            run_state = await self._finalize_settled(inp)
             if run_state.get("state") in _TERMINAL_STATE_VALUES:
                 return run_state
-            raise fatal
+            if fatal is not None:
+                raise fatal
+            return run_state
         return None
 
     async def _wait_for_capacity(self, inp: RunWorkflowInput) -> str:
@@ -372,15 +442,7 @@ class DeterministicRunWorkflow:
             return shard_result
 
         self._stage = "finalizing"
-        result = cast(
-            "dict[str, Any]",
-            await workflow.execute_activity(
-                "orchestration.finalize_run",
-                args=[inp.run_id, inp.attempt],
-                start_to_close_timeout=timedelta(seconds=60),
-                retry_policy=self._transient_retry_policy(),
-            ),
-        )
+        result = await self._finalize_settled(inp)
         if inp.notify_on_complete:
             await workflow.execute_activity(
                 "orchestration.notify_run",

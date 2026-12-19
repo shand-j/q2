@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -56,6 +56,10 @@ from qaas.orchestration.temporal_workflows import (
     RunWorkflowInput,
     ensure_workflow_started,
 )
+
+if TYPE_CHECKING:
+    from qaas.evidence.service import EvidenceService
+    from qaas.orchestration.evidence_bridge import EvidenceRunRecorder, EvidenceRuntime
 
 _RUNNING_STATES = frozenset(
     {
@@ -250,6 +254,7 @@ class TemporalOrchestrationService:
         workflow_starter: WorkflowStarter | None = None,
         campaign: CampaignBudget | None = None,
         profile_options: Mapping[str, RunExecutionOptions] | None = None,
+        evidence_recorder: EvidenceRunRecorder | None = None,
     ) -> None:
         """Wire the durable orchestration stack for one engagement instance."""
         self.instance_config = instance_config
@@ -260,6 +265,9 @@ class TemporalOrchestrationService:
         self.clock = clock or SystemClock()
         self.workflow_starter = workflow_starter or LocalWorkflowStarter()
         self.campaign = campaign
+        self.evidence_recorder = evidence_recorder
+        self.evidence_service: EvidenceService | None = None
+        self.evidence_runtime: EvidenceRuntime | None = None
         self.profile_options: dict[str, RunExecutionOptions] = dict(
             profile_options or {}
         )
@@ -296,8 +304,14 @@ class TemporalOrchestrationService:
                 reconciler=self.reconciler,
                 telemetry=self.telemetry,
                 clock=self.clock,
+                evidence_recorder=evidence_recorder,
             )
         )
+
+    def set_evidence_recorder(self, recorder: EvidenceRunRecorder | None) -> None:
+        """Attach or clear the optional evidence recorder on activities."""
+        self.evidence_recorder = recorder
+        self.activities.set_evidence_recorder(recorder)
 
     @staticmethod
     def _now_result(
