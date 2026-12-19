@@ -119,9 +119,9 @@ class RenderOptions(BaseModel):
     postgres_volume_size_mb: int = Field(default=10240, ge=1024)
     broker_volume_size_mb: int = Field(default=1024, ge=256)
     export_volume_size_mb: int = Field(default=1024, ge=256, le=1048576)
-    sandbox_cap: int = Field(default=50, ge=1)
-    sandbox_cap_headroom: int = Field(default=2, ge=0)
-    max_source_concurrency: int = Field(default=4, ge=1)
+    sandbox_cap: int = Field(default=50, ge=1, le=1000)
+    sandbox_cap_headroom: int = Field(default=2, ge=1, le=100)
+    max_source_concurrency: int = Field(default=4, ge=1, le=128)
     replicas: int = Field(default=1, ge=1, le=8)
     bucket_region: str | None = None
 
@@ -231,7 +231,9 @@ def build_broker_approved_targets(
     Only non-private public DNS hostnames owned by (or unscoped for) this instance
     are included; private/loopback/link-local IPs, Railway internal hosts, metadata,
     and provider control hosts are filtered out. Ports are unioned per host,
-    deduplicated, and sorted; results are sorted by host and capped at 64 entries.
+    deduplicated, and sorted; results are sorted by host. Exactly 1..64 distinct
+    valid hosts are emitted in full; more than 64 raises ``ConfigValidationError``
+    (never truncates or drops declared hosts).
     """
     ports_by_host: dict[str, set[int]] = {}
     for policy in config.network_policy.egress_policies:
@@ -250,6 +252,12 @@ def build_broker_approved_targets(
                         "egress destination port outside 1..65535"
                     )
                 bucket.add(port)
+    if len(ports_by_host) > BROKER_TARGET_MAX_TARGETS:
+        raise ConfigValidationError(
+            f"distinct approved DNS targets ({len(ports_by_host)}) exceed broker "
+            f"BROKER_APPROVED_TARGETS_JSON hard limit of {BROKER_TARGET_MAX_TARGETS}; "
+            "narrow network_policy.egress_policies destinations explicitly"
+        )
     targets: list[dict[str, Any]] = []
     for host in sorted(ports_by_host):
         ports = sorted(ports_by_host[host])
@@ -258,8 +266,6 @@ def build_broker_approved_targets(
                 f"broker approved target {host} must have 1..16 ports"
             )
         targets.append({"host": host, "ports": ports})
-        if len(targets) >= BROKER_TARGET_MAX_TARGETS:
-            break
     return targets
 
 

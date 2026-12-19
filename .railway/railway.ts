@@ -170,7 +170,41 @@ const BROKER_TARGET_ALLOWED_KEYS = new Set([
   "allow_private_network",
 ]);
 const BROKER_TARGET_HOST_RE = /^[a-z0-9][a-z0-9.-]*$/;
-const IPV4_LITERAL_RE = /^\d+\.\d+\.\d+\.\d+$/;
+const BROKER_TARGET_FORBIDDEN_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "100.100.100.200",
+  "168.63.129.16",
+  "fd00:ec2::254",
+  "metadata.google.internal",
+  "metadata.google",
+  "instance-data",
+  "instance-data.ec2.internal",
+  "metadata",
+  "api.railway.app",
+  "backboard.railway.app",
+  "backboard.railway.com",
+  "railway.app",
+  "railway.com",
+  "ssh.railway.app",
+  "ssh.railway.com",
+  "kubernetes.default",
+  "kubernetes.default.svc",
+  "kubernetes.default.svc.cluster.local",
+  "host.docker.internal",
+  "gateway.docker.internal",
+  "localhost",
+  "railway.internal",
+]);
+const BROKER_TARGET_FORBIDDEN_SUFFIXES = [
+  ".railway.app",
+  ".railway.com",
+  ".rlwy.net",
+  ".railway-registry.com",
+  ".railway.internal",
+  ".localhost",
+  ".local",
+];
 
 const SECRET_VARIABLES: ReadonlyArray<{
   service: string;
@@ -450,6 +484,35 @@ function requireInstanceConfig(
   return instanceConfig;
 }
 
+function isIpv4Literal(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every(
+    (part) =>
+      /^[0-9]+$/.test(part) &&
+      (part.length === 1 || !part.startsWith("0")) &&
+      Number(part) <= 255,
+  );
+}
+
+function isBlueprintBrokerHostAllowed(normalizedHost: string): boolean {
+  if (!BROKER_TARGET_HOST_RE.test(normalizedHost) || isIpv4Literal(normalizedHost)) {
+    return false;
+  }
+  if (BROKER_TARGET_FORBIDDEN_HOSTS.has(normalizedHost)) {
+    return false;
+  }
+  if (
+    normalizedHost.startsWith("metadata.") &&
+    normalizedHost.endsWith(".google.internal")
+  ) {
+    return false;
+  }
+  return !BROKER_TARGET_FORBIDDEN_SUFFIXES.some((suffix) =>
+    normalizedHost.endsWith(suffix),
+  );
+}
+
 function requireBrokerApprovedTargets(
   obj: Record<string, unknown>,
   key: string,
@@ -465,26 +528,32 @@ function requireBrokerApprovedTargets(
     throw new Error(`blueprint config ${key} must encode 1..64 targets`);
   }
   for (const entry of parsed) {
-    if (!isRecord(entry)) {
-      throw new Error(`blueprint config ${key} entries must be objects`);
-    }
-    for (const field of Object.keys(entry)) {
-      if (!BROKER_TARGET_ALLOWED_KEYS.has(field)) {
-        throw new Error(`blueprint config ${key} has unknown field ${field}`);
-      }
-    }
-    const host = entry.host;
-    if (
-      typeof host !== "string" ||
-      !BROKER_TARGET_HOST_RE.test(host) ||
-      IPV4_LITERAL_RE.test(host) ||
-      host.endsWith(".railway.internal")
-    ) {
+    let target: Record<string, unknown>;
+    if (typeof entry === "string") {
+      target = { host: entry };
+    } else if (isRecord(entry)) {
+      target = entry;
+    } else {
       throw new Error(
-        `blueprint config ${key} hosts must be non-internal DNS names`,
+        `blueprint config ${key} entries must be strings or objects`,
       );
     }
-    const ports = entry.ports;
+    for (const field of Object.keys(target)) {
+      if (!BROKER_TARGET_ALLOWED_KEYS.has(field)) {
+        throw new Error(`blueprint config ${key} has an unknown target field`);
+      }
+    }
+    const rawHost = target.host;
+    if (typeof rawHost !== "string") {
+      throw new Error(`blueprint config ${key} requires a host string`);
+    }
+    const host = rawHost.trim().toLowerCase().replace(/\.$/, "");
+    if (!isBlueprintBrokerHostAllowed(host)) {
+      throw new Error(
+        `blueprint config ${key} hosts must be non-private non-internal DNS names`,
+      );
+    }
+    const ports = target.ports ?? [443];
     if (
       !Array.isArray(ports) ||
       ports.length < 1 ||
@@ -499,6 +568,20 @@ function requireBrokerApprovedTargets(
     ) {
       throw new Error(
         `blueprint config ${key} ports must be 1..16 integers in 1..65535`,
+      );
+    }
+    for (const flag of [
+      "allow_load",
+      "allow_security",
+      "allow_private_network",
+    ]) {
+      if (target[flag] !== undefined && typeof target[flag] !== "boolean") {
+        throw new Error(`blueprint config ${key} ${flag} must be a boolean`);
+      }
+    }
+    if (target.allow_private_network === true) {
+      throw new Error(
+        `blueprint config ${key} must not enable allow_private_network targets`,
       );
     }
   }
@@ -537,9 +620,9 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
     );
   }
 
-  const sandboxCap = requireInt(raw, "sandboxCap", 1, 10000);
-  const sandboxCapHeadroom = requireInt(raw, "sandboxCapHeadroom", 0, 9999);
-  const maxInstanceConcurrency = requireInt(raw, "maxInstanceConcurrency", 1, 10000);
+  const sandboxCap = requireInt(raw, "sandboxCap", 1, 1000);
+  const sandboxCapHeadroom = requireInt(raw, "sandboxCapHeadroom", 1, 100);
+  const maxInstanceConcurrency = requireInt(raw, "maxInstanceConcurrency", 1, 128);
   if (maxInstanceConcurrency > sandboxCap - sandboxCapHeadroom) {
     throw new Error(
       "maxInstanceConcurrency must not exceed sandboxCap - sandboxCapHeadroom",
@@ -613,7 +696,7 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
     sandboxCap,
     sandboxCapHeadroom,
     maxInstanceConcurrency,
-    maxSourceConcurrency: requireInt(raw, "maxSourceConcurrency", 1, 10000),
+    maxSourceConcurrency: requireInt(raw, "maxSourceConcurrency", 1, 128),
     replicas: requireInt(raw, "replicas", 1, 8),
   };
 
@@ -736,7 +819,7 @@ export function buildRailwayProject(
 
   const disabledFlags = {
     ...M0_M1_DISABLED_FLAGS,
-    INFERENCE_ENABLED: cfg.inferenceEnabled ? "true" : "false",
+    INFERENCE_ENABLED: "false",
   };
 
   const bucketEnv = {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Collection
 from typing import Any, Literal, Protocol
@@ -24,7 +25,9 @@ from qaas.deployment.render import (
     BROKER_TARGET_ALLOWED_KEYS,
     BROKER_TARGET_MAX_PORTS,
     BROKER_TARGET_MAX_TARGETS,
+    build_broker_approved_targets,
     is_valid_broker_approved_host,
+    load_instance_config,
 )
 from qaas.deployment.secrets import validate_secret_ref
 
@@ -290,6 +293,7 @@ def run_preflight(
     _check_secret_ownership(rendered, foreign, record)
     _check_internal_topology(rendered, record)
     _check_runtime_env_contract(rendered, record)
+    _check_broker_config_bounds(rendered, record)
 
     inference = check_inference_health(rendered, backend)
     record(
@@ -532,36 +536,197 @@ def _check_internal_topology(rendered: RenderedInstance, record: _Recorder) -> N
     )
 
 
-def _valid_approved_targets_payload(raw: str) -> bool:
+_BROKER_CONFIG_INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
+    ("BROKER_MAX_CONCURRENCY", 1, 128),
+    ("RAILWAY_SANDBOX_CAP", 1, 1000),
+    ("BROKER_CAP_HEADROOM", 1, 100),
+    ("BROKER_MAX_INSTANCE_CONCURRENCY", 1, 128),
+    ("BROKER_MAX_SOURCE_CONCURRENCY", 1, 128),
+)
+
+
+def _parse_broker_target_entry(
+    entry: Any,
+) -> tuple[str, tuple[int, ...], bool, bool] | None:
+    """Mirror broker ``parseApprovedTargets`` plus blueprint private-flag policy."""
+    if isinstance(entry, str):
+        host_raw: Any = entry
+        ports_raw: Any = [443]
+        allow_load = False
+        allow_security = False
+    elif isinstance(entry, dict):
+        if any(key not in BROKER_TARGET_ALLOWED_KEYS for key in entry):
+            return None
+        host_raw = entry.get("host")
+        ports_raw = entry.get("ports")
+        if ports_raw is None:
+            ports_raw = [443]
+        for flag in ("allow_load", "allow_security", "allow_private_network"):
+            if flag in entry and not isinstance(entry[flag], bool):
+                return None
+        if entry.get("allow_private_network") is True:
+            return None
+        allow_load = entry.get("allow_load") is True
+        allow_security = entry.get("allow_security") is True
+    else:
+        return None
+
+    if not is_valid_broker_approved_host(host_raw):
+        return None
+    host = str(host_raw).strip().lower().rstrip(".")
+    if (
+        not isinstance(ports_raw, list)
+        or not (1 <= len(ports_raw) <= BROKER_TARGET_MAX_PORTS)
+        or any(
+            isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 65535
+            for p in ports_raw
+        )
+    ):
+        return None
+    return host, tuple(sorted(set(ports_raw))), allow_load, allow_security
+
+
+def _check_broker_approved_targets(
+    rendered: RenderedInstance,
+    broker_env: dict[str, str],
+    record: _Recorder,
+) -> None:
+    path = "$.blueprint.services.sandbox-broker.env.BROKER_APPROVED_TARGETS_JSON"
+    ref_name = "BROKER_APPROVED_TARGETS_JSON"
+    raw = broker_env.get("BROKER_APPROVED_TARGETS_JSON", "")
     try:
         parsed: Any = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
-        return False
+        parsed = None
     if not isinstance(parsed, list) or not (
         1 <= len(parsed) <= BROKER_TARGET_MAX_TARGETS
     ):
-        return False
-    for entry in parsed:
-        if not isinstance(entry, dict):
-            return False
-        if any(key not in BROKER_TARGET_ALLOWED_KEYS for key in entry):
-            return False
-        if not is_valid_broker_approved_host(entry.get("host")):
-            return False
-        ports = entry.get("ports", [443])
-        if (
-            not isinstance(ports, list)
-            or not (1 <= len(ports) <= BROKER_TARGET_MAX_PORTS)
-            or any(
-                isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 65535
-                for p in ports
-            )
-        ):
-            return False
-        for flag in ("allow_load", "allow_security", "allow_private_network"):
-            if flag in entry and not isinstance(entry[flag], bool):
-                return False
-    return True
+        record(
+            "broker.approved_targets",
+            "network_policy",
+            False,
+            "",
+            "broker approved targets must be a JSON array of 1..64 entries",
+            path=path,
+            ref=ref_name,
+        )
+        return
+
+    normalized_entries = [_parse_broker_target_entry(e) for e in parsed]
+    if any(item is None for item in normalized_entries):
+        record(
+            "broker.approved_targets",
+            "network_policy",
+            False,
+            "",
+            "broker approved target entries invalid or request private network",
+            path=path,
+            ref=ref_name,
+        )
+        return
+
+    try:
+        ic_model = load_instance_config(rendered.config.instance_config)
+        expected = build_broker_approved_targets(ic_model)
+    except Exception:
+        record(
+            "broker.approved_targets",
+            "network_policy",
+            False,
+            "",
+            "declared instance_config approved targets invalid or exceed 64 limit",
+            path="$.config.instanceConfig.network_policy.egress_policies",
+            ref="instance_config",
+        )
+        return
+
+    expected_pairs = [
+        (
+            str(t["host"]),
+            tuple(sorted(int(p) for p in t["ports"])),
+            bool(t.get("allow_load", False)),
+            bool(t.get("allow_security", False)),
+        )
+        for t in expected
+    ]
+    actual_pairs = [item for item in normalized_entries if item is not None]
+    complete = 1 <= len(expected) <= BROKER_TARGET_MAX_TARGETS and sorted(
+        actual_pairs
+    ) == sorted(expected_pairs)
+    record(
+        "broker.approved_targets",
+        "network_policy",
+        complete,
+        (f"broker approved targets complete ({len(expected)} declared targets)"),
+        (
+            f"broker approved targets incomplete or mismatched: "
+            f"{len(actual_pairs)} rendered vs {len(expected)} expected"
+        ),
+        path=path,
+        ref=None if complete else ref_name,
+    )
+
+
+def _broker_int_env(raw: Any, min_val: int, max_val: int) -> int | None:
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not re.fullmatch(r"[0-9]{1,6}", trimmed):
+        return None
+    try:
+        value = int(trimmed)
+    except ValueError:
+        return None
+    return value if min_val <= value <= max_val else None
+
+
+def _check_broker_config_bounds(rendered: RenderedInstance, record: _Recorder) -> None:
+    broker_env = rendered.service_env.get("sandbox-broker", {})
+    parsed_values: dict[str, int] = {}
+    bad_keys: list[str] = []
+    for key, low, high in _BROKER_CONFIG_INT_BOUNDS:
+        value = _broker_int_env(broker_env.get(key), low, high)
+        if value is None:
+            bad_keys.append(key)
+        else:
+            parsed_values[key] = value
+
+    cross_ok = True
+    if not bad_keys:
+        cap = parsed_values["RAILWAY_SANDBOX_CAP"]
+        headroom = parsed_values["BROKER_CAP_HEADROOM"]
+        max_c = parsed_values["BROKER_MAX_CONCURRENCY"]
+        max_instance = parsed_values["BROKER_MAX_INSTANCE_CONCURRENCY"]
+        budget = cap - headroom
+        limit = min(max_c, budget, max_instance)
+        cross_ok = max_instance <= budget and 1 <= limit < cap
+
+    ok = not bad_keys and cross_ok
+    if ok:
+        fail_msg = ""
+    elif bad_keys:
+        fail_msg = (
+            "broker numeric env values outside strict loadConfig bounds: "
+            + ", ".join(bad_keys)
+        )
+    else:
+        fail_msg = (
+            "broker concurrency cross-field limits violated "
+            "(maxInstanceConcurrency <= cap - headroom and effective limit < cap)"
+        )
+    record(
+        "broker.config_bounds",
+        "broker",
+        ok,
+        "broker strict loadConfig numeric bounds and concurrency limits satisfied",
+        fail_msg,
+        path="$.blueprint.services.sandbox-broker.env",
+        ref=(
+            None
+            if ok
+            else (bad_keys[0] if bad_keys else "BROKER_MAX_INSTANCE_CONCURRENCY")
+        ),
+    )
 
 
 def _is_railway_ref(value: Any) -> bool:
@@ -584,15 +749,7 @@ def _check_runtime_env_contract(rendered: RenderedInstance, record: _Recorder) -
     worker_env = env.get("workflow-worker", {})
     broker_env = env.get("sandbox-broker", {})
 
-    broker_targets_raw = broker_env.get("BROKER_APPROVED_TARGETS_JSON", "")
-    record(
-        "broker.approved_targets",
-        "network_policy",
-        _valid_approved_targets_payload(broker_targets_raw),
-        "strict broker approved targets contain 1..64 non-private DNS targets",
-        "broker approved targets missing, empty, or invalid for strict parser",
-        path="$.blueprint.services.sandbox-broker.env.BROKER_APPROVED_TARGETS_JSON",
-    )
+    _check_broker_approved_targets(rendered, broker_env, record)
 
     control_ic = _json_object_or_none(control_env.get("QAAS_INSTANCE_CONFIG_JSON"))
     worker_ic = _json_object_or_none(worker_env.get("QAAS_INSTANCE_CONFIG_JSON"))
@@ -607,6 +764,8 @@ def _check_runtime_env_contract(rendered: RenderedInstance, record: _Recorder) -
         and bool(worker_env.get("BROKER_BASE_URL"))
         and control_env.get("AGENT_AUTHORING") == "false"
         and worker_env.get("AGENT_AUTHORING") == "false"
+        and control_env.get("INFERENCE_ENABLED") == "false"
+        and worker_env.get("INFERENCE_ENABLED") == "false"
         and all(
             "BROKER_TOKEN" not in e and "QAAS_BROKER_TOKEN" not in e
             for e in (control_env, worker_env)
