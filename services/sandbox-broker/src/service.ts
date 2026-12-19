@@ -2206,6 +2206,19 @@ export class BrokerService {
       await this.#markSandboxDestroyedById(sandbox.id);
       await this.#log(executionId, shardKey, attemptNumber, "broker", `sandbox ${sandbox.id} destroyed`);
     } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        if (this.#storeClosed) return;
+        this.metrics.sandboxes_destroyed_total += 1;
+        await this.#markSandboxDestroyedById(sandbox.id);
+        await this.#log(
+          executionId,
+          shardKey,
+          attemptNumber,
+          "broker",
+          `sandbox ${sandbox.id} already absent; confirmed destroyed`,
+        );
+        return;
+      }
       this.#logger({
         level: "error",
         event: "sandbox_destroy_failed",

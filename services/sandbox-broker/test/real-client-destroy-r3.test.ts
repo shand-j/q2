@@ -278,29 +278,39 @@ test("sandboxDestroy mutation sends selection set with project-access-token and 
 });
 
 test("destroy() resolves idempotently on null mutation data / !raw poll / already-DESTROYED poll and concurrent double destroy", async () => {
-  // null mutation data + !raw on poll -> resolves via !raw branch.
-  let firstHandleMode: "null-poll" | "double-destroy" = "null-poll";
-  const getQueue: Array<string | null> = ["RUNNING", null];
+  let mutationMode: "null" | "destroying" = "null";
+  const getQueue: Array<string | null> = ["RUNNING"];
   const { client, calls } = makeDestroyClient((_idx, body) => {
     if (body.query.includes("RailwaySandboxDestroy")) {
       return Response.json({
-        data: firstHandleMode === "null-poll" ? { sandboxDestroy: null } : { sandboxDestroy: { id: "sb-1", status: "DESTROYED", environmentId: "env-1" } },
+        data:
+          mutationMode === "null"
+            ? { sandboxDestroy: null }
+            : { sandboxDestroy: { id: "sb-1", status: "DESTROYING", environmentId: "env-1" } },
       });
     }
     const st = getQueue.shift() ?? null;
     return Response.json({ data: { sandbox: st ? rawSandbox(st) : null } });
   });
 
+  // Null mutation data short-circuits as already-gone without polling.
   const h1 = await client.connect("sb-1");
   await h1.destroy();
+  assert.equal(h1.status, "DESTROYED");
   assert.ok(calls.some((c) => c.query.includes("RailwaySandboxDestroy")));
 
-  // Second handle: two concurrent destroy() calls where VM already DESTROYED -> both resolve without throw.
-  firstHandleMode = "double-destroy";
-  getQueue.push("RUNNING", "DESTROYED", "DESTROYED", "DESTROYED");
+  // Non-null mutation followed by !raw on poll resolves via the !raw branch.
+  mutationMode = "destroying";
+  getQueue.push("RUNNING", null);
   const h2 = await client.connect("sb-1");
-  await Promise.all([h2.destroy(), h2.destroy()]);
+  await h2.destroy();
   assert.equal(h2.status, "DESTROYED");
+
+  // Two concurrent destroy() calls where VM reaches DESTROYED -> both resolve without throw.
+  getQueue.push("RUNNING", "DESTROYED", "DESTROYED", "DESTROYED");
+  const h3 = await client.connect("sb-1");
+  await Promise.all([h3.destroy(), h3.destroy()]);
+  assert.equal(h3.status, "DESTROYED");
 });
 
 test("destroy() poll status FAILED throws RailwayConnectionError without token leak", async () => {
