@@ -55,6 +55,7 @@ import {
   type MergedPlaywrightReport,
 } from "./reports.js";
 import { RealRailwayClient } from "./railway/real-client.js";
+import { StagedArtifactManager, type OpenedStagedArtifact, type StagedTempFile } from "./staged-artifacts.js";
 import { FileStateStore, StateStore } from "./store.js";
 
 const RECOVERABLE_STATES = new Set<ShardAttemptRecord["state"]>([
@@ -165,6 +166,7 @@ export class BrokerService {
   readonly config: BrokerConfig;
   readonly client: SandboxClient;
   readonly store: StateStore;
+  readonly #staged: StagedArtifactManager;
   readonly policyContext: PolicyContext;
   readonly capacity: CapacityController;
   readonly credentials: TaskCredentialBroker;
@@ -253,12 +255,14 @@ export class BrokerService {
       maxFuzzers: options.config.maxFuzzers,
       maxTargetConcurrency: options.config.maxTargetConcurrency,
     });
+    this.#staged = new StagedArtifactManager({ store: this.store, config: this.config });
     this.#logger = options.logger ?? (() => undefined);
   }
 
   async init(): Promise<void> {
     if (this.#initialized) return;
     await this.store.init();
+    await this.#staged.init();
     this.#initialized = true;
     const interrupted: Array<{ executionId: string; shardKey: string }> = [];
     for (const execution of await this.store.listExecutions()) {
@@ -372,6 +376,7 @@ export class BrokerService {
     this.#activeHandles.clear();
     this.#reattachControllers.clear();
     this.capacity.releaseAll();
+    await this.#staged.close();
     this.#storeClosed = true;
     await this.store.close();
   }
@@ -630,6 +635,17 @@ export class BrokerService {
   async listShards(id: string): Promise<ShardRecord[]> {
     const record = await this.getExecution(id);
     return record.shards;
+  }
+
+  async openStagedArtifactForDownload(executionId: string, bareHex: string): Promise<OpenedStagedArtifact> {
+    if (!executionId || executionId.trim().length === 0) {
+      throw new BrokerError("VALIDATION_FAILED", "executionId must be non-empty");
+    }
+    if (!/^[0-9a-f]{64}$/.test(bareHex)) {
+      throw new BrokerError("VALIDATION_FAILED", "Artifact hash segment must be 64 lowercase hex characters");
+    }
+    await this.getExecution(executionId);
+    return this.#staged.openVerified(executionId, bareHex);
   }
 
   async getRunReport(id: string): Promise<RunReport> {
@@ -2034,7 +2050,7 @@ export class BrokerService {
     const missing: string[] = [];
     if (profile) {
       try {
-        await this.#collectArtifacts(sandbox, {}, profile.required_evidence, artifacts, missing);
+        await this.#collectArtifacts(executionId, sandbox, {}, profile.required_evidence, artifacts, missing);
       } catch {
         missing.push("artifact_staging");
       }
@@ -2422,7 +2438,7 @@ export class BrokerService {
     }
     let stagingError: string | null = null;
     try {
-      await this.#collectArtifacts(sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
+      await this.#collectArtifacts(executionId, sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
     } catch (error) {
       stagingError = safeErrorMessage(error);
       missingEvidence.push("artifact_staging");
@@ -2658,6 +2674,7 @@ export class BrokerService {
   }
 
   async #collectArtifacts(
+    executionId: string,
     sandbox: SandboxHandleLike,
     parameters: Record<string, string | number | boolean>,
     requiredEvidence: string[],
@@ -2677,9 +2694,9 @@ export class BrokerService {
     const recordFile = async (kind: string, relOrAbs: string): Promise<boolean> => {
       if (seen.has(`${kind}:${relOrAbs}`)) return true;
       seen.add(`${kind}:${relOrAbs}`);
+      let resolved: string;
+      let stat: SandboxFileEntry;
       try {
-        let resolved: string;
-        let stat: SandboxFileEntry;
         if (relOrAbs === "/etc/qaas/egress-proof.json") {
           resolved = relOrAbs;
           stat = await sandbox.statFile(resolved);
@@ -2690,6 +2707,15 @@ export class BrokerService {
           stat = await sandbox.statFile(resolved);
           this.#assertRegularEvidence(stat);
         }
+      } catch {
+        return false;
+      }
+
+      let temp: StagedTempFile | null = null;
+      let committed = false;
+      try {
+        temp = await this.#staged.createTempFile();
+        const activeTemp = temp;
         const stream = await sandbox.readFileStream(resolved, { maxBytes: this.config.artifactMaxBytes });
         const reader = stream.getReader();
         const hash = createHash("sha256");
@@ -2699,39 +2725,71 @@ export class BrokerService {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            if (!value) continue;
+            if (!value || value.byteLength === 0) continue;
             if (size + value.byteLength > this.config.artifactMaxBytes) {
               const remaining = this.config.artifactMaxBytes - size;
               if (remaining > 0) {
-                hash.update(value.subarray(0, remaining));
+                const slice = value.subarray(0, remaining);
+                await activeTemp.write(slice);
+                hash.update(slice);
                 size += remaining;
               }
               truncated = true;
-              await reader.cancel();
+              await reader.cancel().catch(() => undefined);
               break;
             }
+            await activeTemp.write(value);
             hash.update(value);
             size += value.byteLength;
           }
+        } catch (error) {
+          await reader.cancel().catch(() => undefined);
+          throw error;
         } finally {
           reader.releaseLock();
         }
+        await temp.finish();
         const afterStat = await sandbox.statFile(resolved);
         this.#assertRegularEvidence(afterStat);
         if (afterStat.size !== stat.size || afterStat.modTime !== stat.modTime) {
           throw new BrokerError("POLICY_REJECTED", "Evidence changed between stat and stream read");
         }
+        if (!truncated && size !== afterStat.size) {
+          throw new BrokerError("POLICY_REJECTED", "Staged artifact byte length mismatch");
+        }
+        const stagedHex = hash.digest("hex");
+        const stagedSha256 = `sha256:${stagedHex}`;
+        const { downloadPath } = await this.#staged.commitTempFile({
+          tmpPath: temp.path,
+          executionId,
+          bareHex: stagedHex,
+          stagedSha256,
+          stagedSizeBytes: size,
+        });
+        committed = true;
         artifacts.push({
           name: resolved.split("/").pop() ?? resolved,
           evidence_kind: kind,
           path: resolved,
           media_type: mediaTypeFor(resolved),
           size_bytes: truncated ? stat.size : size,
-          sha256: `sha256:${hash.digest("hex")}`,
+          sha256: stagedSha256,
           truncated,
+          download_path: downloadPath,
+          staged_sha256: stagedSha256,
+          staged_size_bytes: size,
         });
         return true;
-      } catch {
+      } catch (error) {
+        if (temp && !committed) {
+          await temp.discard().catch(() => undefined);
+        }
+        if (
+          error instanceof BrokerError &&
+          (error.code === "STATE_UNAVAILABLE" || error.code === "INFRASTRUCTURE_FAILURE")
+        ) {
+          throw error;
+        }
         return false;
       }
     };

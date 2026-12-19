@@ -261,8 +261,9 @@ test("default fake probe returns clean pass with egress_denials == 0 and passes"
   try {
     const spec = await loadGoldenRunSpec();
     const started = await harness.service.startExecution(buildStartRequest(spec));
-    const done = await waitForTerminal(harness.service, started.execution.execution_id);
+    await waitForTerminal(harness.service, started.execution.execution_id);
     await harness.service.waitForIdle();
+    const done = await harness.service.getExecution(started.execution.execution_id);
     const attempt = done.shards[0]?.attempts[0];
     assert.equal(done.outcome, "passed");
     assert.equal(done.complete, true);
@@ -314,8 +315,9 @@ test("runner-staged egress-denials.json is never read to override root probe (re
     });
     const spec = await loadGoldenRunSpec();
     const started = await harness.service.startExecution(buildStartRequest(spec));
-    const done = await waitForTerminal(harness.service, started.execution.execution_id);
+    await waitForTerminal(harness.service, started.execution.execution_id);
     await harness.service.waitForIdle();
+    const done = await harness.service.getExecution(started.execution.execution_id);
     assert.equal(done.shards[0]?.attempts[0]?.egress_denials, 11);
     assert.equal(done.outcome, "passed");
     assert.equal(counters.denialsFileReads, 0, "broker must never read runner-planted egress-denials.json");
@@ -342,8 +344,9 @@ test("runner-staged egress-denials.json is never read to override root probe (re
     });
     const spec = await loadGoldenRunSpec();
     const started = await harness2.service.startExecution(buildStartRequest(spec));
-    const done = await waitForTerminal(harness2.service, started.execution.execution_id);
+    await waitForTerminal(harness2.service, started.execution.execution_id);
     await harness2.service.waitForIdle();
+    const done = await harness2.service.getExecution(started.execution.execution_id);
     assert.notEqual(done.outcome, "passed");
     assert.equal(done.outcome, "infrastructure_failed");
     assert.equal(done.shards[0]?.attempts[0]?.provenance?.destroyed, true);
@@ -384,8 +387,9 @@ for (const failure of PROBE_FAILURE_CASES) {
     try {
       const spec = await loadGoldenRunSpec();
       const started = await harness.service.startExecution(buildStartRequest(spec));
-      const done = await waitForTerminal(harness.service, started.execution.execution_id);
+      await waitForTerminal(harness.service, started.execution.execution_id);
       await harness.service.waitForIdle();
+      const done = await harness.service.getExecution(started.execution.execution_id);
       const attempt = done.shards[0]?.attempts[0];
       assert.equal(done.state, "terminal");
       assert.equal(done.outcome, "infrastructure_failed");

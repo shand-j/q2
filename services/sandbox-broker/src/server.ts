@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
 import { verifyBearerAuthorization } from "./auth.js";
 import {
   assertSchema,
@@ -116,6 +117,47 @@ async function handleRequest(
 
   if (method === "GET" && path === "/v1/debug/sandboxes") {
     sendJson(res, 200, service.fakeDebugSandboxes());
+    return;
+  }
+
+  const stagedArtifactMatch = /^\/v1\/executions\/([^/]+)\/artifacts\/([^/]+)$/.exec(path);
+  if (stagedArtifactMatch) {
+    if (method !== "GET") {
+      throw new BrokerError("EXECUTION_NOT_FOUND", "Route not found");
+    }
+    let executionId: string;
+    let bareHex: string;
+    try {
+      executionId = decodeURIComponent(stagedArtifactMatch[1] ?? "");
+      bareHex = decodeURIComponent(stagedArtifactMatch[2] ?? "");
+    } catch {
+      throw new BrokerError("EXECUTION_NOT_FOUND", "Staged artifact not found");
+    }
+    if (!executionId || !/^[0-9a-f]{64}$/.test(bareHex)) {
+      throw new BrokerError("VALIDATION_FAILED", "Artifact hash segment must be 64 lowercase hex characters");
+    }
+    const opened = await service.openStagedArtifactForDownload(executionId, bareHex);
+    try {
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(opened.size),
+        "x-content-type-options": "nosniff",
+        "cache-control": "no-store",
+      });
+      if (opened.size > 0) {
+        const body = opened.fd.createReadStream({
+          start: 0,
+          end: opened.size - 1,
+          autoClose: false,
+        });
+        await pipeline(body, res);
+      } else {
+        res.end();
+      }
+    } finally {
+      await opened.fd.close().catch(() => undefined);
+      opened.release();
+    }
     return;
   }
 
