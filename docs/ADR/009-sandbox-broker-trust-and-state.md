@@ -937,8 +937,11 @@ qualification previously performed on `fix/railway-spike-live-remediation`
     (no cross-execution/global hash oracle). Never resolves client-supplied
     paths (`relative_path` from server-written index is regex-checked and joined
     to verified staged root only).
-  - Opens once with `open(fullPath, O_RDONLY | O_NOFOLLOW)`, `fstat`s regular
-    non-symlink and `size === staged_size_bytes`, hashes from fd using
+  - Opens once with `open(fullPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`,
+    `fstat`s regular non-symlink (`O_NONBLOCK` is a no-op on regular files and
+    makes a locally swapped FIFO fail `fstat` immediately with `502
+    MALFORMED_RESPONSE` instead of blocking a libuv worker until a writer
+    arrives) and `size === staged_size_bytes`, hashes from fd using
     positional `fd.read` in 64 KiB chunks (fd offset remains `0`), re-`fstat`s
     size/inode/device stability, and compares SHA-256 against `staged_sha256`
     with `timingSafeEqual` **before** writing headers/body. Mismatch returns
@@ -1190,6 +1193,53 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   `#finalizeFromSandbox` terminal `infrastructure_failed` (`artifact_staging`
   in `missing_evidence`, `complete: false`) + VM destroy, leaving committed
   staged files and `FileStateStore` state JSON intact and writable.
+
+#### 9.8 Live QA R2 Remediation (R3): Destroy Selection Sets, Counters-Only nft Line Deletion, and Egress-Denial Gating
+
+Independent live QA on `063f6514` proved project-token auth, shell-token mint,
+userns lock, and drop-counter probe worked on real microVMs, but exposed two
+latent `main` defects that had been masked by the earlier `Bearer` auth failure:
+
+- **B1 — `sandboxDestroy` GraphQL selection set and null semantics:** Railway's
+  `sandboxDestroy` returns `Sandbox` (an object), so omitting subfields caused
+  HTTP 400 `GRAPHQL_VALIDATION_FAILED` on every teardown and orphan sweep,
+  leaking `RUNNING` VMs. All 8 broker GraphQL documents now live in the frozen
+  `RAILWAY_GRAPHQL_DOCUMENTS` map (`real-client.ts`) with explicit selections
+  on every object/connection field (`sandboxDestroy { id status environmentId }`;
+  `generateShellToken` remains scalar). `_destroy` throws
+  `SandboxNotFoundError(id)` when `data.sandboxDestroy == null` (matching
+  `_heartbeat`); `RealSandboxHandle.destroy()` resolves idempotently when the VM
+  is already gone, and `BrokerService.#destroySandbox` marks already-absent VMs
+  destroyed (`provenance.destroyed = true`, intent `destroyed`,
+  `sandboxes_destroyed_total += 1`) without emitting `sandbox_destroy_failed`.
+- **B2 — Counters-only nft fallback on kernels without `nfnetlink_log`:** the
+  previous `sed` stripped only `log prefix "..."`, leaving a verdict-less
+  `limit rate 12/minute burst 24 packets` line that `nft -c -f` rejected
+  (`exit 78`). Bootstrap now renders `limit rate 12/minute burst 24 packets log
+  prefix "QAAS_EGRESS_DENY: "` (rate limit before log, so logging is
+  rate-limited) immediately before the standalone `counter drop` verdict, and
+  counters-only mode deletes the entire `QAAS_EGRESS_DENY` log rule line while
+  preserving every set, accept, drop, and final `counter drop` rule. Both
+  `nft -c -f` and `nft -f` failures capture bounded (130-char, whitespace-
+  flattened) stderr in the `exit 78` diagnostic, and `TMP_RULESET` is removed
+  via `cleanup_bootstrap` on check/load failure, after apply, and on `EXIT`.
+  Also fixes a latent `%%s` printf in the allowed-destination loop that emitted
+  literal `%s` instead of the resolved IPv4 address.
+- **§4 — `egress_denials` classification and cross-PR quarantine gate:** frozen
+  `AT-004-03` (`tests/unit/execution/test_execution_spi_acceptance.py:172-174`)
+  requires broker attempt `outcome == "passed"` and SPI `state == "succeeded"`
+  when a runner exits `0` with valid JUnit XML and `egress_denials == 8`;
+  changing broker classification would break AT-004 byte-identity. Broker
+  therefore preserves AT-004 classification and exposes the exact root-probed
+  `egress_denials` on all three REST shard surfaces:
+  `GET /v1/executions/{id}` (`$.execution.shards[].attempts[].egress_denials`),
+  `GET /v1/executions/{id}/shards` and `POST /execution/shards`
+  (`$.shards[].attempts[].egress_denials`). SPI `POST /execution/status`
+  (`OperationResult`, `additionalProperties: false`) has no `egress_denials`
+  field. `HttpBrokerEffectProvider` reads `/shards` and maps `egress_denials > 0`
+  to `security_signal` / `quarantined`; PR #52's `EvidenceRunRecorder` evidence
+  `passed` gate MUST explicitly require `egress_denials == 0` from the REST
+  shard view (or honor bridge quarantine) before issuing green evidence.
 
 ## Consequences
 

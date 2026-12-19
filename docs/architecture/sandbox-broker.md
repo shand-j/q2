@@ -43,7 +43,7 @@ attempt/shard**.
 | `src/capacity.ts` | Global (< Railway workspace cap), per-instance, per-source, browser, load-generator, fuzzer, VU, RPS, and target concurrency ceilings |
 | `src/credentials.ts` | Short-lived, destination-scoped task credential mint/revoke boundary (INV-009) |
 | `src/store.ts` | Copy-on-write `StateStore` and durable `FileStateStore` with `fsync` + atomic rename, atomic `mkdir` lock, heartbeat, PID-start-time verification, mount checks, and persisted `staged_artifacts` index methods |
-| `src/staged-artifacts.ts` | Single-pass artifact byte staging (atomic temp write + `fsync` + rename), `0700`/`0600` non-symlink root, total byte ceiling, TTL/orphan/temp cleanup, and single-fd `O_NOFOLLOW` hash-verified open |
+| `src/staged-artifacts.ts` | Single-pass artifact byte staging (atomic temp write + `fsync` + rename), `0700`/`0600` non-symlink root, total byte ceiling, TTL/orphan/temp cleanup, and single-fd `O_NOFOLLOW \| O_NONBLOCK` hash-verified open |
 | `src/railway/types.ts` | `SandboxClient` / `SandboxHandleLike` boundary and classified Railway errors |
 | `src/railway/fake-client.ts` | Deterministic offline fake Railway client with paginated `list()`, adversarial scenarios, real ZIP blob reports, and crash injection |
 | `src/railway/real-client.ts` | Dependency-free Railway Backboard GraphQL + tcp-proxy `/ws/exec` and `/ws/files` client over Node 22 `fetch`, `WebSocket`, and `diagnostics_channel` |
@@ -160,8 +160,12 @@ attestation, the broker enforces a channel-trust boundary:
    `ISOLATED` mode), requires pre-installed `nft` (no pre-firewall `apt-get`/`apk`/`dnf`
    and no `iptables` fallback; fails closed with `exit 78` if missing), and
    installs `nftables` `output` and `forward` chains with `policy drop` (or a
-   `nft -c -f`-validated counters-only ruleset without log statements when the
-   kernel lacks `nfnetlink_log`, verified by numeric `nft -n` readback for
+   `nft -c -f`-validated counters-only ruleset when the kernel lacks
+   `nfnetlink_log`: the standalone `limit rate 12/minute burst 24 packets log
+   prefix "QAAS_EGRESS_DENY: "` line is deleted whole — never leaving an orphan
+   `limit rate` rule — while `counter drop` and all set/accept/drop rules are
+   preserved; `nft -c`/`nft -f` failures exit `78` with bounded stderr and remove
+   `TMP_RULESET` on every exit path; verified by numeric `nft -n` readback for
    `hook output` and `policy drop`). In `chain output` order: `ct state invalid`
    drop -> metadata IPv4/IPv6 denies (`@metadata_v4`, `fd00:ec2::254`) ->
    `oifname "lo" counter accept` (before destination drops so loopback works for
@@ -169,8 +173,9 @@ attestation, the broker enforces a channel-trust boundary:
    agent exemption strictly scoped to `eth0`) -> `@blocked_v4` (`@private_v4` in
    `renderNftablesRuleset`) and `@blocked_v6` drops -> resolver DNS and approved
    `(IP, TCP port)` accepts -> `ct state established,related` accept ->
-   `QAAS_EGRESS_DENY:` log (if log supported) and `counter drop`. Metadata is
-   denied for every UID including root and even before loopback accept.
+   `limit rate ... log prefix "QAAS_EGRESS_DENY: "` (if log supported) and
+   `counter drop`. Metadata is denied for every UID including root and even
+   before loopback accept.
 4. **Metadata and provider control APIs (INV-010):** AWS/GCP/Azure/Alibaba
    metadata IPs and hostnames, Railway control hosts (`*.railway.app`,
    `*.railway.com`, `*.rlwy.net`, `backboard.*`, `api.railway.app`, `ssh.*`),
@@ -251,6 +256,17 @@ attestation, the broker enforces a channel-trust boundary:
      unchanged by later reconciles. In fake mode `FakeRailwayClient._exec` serves
      its scenario count through its exec mock for this exact probe command, so
      fake `blocked_egress_probe` still reports `egress_denials == 8`.
+   - **AT-004 classification parity and REST `egress_denials` surfaces:** frozen
+     `AT-004-03` requires broker attempt `outcome == "passed"` and SPI
+     `POST /execution/status` `state == "succeeded"` when the runner exits `0`
+     with valid JUnit XML and `egress_denials == 8`. Broker keeps that
+     classification unchanged and exposes the exact probed count on
+     `GET /v1/executions/{id}` (`$.execution.shards[].attempts[].egress_denials`),
+     `GET /v1/executions/{id}/shards`, and `POST /execution/shards`
+     (`$.shards[].attempts[].egress_denials`). SPI `OperationResult` has no
+     `egress_denials` field (`additionalProperties: false`), so downstream
+     consumers (`HttpBrokerEffectProvider`, PR #52 `EvidenceRunRecorder`) MUST
+     read the REST shard view to quarantine / gate `egress_denials > 0`.
 9. **Bootstrap user-namespace lockdown (closes spike F1, matching live spike sysctl mode):**
    - After nft rules are active (`NFT_ACTIVE=1`) and after `/qaas/scratch` tmpfs
      setup, and **before** `/etc`/`/usr` read-only bind mounts and before runner
@@ -562,8 +578,9 @@ verified in constant time. Request bodies are capped at 256 KiB.
   execution, an execution that exists without that staged hash (no
   cross-execution/global hash oracle), or an expired entry returns
   **`404 EXECUTION_NOT_FOUND`**.
-- The staged file is opened **once** with `O_RDONLY | O_NOFOLLOW`, `fstat`-checked
-  as a regular non-symlink file with size `== staged_size_bytes`, hashed from that
+- The staged file is opened **once** with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`,
+  `fstat`-checked as a regular non-symlink file (a locally swapped FIFO fails
+  `fstat` immediately without blocking a worker) with size `== staged_size_bytes`, hashed from that
   fd via positional `fd.read` in 64 KiB chunks (fd offset stays `0`; a second
   `fstat` checks size/inode/device stability), and verified with `timingSafeEqual`
   against `staged_sha256` **before** `writeHead(200)` and before any body byte is
