@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Protocol, cast, runtime_checkable
@@ -79,6 +80,64 @@ class RestoreRollback:
     proposal_links: tuple[tuple[str, str], ...] = ()
     defect_ids: tuple[str, ...] = ()
     retention_decision_ids: tuple[str, ...] = ()
+
+
+@dataclass
+class RestoreJournal:
+    """Records rows actually inserted or rebound by one restore attempt."""
+
+    run_keys: list[tuple[str, int]] = field(default_factory=list)
+    evidence_ids: list[str] = field(default_factory=list)
+    artifact_ids: list[str] = field(default_factory=list)
+    rebound_artifact_ids: list[str] = field(default_factory=list)
+    hold_ids: list[str] = field(default_factory=list)
+    proposal_links: list[tuple[str, str]] = field(default_factory=list)
+    defect_ids: list[str] = field(default_factory=list)
+    retention_decision_ids: list[str] = field(default_factory=list)
+
+    def has_changes(self) -> bool:
+        """Return True when this attempt inserted or rebound any rows."""
+        return any(
+            (
+                self.run_keys,
+                self.evidence_ids,
+                self.artifact_ids,
+                self.rebound_artifact_ids,
+                self.hold_ids,
+                self.proposal_links,
+                self.defect_ids,
+                self.retention_decision_ids,
+            )
+        )
+
+    def to_rollback(self, instance_id: str) -> RestoreRollback:
+        """Build a deduplicated rollback scoped to the journaled insertions."""
+        return RestoreRollback(
+            instance_id=instance_id,
+            run_keys=tuple(dict.fromkeys(self.run_keys)),
+            evidence_ids=tuple(dict.fromkeys(self.evidence_ids)),
+            artifact_ids=tuple(dict.fromkeys(self.artifact_ids)),
+            rebound_artifact_ids=tuple(dict.fromkeys(self.rebound_artifact_ids)),
+            hold_ids=tuple(dict.fromkeys(self.hold_ids)),
+            proposal_links=tuple(dict.fromkeys(self.proposal_links)),
+            defect_ids=tuple(dict.fromkeys(self.defect_ids)),
+            retention_decision_ids=tuple(dict.fromkeys(self.retention_decision_ids)),
+        )
+
+
+_ACTIVE_RESTORE_JOURNAL: ContextVar[RestoreJournal | None] = ContextVar(
+    "qaas_evidence_restore_journal", default=None
+)
+
+
+@contextmanager
+def use_restore_journal(journal: RestoreJournal) -> Iterator[None]:
+    """Bind the task-local insertion journal for one restore write attempt."""
+    token = _ACTIVE_RESTORE_JOURNAL.set(journal)
+    try:
+        yield
+    finally:
+        _ACTIVE_RESTORE_JOURNAL.reset(token)
 
 
 @runtime_checkable
@@ -271,6 +330,10 @@ class EvidenceStore(Protocol):
         """Remove rows inserted during a failed restore transaction sequence."""
         ...
 
+    async def storage_keys_in_use(self, storage_keys: Sequence[str]) -> set[str]:
+        """Return storage keys referenced by any committed artifact row."""
+        ...
+
 
 def _upload_identity(session: UploadSession) -> tuple[str, str, int, str, str]:
     return (
@@ -431,6 +494,7 @@ class InMemoryEvidenceStore:
 
     async def upsert_plan(self, plan: RunEvidencePlan) -> None:
         """Create or replace an unfinalized plan, rejecting post-finalization edits."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         key = (plan.instance_id, plan.run_id, plan.attempt)
         async with self._lock:
             if key in self._bundle_attempts:
@@ -446,6 +510,8 @@ class InMemoryEvidenceStore:
                 existing_plan, plan
             ):
                 return
+            if existing_plan is None and journal is not None:
+                journal.run_keys.append((plan.run_id, plan.attempt))
             self._plans[key] = plan
 
     async def get_plan(
@@ -591,6 +657,7 @@ class InMemoryEvidenceStore:
 
     async def put_artifact(self, artifact: StoredArtifact) -> StoredArtifact:
         """Insert or idempotently return an artifact keyed by logical identity."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         key = _artifact_identity(artifact)
         async with self._lock:
             existing_id = self._artifact_keys.get(key)
@@ -613,6 +680,8 @@ class InMemoryEvidenceStore:
                 raise EvidenceImmutableError(msg)
             self._artifacts[artifact.artifact_id] = artifact
             self._artifact_keys[key] = artifact.artifact_id
+            if journal is not None:
+                journal.artifact_ids.append(artifact.artifact_id)
             return artifact
 
     async def get_artifact(
@@ -670,6 +739,7 @@ class InMemoryEvidenceStore:
         self, evidence_id: str, artifact_ids: Sequence[str]
     ) -> None:
         """Bind same-attempt artifacts to a finalized bundle atomically."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._lock:
             record = self._bundles.get(evidence_id)
             if record is None:
@@ -690,6 +760,8 @@ class InMemoryEvidenceStore:
                     raise EvidenceImmutableError(
                         "artifact is already bound to another bundle"
                     )
+                if artifact.evidence_id is None and journal is not None:
+                    journal.rebound_artifact_ids.append(artifact_id)
                 staged.append(
                     (
                         artifact_id,
@@ -708,6 +780,7 @@ class InMemoryEvidenceStore:
         check_verified_snapshot: bool = True,
     ) -> BundleRecord:
         """Save an immutable bundle and bind its artifacts under one lock."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         key = (record.instance_id, record.run_id, record.attempt)
         async with self._lock:
             existing_id = self._bundle_attempts.get(key)
@@ -760,7 +833,11 @@ class InMemoryEvidenceStore:
             self._bundles[record.evidence_id] = record
             self._bundle_attempts[key] = record.evidence_id
             self._shards[key] = {shard.shard_id: shard for shard in shards}
+            if journal is not None:
+                journal.evidence_ids.append(record.evidence_id)
             for artifact in to_bind:
+                if artifact.evidence_id is None and journal is not None:
+                    journal.rebound_artifact_ids.append(artifact.artifact_id)
                 self._artifacts[artifact.artifact_id] = artifact.model_copy(
                     update={"evidence_id": record.evidence_id}
                 )
@@ -786,6 +863,7 @@ class InMemoryEvidenceStore:
 
     async def add_defect(self, defect: EvidenceDefect) -> None:
         """Append a defect audit record, skipping exact-identical repeats."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._lock:
             for existing in self._defects:
                 if existing.defect_id == defect.defect_id:
@@ -800,6 +878,8 @@ class InMemoryEvidenceStore:
                         )
                     return
             self._defects.append(defect)
+            if journal is not None:
+                journal.defect_ids.append(defect.defect_id)
 
     async def list_defects(
         self,
@@ -820,12 +900,15 @@ class InMemoryEvidenceStore:
 
     async def put_hold(self, hold: EvidenceHold) -> EvidenceHold:
         """Create a hold idempotently; existing holds cannot be altered or released."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._lock:
             existing = self._holds.get(hold.hold_id)
             if existing is not None:
                 _check_hold_compatible(existing, hold)
                 return existing
             self._holds[hold.hold_id] = hold
+            if journal is not None:
+                journal.hold_ids.append(hold.hold_id)
             return hold
 
     async def release_hold(
@@ -861,6 +944,7 @@ class InMemoryEvidenceStore:
 
     async def link_proposal(self, ref: ProposalEvidenceRef) -> None:
         """Link a proposal to a bundle."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._lock:
             key = (ref.proposal_id, ref.evidence_id)
             existing = self._proposals.get(key)
@@ -868,6 +952,8 @@ class InMemoryEvidenceStore:
                 raise CrossInstanceAccessError(
                     "proposal reference belongs to another instance"
                 )
+            if existing is None and journal is not None:
+                journal.proposal_links.append(key)
             self._proposals[key] = ref
 
     async def list_proposal_refs(
@@ -884,6 +970,7 @@ class InMemoryEvidenceStore:
 
     async def add_retention_decision(self, decision: RetentionDecision) -> None:
         """Append a retention decision, skipping exact-identical repeats."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._lock:
             for existing in self._retention:
                 if existing.decision_id == decision.decision_id:
@@ -898,6 +985,8 @@ class InMemoryEvidenceStore:
                         )
                     return
             self._retention.append(decision)
+            if journal is not None:
+                journal.retention_decision_ids.append(decision.decision_id)
 
     async def list_retention_decisions(
         self, instance_id: str
@@ -946,7 +1035,13 @@ class InMemoryEvidenceStore:
                     )
             for run_id, attempt in rollback.run_keys:
                 key = (rollback.instance_id, run_id, attempt)
-                if key not in self._bundle_attempts:
+                has_artifacts = any(
+                    art.instance_id == rollback.instance_id
+                    and art.run_id == run_id
+                    and art.attempt == attempt
+                    for art in self._artifacts.values()
+                )
+                if key not in self._bundle_attempts and not has_artifacts:
                     self._plans.pop(key, None)
                     self._shards.pop(key, None)
             for hold_id in rollback.hold_ids:
@@ -973,6 +1068,18 @@ class InMemoryEvidenceStore:
                     and item.decision_id in rollback.retention_decision_ids
                 )
             ]
+
+    async def storage_keys_in_use(self, storage_keys: Sequence[str]) -> set[str]:
+        """Return storage keys referenced by any committed artifact row."""
+        if not storage_keys:
+            return set()
+        wanted = set(storage_keys)
+        async with self._lock:
+            return {
+                art.storage_key
+                for art in self._artifacts.values()
+                if art.storage_key in wanted
+            }
 
 
 def _plan_from_row(row: EvidenceRunRow) -> RunEvidencePlan:
@@ -1142,6 +1249,7 @@ class SqlAlchemyEvidenceStore:
 
     async def upsert_plan(self, plan: RunEvidencePlan) -> None:
         """Insert or update an unfinalized run plan."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         now = datetime.now(UTC)
         async with self._write_tx() as session:
             existing_bundle = await session.scalar(
@@ -1169,6 +1277,8 @@ class SqlAlchemyEvidenceStore:
                         updated_at=now,
                     )
                 )
+                if journal is not None:
+                    journal.run_keys.append((plan.run_id, plan.attempt))
             elif row.instance_id != plan.instance_id:
                 raise CrossInstanceAccessError(
                     "run attempt already exists under another instance"
@@ -1427,6 +1537,7 @@ class SqlAlchemyEvidenceStore:
 
     async def put_artifact(self, artifact: StoredArtifact) -> StoredArtifact:
         """Insert an artifact or return the existing identical logical record."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._write_tx() as db:
             await db.scalar(
                 select(EvidenceRunRow)
@@ -1501,6 +1612,8 @@ class SqlAlchemyEvidenceStore:
                 raise UploadConflictError(
                     "concurrent conflicting artifact insert"
                 ) from exc
+            if journal is not None:
+                journal.artifact_ids.append(artifact.artifact_id)
             return artifact
 
     async def get_artifact(
@@ -1571,6 +1684,7 @@ class SqlAlchemyEvidenceStore:
         self, evidence_id: str, artifact_ids: Sequence[str]
     ) -> None:
         """Bind same-attempt artifacts to a finalized bundle under the run lock."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         unique_ids = list(dict.fromkeys(artifact_ids))
         async with self._write_tx() as db:
             bundle = await db.get(EvidenceBundleRow, evidence_id)
@@ -1587,6 +1701,7 @@ class SqlAlchemyEvidenceStore:
             )
             if not unique_ids:
                 return
+            newly_bound: list[str] = []
             for artifact_id in unique_ids:
                 art_row = await db.get(EvidenceArtifactRow, artifact_id)
                 if (
@@ -1602,6 +1717,8 @@ class SqlAlchemyEvidenceStore:
                     raise EvidenceImmutableError(
                         "artifact is already bound to another bundle"
                     )
+                if art_row.evidence_id is None:
+                    newly_bound.append(artifact_id)
             result = cast(
                 "CursorResult[Any]",
                 await db.execute(
@@ -1621,6 +1738,8 @@ class SqlAlchemyEvidenceStore:
             )
             if result.rowcount != len(unique_ids):
                 raise EvidenceImmutableError("concurrent bundle binding conflict")
+            if journal is not None:
+                journal.rebound_artifact_ids.extend(newly_bound)
 
     async def save_bundle(
         self,
@@ -1631,6 +1750,7 @@ class SqlAlchemyEvidenceStore:
         check_verified_snapshot: bool = True,
     ) -> BundleRecord:
         """Persist an immutable EvidenceBundle, shards, and bindings in one tx."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._write_tx() as db:
             await db.scalar(
                 select(EvidenceRunRow)
@@ -1737,7 +1857,11 @@ class SqlAlchemyEvidenceStore:
                 await db.flush()
             except IntegrityError as exc:
                 raise _bundle_integrity_error(exc) from exc
+            if journal is not None:
+                journal.evidence_ids.append(record.evidence_id)
             for art_row in to_bind:
+                if art_row.evidence_id is None and journal is not None:
+                    journal.rebound_artifact_ids.append(art_row.artifact_id)
                 art_row.evidence_id = record.evidence_id
             try:
                 await db.flush()
@@ -1787,6 +1911,7 @@ class SqlAlchemyEvidenceStore:
 
     async def add_defect(self, defect: EvidenceDefect) -> None:
         """Append a defect audit record, skipping exact-identical repeats."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._write_tx() as db:
             existing = await db.scalar(
                 select(EvidenceDefectRow).where(
@@ -1821,6 +1946,8 @@ class SqlAlchemyEvidenceStore:
                 )
             )
             await db.flush()
+            if journal is not None:
+                journal.defect_ids.append(defect.defect_id)
 
     async def list_defects(
         self,
@@ -1843,6 +1970,7 @@ class SqlAlchemyEvidenceStore:
 
     async def put_hold(self, hold: EvidenceHold) -> EvidenceHold:
         """Create a hold idempotently; existing holds cannot be altered or released."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._write_tx() as db:
             row = await db.get(EvidenceHoldRow, hold.hold_id)
             if row is None:
@@ -1861,6 +1989,8 @@ class SqlAlchemyEvidenceStore:
                         released_by=hold.released_by,
                     )
                 )
+                if journal is not None:
+                    journal.hold_ids.append(hold.hold_id)
                 return hold
             existing = _hold_from_row(row)
             _check_hold_compatible(existing, hold)
@@ -1923,6 +2053,7 @@ class SqlAlchemyEvidenceStore:
 
     async def link_proposal(self, ref: ProposalEvidenceRef) -> None:
         """Link a proposal to a bundle."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._write_tx() as db:
             row = await db.get(
                 EvidenceProposalRefRow, (ref.proposal_id, ref.evidence_id)
@@ -1937,6 +2068,8 @@ class SqlAlchemyEvidenceStore:
                         updated_at=ref.updated_at,
                     )
                 )
+                if journal is not None:
+                    journal.proposal_links.append((ref.proposal_id, ref.evidence_id))
             elif row.instance_id != ref.instance_id:
                 raise CrossInstanceAccessError(
                     "proposal reference belongs to another instance"
@@ -1969,6 +2102,7 @@ class SqlAlchemyEvidenceStore:
 
     async def add_retention_decision(self, decision: RetentionDecision) -> None:
         """Append a retention decision, skipping exact-identical repeats."""
+        journal = _ACTIVE_RESTORE_JOURNAL.get()
         async with self._write_tx() as db:
             existing = await db.scalar(
                 select(EvidenceRetentionEventRow).where(
@@ -2000,6 +2134,8 @@ class SqlAlchemyEvidenceStore:
                 )
             )
             await db.flush()
+            if journal is not None:
+                journal.retention_decision_ids.append(decision.decision_id)
 
     async def list_retention_decisions(
         self, instance_id: str
@@ -2148,7 +2284,16 @@ class SqlAlchemyEvidenceStore:
                         EvidenceBundleRow.attempt == attempt,
                     )
                 )
-                if bound is None:
+                has_artifacts = await db.scalar(
+                    select(EvidenceArtifactRow.artifact_id)
+                    .where(
+                        EvidenceArtifactRow.instance_id == rollback.instance_id,
+                        EvidenceArtifactRow.run_id == run_id,
+                        EvidenceArtifactRow.attempt == attempt,
+                    )
+                    .limit(1)
+                )
+                if bound is None and has_artifacts is None:
                     await db.execute(
                         delete(EvidenceRunRow).where(
                             EvidenceRunRow.instance_id == rollback.instance_id,
@@ -2157,10 +2302,23 @@ class SqlAlchemyEvidenceStore:
                         )
                     )
 
+    async def storage_keys_in_use(self, storage_keys: Sequence[str]) -> set[str]:
+        """Return storage keys referenced by any committed artifact row."""
+        if not storage_keys:
+            return set()
+        async with self._sessions() as db:
+            rows = await db.scalars(
+                select(EvidenceArtifactRow.storage_key)
+                .where(EvidenceArtifactRow.storage_key.in_(list(storage_keys)))
+                .distinct()
+            )
+            return set(rows)
+
 
 __all__ = [
     "EvidenceStore",
     "InMemoryEvidenceStore",
+    "RestoreJournal",
     "RestoreRollback",
     "SqlAlchemyEvidenceStore",
 ]

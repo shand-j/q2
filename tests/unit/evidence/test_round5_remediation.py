@@ -411,6 +411,7 @@ async def test_r4_medium1_failed_racer_never_deletes_winner_owned_blobs(
     ):
         winner = EvidenceService(winner_store, shared_blobs, export_root=dst_exp)
         loser = EvidenceService(loser_store, shared_blobs, export_root=dst_exp)
+        loser.restorer._in_process_serialization = False
         orig_loser_put = loser_store.put_artifact
         winner_done = asyncio.Event()
         calls = 0
