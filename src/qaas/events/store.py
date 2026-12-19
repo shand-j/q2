@@ -867,6 +867,7 @@ class EventsStore:
                 now=now,
             )
         )
+        await session.flush()
         dl = self._build_dead_letter(
             envelope,
             reason_code=reason_code,
@@ -1380,17 +1381,33 @@ class EventsStore:
     ) -> DeadLetterRecord:
         """Persist a dead-letter record for an already-stored event (e.g. replay)."""
         now = self.clock.now_iso()
+        policy_version = self.policy_engine.bundle.policy_version
         async with self.transaction() as session:
-            row = self._build_dead_letter(
-                envelope,
-                reason_code=reason_code,
-                reason_detail=reason_detail,
-                policy_version=self.policy_engine.bundle.policy_version,
-                retryable=retryable,
-                attempts=0,
-                now=now,
-            )
-            session.add(row)
+            existing = (
+                await session.execute(
+                    select(EventDeadLetterRow).where(
+                        EventDeadLetterRow.instance_id == envelope.instance_id,
+                        EventDeadLetterRow.event_id == envelope.event_id,
+                        EventDeadLetterRow.reason_code == reason_code,
+                        EventDeadLetterRow.policy_version == policy_version,
+                        EventDeadLetterRow.replayed_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                row = self._build_dead_letter(
+                    envelope,
+                    reason_code=reason_code,
+                    reason_detail=reason_detail,
+                    policy_version=policy_version,
+                    retryable=retryable,
+                    attempts=0,
+                    now=now,
+                )
+                session.add(row)
+                await session.flush()
+            else:
+                row = existing
             await self._append_audit(
                 session,
                 instance_id=envelope.instance_id,
