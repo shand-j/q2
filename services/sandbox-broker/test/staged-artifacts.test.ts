@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -1011,5 +1012,52 @@ test("BrokerService with low statfs free space fails closed infrastructure_faile
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("staged download route opens swapped FIFO with O_NONBLOCK and rejects non-regular file fast without writer", async () => {
+  const b = await launchDurableBroker();
+  try {
+    const spec = await loadGoldenRunSpec();
+    b.client.enqueueScenario({ kind: "pass", stdout: "fifo canary payload must never be served\n" });
+    const started = await b.service.startExecution(buildStartRequest(spec));
+    const id = started.execution.execution_id;
+    await waitForTerminal(b.service, id);
+    await b.service.waitForIdle();
+
+    const done = await b.service.getExecution(id);
+    const entry = done.shards[0]?.attempts[0]?.artifacts.find((a) => a.evidence_kind === "stdout_log");
+    assert.ok(entry?.download_path);
+    const bare = entry.sha256.slice(7);
+    const rec = await b.store.getStagedArtifact(id, bare);
+    assert.ok(rec);
+    const stagedAbs = path.join(b.dir, "staged-artifacts", rec.relative_path);
+    await unlink(stagedAbs);
+    const mk = spawnSync("mkfifo", [stagedAbs], { encoding: "utf8" });
+    assert.equal(mk.status, 0, mk.stderr);
+    assert.ok((await lstat(stagedAbs)).isFIFO());
+
+    // Never pair a writer: without O_NONBLOCK open() on O_RDONLY FIFO would hang a libuv worker indefinitely.
+    const startedAt = Date.now();
+    const res = await fetch(`${b.baseUrl}${entry.download_path}`, {
+      headers: { authorization: `Bearer ${SERVICE_TOKEN}` },
+      signal: AbortSignal.timeout(2_000),
+    });
+    const bodyText = await res.text();
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < 1_800, `FIFO rejection took ${elapsedMs}ms (must fail fast without writer)`);
+    assert.equal(res.status, 502, `expected 502 MALFORMED_RESPONSE for non-regular fstat, got ${res.status}: ${bodyText}`);
+    const errBody = JSON.parse(bodyText) as { error?: { code?: string; message?: string } };
+    assert.equal(errBody.error?.code, "MALFORMED_RESPONSE");
+    assert.ok(!bodyText.includes(stagedAbs) && !bodyText.includes(b.dir));
+    assert.ok(!bodyText.includes("fifo canary"));
+
+    // Broker remains healthy and other staged artifacts still download immediately.
+    const junitEntry = done.shards[0]?.attempts[0]?.artifacts.find((a) => a.evidence_kind === "junit_xml");
+    assert.ok(junitEntry?.download_path);
+    const okAfter = await fetchBytes(`${b.baseUrl}${junitEntry.download_path}`, SERVICE_TOKEN);
+    assert.equal(okAfter.status, 200);
+  } finally {
+    await teardownDurableBroker(b);
   }
 });
