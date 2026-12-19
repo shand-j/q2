@@ -1,0 +1,94 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "private-integration",
+  "version": "1.0.0",
+  "workload": "integration",
+  "image": "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "command_template_id": "pytest-integration-v1",
+  "command_templates": {
+    "pytest-integration-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "python3",
+        "-m",
+        "pytest",
+        "${suite_path}",
+        "--junitxml=${junit_path}",
+        "-p",
+        "no:cacheprovider"
+      ],
+      "env": {
+        "PYTHONHASHSEED": "42",
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
+    }
+  },
+  "parameters": {
+    "suite_path": {
+      "type": "path",
+      "required": true,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$"
+    },
+    "target_url": {
+      "type": "url",
+      "required": true
+    },
+    "junit_path": {
+      "type": "path",
+      "required": false,
+      "default": "/qaas/out/junit.xml",
+      "pattern": "^/qaas/out/[A-Za-z0-9_./-]{1,180}\\.xml$"
+    }
+  },
+  "resources": {
+    "cpu": 2,
+    "memoryGB": 4
+  },
+  "timeout_sec": 600,
+  "max_output_bytes": 1048576,
+  "network_policy_ref": "netpol-private-integration-v1",
+  "network_isolation": "PRIVATE",
+  "allow_private_network": true,
+  "egress_destinations": [
+    {
+      "host": "db.synthetic.internal",
+      "ports": [
+        5432
+      ],
+      "purpose": "other"
+    }
+  ],
+  "isolation_profile": "railway-sandbox-vm-private-v1",
+  "required_evidence": [
+    "result_json",
+    "junit_xml",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": null,
+  "toolchain": {
+    "runtime": "python",
+    "runtime_version": "3.11",
+    "browser_version": null,
+    "driver_version": null,
+    "dependency_lock_digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+  },
+  "ceilings": {
+    "browsers": 0,
+    "load_generators": 0,
+    "fuzzers": 0,
+    "targets": 1,
+    "max_vus": 0,
+    "max_rps": 0
+  },
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "key_id": "qaas-synthetic-hmac-v1",
+    "digest": "sha256:5d50f5a34abfaf1dad77c3078003099324c8b04aae8908f6e2a21e5a7d690a80",
+    "value": "dbf499b6b3201b48fb3d9a10fe22ecb0cd4ba3c449e6f0e6fb3ae4ac9392474a"
+  }
+}

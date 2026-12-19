@@ -1,0 +1,18 @@
+{
+  "metrics": {
+    "http_reqs": { "count": 300, "rate": 150 },
+    "vus": { "value": 15 },
+    "http_req_duration": {
+      "avg": 100,
+      "min": 10,
+      "max": 450,
+      "med": 90,
+      "p(95)": 180
+    },
+    "http_req_failed": { "rate": 0 },
+    "checks": { "rate": 1 }
+  },
+  "thresholds": {
+    "http_req_duration{p(95)<500}": true
+  }
+}

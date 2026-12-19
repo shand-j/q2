@@ -6,6 +6,7 @@
 | [006](006-clean-q2-repository-boundary.md) | Clean `shand-j/q2` Repository Boundary and Candidate Salvage Provenance | Accepted (2026-12-15) | Rejects legacy `48dfe04` and git-history imports; records reviewed `52581ff` file salvage and canonical contract ownership. |
 | [007](007-railway-instance-deployment.md) | Railway Instance Deployment Blueprint and Reviewed-Plan Lifecycle | Accepted (2026-12-16) | Per-engagement Railway TypeScript IaC, reviewed saved plans, credential isolation, and real Alembic `preDeploy` migrations. |
 | [008](008-durable-orchestration.md) | Durable Orchestration and Side-Effect Ownership on Temporal | Accepted (2026-12-17) | Temporal + instance-local PostgreSQL as sole workflow/retry/side-effect owner; transactional ledger, unknown-outcome reconciliation, durable timer waits, TERM/KILL cancellation, and fail-closed M0/M1 agents/inference. |
+| [009](009-sandbox-broker-trust-and-state.md) | Sandbox Broker Trust Boundary, Durable State, and Crash Recovery | Proposed (2026-12-16) | Fail-closed keyring/profile HMAC trust, copy-on-write single-writer state with mount/PID fencing, write-ahead provision intents, deterministic sessions, and PolicyDecision channel-trust boundary. |
 
 ## Historical Note on Legacy ADRs 001–004
 

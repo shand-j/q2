@@ -1,0 +1,20 @@
+{
+  "stats": {
+    "startTime": "2026-12-16T00:00:01.000Z",
+    "duration": 980,
+    "expected": 2,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 1
+  },
+  "suites": [
+    {
+      "title": "ledger-refunds.spec.ts",
+      "tests": [
+        { "title": "partial refund succeeds", "status": "expected" },
+        { "title": "refund idempotency key reused", "status": "expected" }
+      ]
+    }
+  ],
+  "errors": []
+}

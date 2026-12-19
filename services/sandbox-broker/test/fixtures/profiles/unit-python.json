@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "unit-python",
+  "version": "1.0.0",
+  "workload": "unit",
+  "image": "python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "command_template_id": "pytest-unit-v1",
+  "command_templates": {
+    "pytest-unit-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "python3",
+        "-m",
+        "pytest",
+        "${suite_path}",
+        "--junitxml=${junit_path}",
+        "-p",
+        "no:cacheprovider",
+        "--tb=short",
+        "-o",
+        "addopts="
+      ],
+      "env": {
+        "PYTHONHASHSEED": "${seed}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PIP_NO_INPUT": "1",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1"
+      }
+    }
+  },
+  "parameters": {
+    "suite_path": {
+      "type": "path",
+      "required": true,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$"
+    },
+    "junit_path": {
+      "type": "path",
+      "required": false,
+      "default": "/qaas/out/junit.xml",
+      "pattern": "^/qaas/out/[A-Za-z0-9_./-]{1,180}\\.xml$"
+    },
+    "seed": {
+      "type": "integer",
+      "required": false,
+      "default": 42,
+      "min": 0,
+      "max": 4294967295
+    }
+  },
+  "resources": {
+    "cpu": 2,
+    "memoryGB": 4
+  },
+  "timeout_sec": 600,
+  "max_output_bytes": 1048576,
+  "network_policy_ref": "netpol-unit-python-v1",
+  "network_isolation": "ISOLATED",
+  "allow_private_network": false,
+  "egress_destinations": [
+    {
+      "host": "pypi.org",
+      "ports": [
+        443
+      ],
+      "purpose": "package_registry"
+    },
+    {
+      "host": "files.pythonhosted.org",
+      "ports": [
+        443
+      ],
+      "purpose": "package_registry"
+    },
+    {
+      "host": "deb.debian.org",
+      "ports": [
+        80,
+        443
+      ],
+      "purpose": "package_registry"
+    },
+    {
+      "host": "security.debian.org",
+      "ports": [
+        80,
+        443
+      ],
+      "purpose": "package_registry"
+    }
+  ],
+  "isolation_profile": "railway-sandbox-vm-isolated-v1",
+  "required_evidence": [
+    "result_json",
+    "junit_xml",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": null,
+  "toolchain": {
+    "runtime": "python",
+    "runtime_version": "3.11",
+    "browser_version": null,
+    "driver_version": null,
+    "dependency_lock_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "ceilings": {
+    "browsers": 0,
+    "load_generators": 0,
+    "fuzzers": 0,
+    "targets": 0,
+    "max_vus": 0,
+    "max_rps": 0
+  },
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "key_id": "qaas-synthetic-hmac-v1",
+    "digest": "sha256:588625cb2c717261a54b5c90eb85c889cab48790ae9f43b18acbcba0d0eabac5",
+    "value": "9d800c94bf73c6b677670ae27faf1a25e6feea8f95de4c868bde876cccf46287"
+  }
+}

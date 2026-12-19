@@ -1,0 +1,350 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-004-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_runtime_image_excludes_vectors_and_playwright_profile_emits_json",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_spi_deadline_and_rest_identity_mismatches_fail_closed_pre_vm",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_spi_provider_handle_with_mismatched_identity_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_spi_sha256_shard_keys_accepted_without_execution_profile_sha256",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_python_signed_profile_is_verified_by_broker_and_tampering_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_shared_vector_matches_python_and_typescript_broker",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_shared_vector_verifier_script_passes",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_sparse_runspec_defaults_hash_identically_in_python_and_broker",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[allow_synthetic_override-BROKER_ALLOW_SYNTHETIC_TEST_KEYS=true is forbidden]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_broker_key-copy-and-flip]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_vector_key-copy-and-flip]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_approved_targets-BROKER_APPROVED_TARGETS_JSON must contain at least 1 target]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_keyring_file-is empty]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_approved_targets-BROKER_APPROVED_TARGETS_JSON is required]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_keyring_path-BROKER_SIGNING_KEYS_PATH is required]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_state_path-BROKER_STATE_PATH is required]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[production_fake_mode-fake is forbidden when NODE_ENV=production]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[renamed_synthetic_keyring-Synthetic or test-only signing keyring path]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[state_mount_bypass-BROKER_STATE_REQUIRE_MOUNT=false is forbidden]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[symlinked_state_path-symlink]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[test_only_key_in_railway-copy-and-flip|test-only]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[tmpfs_state_path-ephemeral directory /dev/shm]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[unreadable_keyring_path-Cannot read profile signing keyring]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_dockerfile_pins_base_digest_and_excludes_synthetic_runtime_files",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_01_valid_signed_run_starts_and_all_policy_violations_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_02_run_spec_digest_matches_pydantic",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 26,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/execution/test_execution_r3_remediation.py::test_runtime_image_excludes_vectors_and_playwright_profile_emits_json",
+        "tests/unit/execution/test_execution_r3_remediation.py::test_spi_deadline_and_rest_identity_mismatches_fail_closed_pre_vm",
+        "tests/unit/execution/test_execution_r3_remediation.py::test_spi_provider_handle_with_mismatched_identity_rejected",
+        "tests/unit/execution/test_execution_r3_remediation.py::test_spi_sha256_shard_keys_accepted_without_execution_profile_sha256",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_python_signed_profile_is_verified_by_broker_and_tampering_fails_closed",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_shared_vector_matches_python_and_typescript_broker",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_shared_vector_verifier_script_passes",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_sparse_runspec_defaults_hash_identically_in_python_and_broker",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[allow_synthetic_override-BROKER_ALLOW_SYNTHETIC_TEST_KEYS=true is forbidden]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_broker_key-copy-and-flip]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_vector_key-copy-and-flip]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_approved_targets-BROKER_APPROVED_TARGETS_JSON must contain at least 1 target]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_keyring_file-is empty]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_approved_targets-BROKER_APPROVED_TARGETS_JSON is required]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_keyring_path-BROKER_SIGNING_KEYS_PATH is required]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_state_path-BROKER_STATE_PATH is required]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[production_fake_mode-fake is forbidden when NODE_ENV=production]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[renamed_synthetic_keyring-Synthetic or test-only signing keyring path]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[state_mount_bypass-BROKER_STATE_REQUIRE_MOUNT=false is forbidden]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[symlinked_state_path-symlink]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[test_only_key_in_railway-copy-and-flip|test-only]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[tmpfs_state_path-ephemeral directory /dev/shm]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[unreadable_keyring_path-Cannot read profile signing keyring]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_dockerfile_pins_base_digest_and_excludes_synthetic_runtime_files",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_01_valid_signed_run_starts_and_all_policy_violations_rejected",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_02_run_spec_digest_matches_pydantic"
+      ]
+    },
+    {
+      "at_id": "AT-004-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_spi_sha256_shard_keys_accepted_without_execution_profile_sha256",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_python_signed_profile_is_verified_by_broker_and_tampering_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_shared_vector_matches_python_and_typescript_broker",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_runspec_interop.py::test_sparse_runspec_defaults_hash_identically_in_python_and_broker",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_02_repeated_fresh_vm_runs_are_reproducible",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_02_run_spec_digest_matches_pydantic",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/execution/test_execution_r3_remediation.py::test_spi_sha256_shard_keys_accepted_without_execution_profile_sha256",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_python_signed_profile_is_verified_by_broker_and_tampering_fails_closed",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_shared_vector_matches_python_and_typescript_broker",
+        "tests/unit/execution/test_execution_runspec_interop.py::test_sparse_runspec_defaults_hash_identically_in_python_and_broker",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_02_repeated_fresh_vm_runs_are_reproducible",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_02_run_spec_digest_matches_pydantic"
+      ]
+    },
+    {
+      "at_id": "AT-004-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_runtime_image_excludes_vectors_and_playwright_profile_emits_json",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_spi_deadline_and_rest_identity_mismatches_fail_closed_pre_vm",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[allow_synthetic_override-BROKER_ALLOW_SYNTHETIC_TEST_KEYS=true is forbidden]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_broker_key-copy-and-flip]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_vector_key-copy-and-flip]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_approved_targets-BROKER_APPROVED_TARGETS_JSON must contain at least 1 target]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_keyring_file-is empty]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_approved_targets-BROKER_APPROVED_TARGETS_JSON is required]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_keyring_path-BROKER_SIGNING_KEYS_PATH is required]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_state_path-BROKER_STATE_PATH is required]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[production_fake_mode-fake is forbidden when NODE_ENV=production]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[renamed_synthetic_keyring-Synthetic or test-only signing keyring path]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[state_mount_bypass-BROKER_STATE_REQUIRE_MOUNT=false is forbidden]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[symlinked_state_path-symlink]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[test_only_key_in_railway-copy-and-flip|test-only]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[tmpfs_state_path-ephemeral directory /dev/shm]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[unreadable_keyring_path-Cannot read profile signing keyring]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_dockerfile_pins_base_digest_and_excludes_synthetic_runtime_files",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_security_remediation.py::test_python_hmac_verifier_rejects_malformed_and_tampered_macs",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_03_adversarial_sandbox_denies_forbidden_actions_and_quarantines",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 20,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/execution/test_execution_r3_remediation.py::test_runtime_image_excludes_vectors_and_playwright_profile_emits_json",
+        "tests/unit/execution/test_execution_r3_remediation.py::test_spi_deadline_and_rest_identity_mismatches_fail_closed_pre_vm",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[allow_synthetic_override-BROKER_ALLOW_SYNTHETIC_TEST_KEYS=true is forbidden]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_broker_key-copy-and-flip]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[copy_and_flip_vector_key-copy-and-flip]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_approved_targets-BROKER_APPROVED_TARGETS_JSON must contain at least 1 target]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[empty_keyring_file-is empty]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_approved_targets-BROKER_APPROVED_TARGETS_JSON is required]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_keyring_path-BROKER_SIGNING_KEYS_PATH is required]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[missing_state_path-BROKER_STATE_PATH is required]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[production_fake_mode-fake is forbidden when NODE_ENV=production]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[renamed_synthetic_keyring-Synthetic or test-only signing keyring path]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[state_mount_bypass-BROKER_STATE_REQUIRE_MOUNT=false is forbidden]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[symlinked_state_path-symlink]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[test_only_key_in_railway-copy-and-flip|test-only]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[tmpfs_state_path-ephemeral directory /dev/shm]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_broker_startup_fails_closed_in_railway_mode[unreadable_keyring_path-Cannot read profile signing keyring]",
+        "tests/unit/execution/test_execution_security_remediation.py::test_dockerfile_pins_base_digest_and_excludes_synthetic_runtime_files",
+        "tests/unit/execution/test_execution_security_remediation.py::test_python_hmac_verifier_rejects_malformed_and_tampered_macs",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_03_adversarial_sandbox_denies_forbidden_actions_and_quarantines"
+      ]
+    },
+    {
+      "at_id": "AT-004-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_runtime_image_excludes_vectors_and_playwright_profile_emits_json",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_04_deterministic_sharding_report_merging_and_concurrency",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/execution/test_execution_r3_remediation.py::test_runtime_image_excludes_vectors_and_playwright_profile_emits_json",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_04_deterministic_sharding_report_merging_and_concurrency"
+      ]
+    },
+    {
+      "at_id": "AT-004-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/execution/test_execution_r3_remediation.py::test_hard_restart_with_queued_never_provisioned_shard_allows_attempt_2",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_05_failure_semantics_linked_retries_and_missing_results",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/execution/test_execution_r3_remediation.py::test_hard_restart_with_queued_never_provisioned_shard_allows_attempt_2",
+        "tests/unit/execution/test_execution_spi_acceptance.py::test_at_004_05_failure_semantics_linked_retries_and_missing_results"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 5,
+    "skipped": 0,
+    "total": 5
+  }
+}

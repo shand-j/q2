@@ -1,0 +1,15 @@
+.git
+.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/node_modules
+**/dist
+services/sandbox-broker/Dockerfile.dockerignore
+test-apps
+tests/fixtures/ofs
+test-factory-assets
+*.log
+.env
+.env.*

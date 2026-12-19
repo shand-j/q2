@@ -1,0 +1,121 @@
+{
+  "schema_version": "1.0.0",
+  "profile_id": "k6",
+  "version": "1.0.0",
+  "workload": "k6",
+  "image": "grafana/k6:0.55.0@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "command_template_id": "k6-segment-v1",
+  "command_templates": {
+    "k6-segment-v1": {
+      "cwd": "/qaas/work",
+      "argv": [
+        "k6",
+        "run",
+        "--segment",
+        "${segment_start}:${segment_end}",
+        "--vus",
+        "${vus}",
+        "--summary-export",
+        "${summary_path}",
+        "${script_path}"
+      ],
+      "env": {
+        "K6_WEB_DASHBOARD": "false",
+        "K6_NO_COLOR": "1",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8"
+      }
+    }
+  },
+  "parameters": {
+    "script_path": {
+      "type": "path",
+      "required": true,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$"
+    },
+    "target_url": {
+      "type": "url",
+      "required": true
+    },
+    "segment_start": {
+      "type": "string",
+      "required": false,
+      "pattern": "^[0-9]+/[0-9]+$"
+    },
+    "segment_end": {
+      "type": "string",
+      "required": false,
+      "pattern": "^[0-9]+/[0-9]+$"
+    },
+    "vus": {
+      "type": "integer",
+      "required": false,
+      "default": 10,
+      "min": 1,
+      "max": 50
+    },
+    "summary_path": {
+      "type": "path",
+      "required": false,
+      "default": "/qaas/out/k6-summary.json",
+      "pattern": "^/qaas/out/[A-Za-z0-9_./-]{1,180}\\.json$"
+    }
+  },
+  "resources": {
+    "cpu": 2,
+    "memoryGB": 4,
+    "resource_size": "small"
+  },
+  "timeout_sec": 900,
+  "max_output_bytes": 1048576,
+  "network_policy_ref": "netpol-k6-v1",
+  "network_isolation": "ISOLATED",
+  "allow_private_network": false,
+  "egress_destinations": [
+    {
+      "host": "app.synthetic.internal",
+      "ports": [
+        443
+      ],
+      "purpose": "test_target"
+    }
+  ],
+  "isolation_profile": "railway-sandbox-vm-isolated-v1",
+  "required_evidence": [
+    "result_json",
+    "k6_summary",
+    "stdout_log",
+    "environment_provenance"
+  ],
+  "native_sharding": {
+    "kind": "k6",
+    "max_instances": 4,
+    "max_vus_per_instance": 50,
+    "max_rps_per_instance": 500
+  },
+  "toolchain": {
+    "runtime": "k6",
+    "runtime_version": "0.55.0",
+    "browser_version": null,
+    "driver_version": null,
+    "dependency_lock_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "seed": 42,
+    "synthetic_data_snapshot": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+  },
+  "ceilings": {
+    "browsers": 0,
+    "load_generators": 4,
+    "fuzzers": 0,
+    "targets": 1,
+    "max_vus": 100,
+    "max_rps": 1000
+  },
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "key_id": "qaas-synthetic-hmac-v1",
+    "digest": "sha256:89cafae6751facc4270ed17b3a45bd97a00a5917b333a9a79fc826ecb27f855a",
+    "value": "1f6462be46c47c374a75211eddd825b243c8b853d0b1fecaad4ba19164920500"
+  }
+}
