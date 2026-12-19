@@ -88,7 +88,7 @@ class StormPolicy(ContractModel):
             "repository",
         ],
         ...,
-    ] = ("incident", "deployment", "pull_request", "revision", "failure_signature")
+    ] = ("incident", "deployment", "revision", "failure_signature", "repository")
     window_seconds: float = Field(default=60.0, gt=0.0, le=86400.0)
     max_runs_per_group: JsonInt = Field(default=1, ge=1, le=64)
     max_grouped_events: JsonInt = Field(default=500, ge=1, le=100000)
