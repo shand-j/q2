@@ -206,10 +206,34 @@
         {
           "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb5_pg_run_row_for_update_emitted_before_bundle_check",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[optional-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[optional-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[required-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[required-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 37,
+      "passed": 43,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -249,7 +273,13 @@
         "tests/unit/evidence/test_round4_remediation.py::test_rb4_50_plain_gather_concurrent_finalize_trials[same_media-sql]",
         "tests/unit/evidence/test_round4_remediation.py::test_rb4_deterministic_interleaving_preserves_winner_blob[memory]",
         "tests/unit/evidence/test_round4_remediation.py::test_rb4_deterministic_interleaving_preserves_winner_blob[sql]",
-        "tests/unit/evidence/test_round4_remediation.py::test_rb5_pg_run_row_for_update_emitted_before_bundle_check"
+        "tests/unit/evidence/test_round4_remediation.py::test_rb5_pg_run_row_for_update_emitted_before_bundle_check",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[optional-memory]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[optional-sql]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[required-memory]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_finalize_snapshot_vs_put_lock_order[required-sql]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[memory]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_b1_save_bundle_rejects_stale_verified_snapshot_under_lock[sql]"
       ]
     },
     {
@@ -859,10 +889,34 @@
         {
           "nodeid": "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[sql]",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_concurrent_identical_nullpool_restores_all_converge",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_failed_racer_never_deletes_winner_owned_blobs",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 72,
+      "passed": 78,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -937,7 +991,13 @@
         "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[save_bundle-memory]",
         "tests/unit/evidence/test_round4_remediation.py::test_rb6_late_failure_on_non_fresh_target_preserves_preexisting[save_bundle-sql]",
         "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[memory]",
-        "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[sql]"
+        "tests/unit/evidence/test_round4_remediation.py::test_rb6_rollback_and_blob_cleanup_failures_not_suppressed[sql]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_concurrent_identical_nullpool_restores_all_converge",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium1_failed_racer_never_deletes_winner_owned_blobs",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-memory]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[dir-sql]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-memory]",
+        "tests/unit/evidence/test_round5_remediation.py::test_r4_medium2_default_export_post_finalize_quarantined_roundtrips[tar-sql]"
       ]
     }
   ],
