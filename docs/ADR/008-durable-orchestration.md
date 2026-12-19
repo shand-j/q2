@@ -252,9 +252,14 @@ transitions the run to `CANCELLED` **before** signaling the workflow
   cancelled-before-VM-binding), because PRD-004 marks shards terminal before its
   `finally` teardown and swallows VM `destroy()` network errors with
   `provenance.destroyed=False`. While `provenance.destroyed=False`, the bridge
-  performs a bounded poll (nudging `/execution/reconcile` when reconciling) and
-  otherwise returns retryable `sandbox_destroy_unconfirmed`; command-stop is
-  never accepted as VM-destruction proof. `revoke_credentials` never equates
+  first allows a short grace poll for the broker's in-flight `finally` teardown,
+  then **actively** invokes `POST /execution/reconcile` (PRD-004 R6 per-shard
+  `#destroySandbox` retry) and, for terminal executions still undestroyed,
+  `POST /v1/reconcile` (`include_orphans: true`) in both `destroy_sandbox` and
+  `query_by_identity(SANDBOX_DESTROY)` (used by `reconcile_effect`), polling
+  until `provenance.destroyed=True` or returning retryable
+  `sandbox_destroy_unconfirmed`; command-stop is never accepted as
+  VM-destruction proof. `revoke_credentials` never equates
   `cancellation_requested=True` on a running shard with revocation; it awaits
   terminal state within a bounded window or returns retryable
   `credential_revoke_unconfirmed`.
@@ -447,7 +452,13 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
     `already_absent` proof by cleanup/cancel methods. When
     `execution_profile.sha256` is omitted, `resolve_profile_digest` resolves
     the broker's signed profile digest via `GET /v1/profiles` (cached) so local
-    shard keys, shard IDs, and listed credential handles match the broker.
+    shard keys, shard IDs, and listed credential handles match the broker. If
+    `/v1/profiles` fails or lacks a valid digest for the requested
+    `(profile_id, version)`, `resolve_profile_digest` raises
+    `ProfileResolutionError` (never returning `""`): `provision_shard` fails
+    closed with a classified `ApplicationError` before persisting shard rows,
+    and `_ensure_execution` returns a classified `failed` outcome without
+    dispatching `/execution/start`.
   - **Shard keys, suite digest, and termination confirmation:**
     `compute_suite_digest` (`src/qaas/orchestration/sharding.py`) mirrors PRD-004
     `policy.ts` `computeSuiteDigest` (`canonicalSha256({repository, revision,
@@ -489,9 +500,14 @@ long-lived `OrphanReconcilerWorkflow` (`FR-003-09`):
     when no store is wired) and returns `succeeded` with explicit
     `delivered=False` and `outbound_enabled=False` (it never claims external
     delivery) and deduplicates repeat calls per notification
-    `idempotency_key` before appending. `query_by_identity(NOTIFICATION)` never
-    reconciles from broker execution state: it verifies a persisted `run.notify`
-    audit record or returns `unknown`. Unexpected exceptions from `call()` in
+    `idempotency_key` using exact whitespace-delimited `notify_key=<key>` token
+    matching (`is_notification_audit_for`, with exact legacy `notify:<key>`
+    token support — never prefix substrings, so `PROPOSED_V2` cannot swallow
+    `PROPOSED`). Audit `request_digest` binds `(notification_key, event,
+    run_id, attempt, run_spec_sha256)`. `query_by_identity(NOTIFICATION)` never
+    reconciles from broker execution state or the shared `run.input_digest`: it
+    verifies a persisted `run.notify` row for that exact notification key or
+    returns `unknown`. Unexpected exceptions from `call()` in
     `_run_effect` mark the ledger `FAILED` (retryable `infrastructure_failure`,
     `outcome_unknown=False`) and re-raise the original exception so Temporal
     retries and re-invokes the sink rather than stranding `IN_FLIGHT` rows.
