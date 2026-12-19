@@ -829,7 +829,6 @@ class RealSandboxHandle implements SandboxHandleLike {
             reject(settleErrorFor(terminationKind ?? "kill", String(settleMs)));
           });
         }, settleMs);
-        settleTimer.unref();
       };
 
       const beginTermination = (kind: "timeout" | "abort" | "idle"): void => {
@@ -859,7 +858,6 @@ class RealSandboxHandle implements SandboxHandleLike {
         killTimer = setTimeout(() => {
           void kill("KILL");
         }, graceMs);
-        killTimer.unref();
         const settleWindow = graceMs + sandbox.#client.execSettleTimeoutMs;
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(() => {
@@ -869,7 +867,6 @@ class RealSandboxHandle implements SandboxHandleLike {
             reject(settleErrorFor(kind, String(settleWindow)));
           });
         }, settleWindow);
-        settleTimer.unref();
       };
 
       const onAbort = (): void => {
@@ -887,7 +884,6 @@ class RealSandboxHandle implements SandboxHandleLike {
         if (!idleMs || idleMs <= 0 || settled || terminating) return;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => beginTermination("idle"), idleMs);
-        idleTimer.unref();
       };
 
       options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -903,12 +899,10 @@ class RealSandboxHandle implements SandboxHandleLike {
       startupTimer = setTimeout(() => {
         if (!initSent) beginTermination("timeout");
       }, Math.min(startDeadlineMs, sandbox.#client.execStartTimeoutMs));
-      startupTimer.unref();
       timeoutTimer = setTimeout(() => {
         if (options.timeoutSec === undefined && initSent) return;
         beginTermination("timeout");
       }, startDeadlineMs);
-      timeoutTimer.unref();
       hardDeadlineTimer = setTimeout(() => {
         if (settled) return;
         if (options.timeoutSec === undefined && initSent && !terminating) return;
@@ -924,7 +918,6 @@ class RealSandboxHandle implements SandboxHandleLike {
           );
         });
       }, startDeadlineMs + sandbox.#client.killGraceMs + sandbox.#client.execSettleTimeoutMs + 50);
-      hardDeadlineTimer.unref();
 
       void (async () => {
         try {
@@ -1204,7 +1197,6 @@ class RealSandboxHandle implements SandboxHandleLike {
           }
           reject(new RailwayConnectionError(`Files WebSocket open timed out after ${timeoutMs}ms`));
         }, timeoutMs);
-        timer.unref();
         ws.onopen = () => {
           clearTimeout(timer);
           watch.dispose();
@@ -1241,8 +1233,7 @@ class RealSandboxHandle implements SandboxHandleLike {
           const timer = setTimeout(() => {
             fail(new RailwayConnectionError(`Files RPC ${type} timed out after ${timeoutMs}ms`));
           }, timeoutMs);
-          timer.unref();
-          const onClose = (): void => {
+            const onClose = (): void => {
             fail(new RailwayConnectionError(`Files WebSocket closed during ${type} RPC`));
           };
           const onError = (): void => {
@@ -1312,7 +1303,6 @@ class RealSandboxHandle implements SandboxHandleLike {
         const timer = setTimeout(() => {
           failRead(`File read timed out after ${timeoutMs}ms: ${path}`);
         }, timeoutMs);
-        timer.unref();
         const onClose = (): void => {
           failRead(`Files WebSocket closed while reading ${path}`);
         };
@@ -1428,8 +1418,7 @@ class RealSandboxHandle implements SandboxHandleLike {
           idleTimer = setTimeout(() => {
             fail(new RailwayConnectionError(`File stream idle timeout after ${idleMs}ms: ${path}`));
           }, idleMs);
-          idleTimer.unref();
-        };
+          };
         const fail = (error: unknown): void => {
           if (ended) return;
           ended = true;
