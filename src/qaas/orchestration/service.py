@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
@@ -215,12 +216,26 @@ def build_workflow_input(
     *,
     instance_sandbox_cap: int = 64,
     term_grace_seconds: float = 10.0,
+    provider: EffectProvider | None = None,
 ) -> RunWorkflowInput:
     """Construct deterministic workflow input from a durable run and options."""
     opts = options or RunExecutionOptions()
     ceiling = min(spec.resources.resolved_shard_limit, instance_sandbox_cap)
     shard_count = opts.shard_count or ceiling
     max_concurrent = min(opts.max_concurrent_shards or ceiling, ceiling)
+    execution_timeout = 1800
+    configured_timeout = (
+        getattr(provider, "execution_timeout_seconds", None)
+        if provider is not None
+        else None
+    )
+    if (
+        isinstance(configured_timeout, (int, float))
+        and not isinstance(configured_timeout, bool)
+        and math.isfinite(configured_timeout)
+        and configured_timeout > 0
+    ):
+        execution_timeout = max(1, math.ceil(configured_timeout))
     return RunWorkflowInput(
         instance_id=run.instance_id,
         run_id=run.run_id,
@@ -237,6 +252,7 @@ def build_workflow_input(
         capacity_on_timeout=opts.capacity_on_timeout.value,
         notify_on_complete=opts.notify_on_complete,
         term_grace_seconds=term_grace_seconds,
+        execution_timeout_seconds=execution_timeout,
     )
 
 
@@ -418,6 +434,7 @@ class TemporalOrchestrationService:
                 term_grace_seconds=float(
                     self.instance_config.execution_policy.cancellation.term_grace_seconds
                 ),
+                provider=self.provider,
             )
             await self.workflow_starter.start(inp)
 
@@ -646,6 +663,7 @@ class TemporalOrchestrationService:
             term_grace_seconds=float(
                 self.instance_config.execution_policy.cancellation.term_grace_seconds
             ),
+            provider=self.provider,
         )
         inp.causation_id = causation_id
         await self.workflow_starter.start(inp)

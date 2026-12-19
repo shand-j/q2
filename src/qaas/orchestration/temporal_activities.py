@@ -17,6 +17,7 @@ from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import ErrorClass, RunState, ShardStatus
 from qaas.contracts.models import InstanceConfig, RunSpec
 from qaas.contracts.state_machine import default_state_machine
+from qaas.evidence.errors import EvidenceError
 from qaas.orchestration.budgets import BudgetEnforcer
 from qaas.orchestration.db import OrchestrationStore
 from qaas.orchestration.errors import (
@@ -1408,13 +1409,38 @@ class OrchestrationActivities:
             )
         except (asyncio.CancelledError, TemporalCancelledError):
             raise
-        except Exception as exc:
+        except EvidenceBridgeError as exc:
+            if exc.retryable:
+                raise ApplicationError(
+                    str(exc),
+                    type=exc.error_class.value,
+                    non_retryable=False,
+                ) from None
             logger.warning(
-                "evidence bundle finalize failed run=%s type=%s",
+                "evidence bundle finalize rejected run=%s code=%s",
                 run.run_id,
-                type(exc).__name__,
+                exc.code,
             )
             return None
+        except EvidenceError as exc:
+            if exc.retryable:
+                raise ApplicationError(
+                    f"transient evidence finalize error ({exc.code})",
+                    type=exc.error_class.value,
+                    non_retryable=False,
+                ) from None
+            logger.warning(
+                "evidence bundle finalize rejected run=%s code=%s",
+                run.run_id,
+                exc.code,
+            )
+            return None
+        except Exception as exc:
+            raise ApplicationError(
+                f"evidence bundle finalize failed ({type(exc).__name__})",
+                type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                non_retryable=False,
+            ) from None
 
     @activity.defn(name="orchestration.execute_shard")
     async def execute_shard(
@@ -1920,17 +1946,22 @@ class OrchestrationActivities:
         return run.state.value
 
     async def _transition_nonpass_terminal(
-        self, *, run_id: str, attempt: int, tag: str
+        self, *, run_id: str, attempt: int, tag: str, security: bool = False
     ) -> RunRecord:
         current = await self._load_run(run_id)
         if current.state in TERMINAL_STATES:
             return current
         machine = default_state_machine()
-        candidates = (
+        non_security_candidates = (
             (RunState.FAILED, "temporal"),
             (RunState.REJECTED, "acceptance_service"),
-            (RunState.QUARANTINED, "security_policy"),
+            (RunState.REJECTED, "policy_service"),
             (RunState.CANCELLED, "authenticated_caller"),
+        )
+        candidates = (
+            ((RunState.QUARANTINED, "security_policy"), *non_security_candidates)
+            if security
+            else non_security_candidates
         )
         for to_state, actor in candidates:
             if not machine.evaluate(current.state, to_state, actor).allowed:
@@ -2046,12 +2077,12 @@ class OrchestrationActivities:
     ) -> dict[str, Any]:
         """Finalize artifacts via the ledger and evaluate terminal gate state.
 
-        Always settles the durable run into a terminal state on completion.
-        Active shards are reconciled/cleaned before evaluation and residual
-        active broker shards yield retryable cleanup/finalize outcomes rather
-        than stranding the run in ``EXECUTING``/``EVALUATING``/``PROVISIONING``.
-        ``force_terminal`` is a last-resort non-pass settlement path invoked by
-        the workflow after bounded finalize retries fail.
+        Transient artifact-finalize, transition, and evidence store/S3 failures
+        raise retryable ``ApplicationError`` so Temporal's bounded retry policy
+        retries before the workflow's ``force_terminal`` fallback. Terminal
+        settlement persists a non-pass ``EvidenceBundle`` whenever the evidence
+        recorder is active, and ``all_passed`` is True only on ``PROPOSED`` with
+        every gate genuinely passed.
         """
         run = await self._load_run(run_id)
         recorder = self._deps.evidence_recorder
@@ -2071,9 +2102,20 @@ class OrchestrationActivities:
                     reason="force_finalize_terminal_cleanup",
                 )
                 await self._transition_nonpass_terminal(
-                    run_id=run_id, attempt=attempt, tag="force_finalize_terminal"
+                    run_id=run_id,
+                    attempt=attempt,
+                    tag="force_finalize_terminal",
+                    security=any(
+                        s.classification == ShardStatus.QUARANTINED
+                        for s in attempt_shards
+                    ),
                 )
             final = await self._load_run(run_id)
+            if recorder is not None:
+                settled = await self._terminal_finalize_result(final, attempt)
+                settled["all_passed"] = False
+                return settled
+            self._deps.halted_run_ids.discard(run_id)
             final_shards = [
                 s
                 for s in await self._deps.store.list_shards(self.instance_id, run_id)
@@ -2116,12 +2158,17 @@ class OrchestrationActivities:
                     causation_id=f"{run.causation_id}:shards_terminal:{attempt}",
                     policy_version=run.policy_version,
                 )
+            except (asyncio.CancelledError, TemporalCancelledError):
+                raise
             except Exception as exc:
-                logger.warning(
-                    "finalize EXECUTING->EVALUATING transition deferred run=%s type=%s",
-                    run_id,
-                    type(exc).__name__,
-                )
+                current_after = await self._load_run(run_id)
+                if current_after.state == RunState.EXECUTING:
+                    raise ApplicationError(
+                        "EXECUTING->EVALUATING transition deferred "
+                        f"({type(exc).__name__})",
+                        type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                        non_retryable=False,
+                    ) from None
 
         run = await self._load_run(run_id)
         shards = [
@@ -2150,7 +2197,7 @@ class OrchestrationActivities:
                         identity=identity,
                         shards=[s.model_dump(mode="json") for s in shards],
                     ),
-                    raise_on_failure=False,
+                    raise_on_failure=True,
                     activity_attempt=activity_attempt,
                 )
                 ledger_handle = (
@@ -2158,16 +2205,14 @@ class OrchestrationActivities:
                     if outcome is not None
                     else record.provider_handle
                 )
-                if outcome is not None:
-                    artifact_finalize_ok = outcome.state == "succeeded"
-                else:
-                    artifact_finalize_ok = record.state in (
-                        SideEffectState.SUCCEEDED,
-                        SideEffectState.RECONCILED,
-                    )
+                artifact_finalize_ok = True
             except (asyncio.CancelledError, TemporalCancelledError):
                 raise
             except ApplicationError as exc:
+                if exc.type == "cancelled":
+                    raise
+                if not exc.non_retryable:
+                    raise
                 logger.warning(
                     "ARTIFACT_FINALIZE ledger effect raised run=%s type=%s",
                     run_id,
@@ -2175,12 +2220,11 @@ class OrchestrationActivities:
                 )
                 artifact_finalize_ok = False
             except Exception as exc:
-                logger.warning(
-                    "ARTIFACT_FINALIZE ledger effect error run=%s err=%s",
-                    run_id,
-                    type(exc).__name__,
-                )
-                artifact_finalize_ok = False
+                raise ApplicationError(
+                    f"ARTIFACT_FINALIZE ledger error ({type(exc).__name__})",
+                    type=ErrorClass.INFRASTRUCTURE_FAILURE.value,
+                    non_retryable=False,
+                ) from None
 
         local_all_passed = bool(shards) and all(
             s.classification == ShardStatus.PASSED
@@ -2239,7 +2283,16 @@ class OrchestrationActivities:
         final = await self._load_run(run_id)
         if final.state not in TERMINAL_STATES:
             final = await self._transition_nonpass_terminal(
-                run_id=run_id, attempt=attempt, tag="finalize_gate_fallback"
+                run_id=run_id,
+                attempt=attempt,
+                tag="finalize_gate_fallback",
+                security=any(
+                    s.classification == ShardStatus.QUARANTINED for s in shards
+                )
+                or (
+                    ev_summary is not None
+                    and ev_summary.get("bundle_status") == "quarantined"
+                ),
             )
         if final.state != RunState.PROPOSED:
             for shard in shards:
@@ -2264,19 +2317,29 @@ class OrchestrationActivities:
                 if s.attempt == attempt
             ]
 
+        if final.state in TERMINAL_STATES:
+            self._deps.halted_run_ids.discard(run_id)
+        gate_passed = bool(
+            final.state == RunState.PROPOSED
+            and can_propose
+            and local_all_passed
+            and artifact_finalize_ok
+            and not current.cancel_requested
+            and not current.dormant
+        )
         if recorder is None:
             return {
                 "state": final.state.value,
                 "run_id": run_id,
                 "evidence_id": ledger_handle,
-                "all_passed": local_all_passed,
+                "all_passed": gate_passed,
                 "shards": [s.model_dump(mode="json") for s in shards],
             }
         result = {
             "state": final.state.value,
             "run_id": run_id,
             "evidence_id": (ev_summary.get("evidence_id") if ev_summary else None),
-            "all_passed": bool(final.state == RunState.PROPOSED and can_propose),
+            "all_passed": bool(gate_passed and evidence_gate_ok),
             "shards": [s.model_dump(mode="json") for s in shards],
         }
         if ev_summary is not None:
@@ -2295,6 +2358,11 @@ class OrchestrationActivities:
         started_shards: int | None = None,
     ) -> dict[str, Any]:
         """Stop queued shards, TERM/KILL active work, revoke creds, keep evidence."""
+        if len(self._deps.halted_run_ids) >= 4096:
+            for candidate in list(self._deps.halted_run_ids):
+                existing = await self._deps.store.get_run(self.instance_id, candidate)
+                if existing is None or existing.state in TERMINAL_STATES:
+                    self._deps.halted_run_ids.discard(candidate)
         self._deps.halted_run_ids.add(run_id)
         summary = await self._deps.reconciler.cancel_run(
             instance_id=self.instance_id,

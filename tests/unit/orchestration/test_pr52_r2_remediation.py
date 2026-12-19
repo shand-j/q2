@@ -799,14 +799,24 @@ async def test_b2_temporal_retries_transient_artifact_finalize(
     result, handle = await _run_temporal_workflow(temporal_env, rig.service, spec, tq)
     assert result["state"] == RunState.PROPOSED.value, result
     assert result["all_passed"] is True
-    assert rig.provider.artifact_finalize_calls == 2
     history = await handle.fetch_history()
-    scheduled = [
-        e.activity_task_scheduled_event_attributes.activity_type.name
+    fin_scheduled_ids = {
+        e.event_id
         for e in history.events
         if e.HasField("activity_task_scheduled_event_attributes")
+        and e.activity_task_scheduled_event_attributes.activity_type.name
+        == "orchestration.finalize_run"
+    }
+    assert len(fin_scheduled_ids) == 1
+    started_attempts = [
+        e
+        for e in history.events
+        if e.HasField("activity_task_started_event_attributes")
+        and e.activity_task_started_event_attributes.scheduled_event_id
+        in fin_scheduled_ids
     ]
-    assert scheduled.count("orchestration.finalize_run") == 2
+    assert len(started_attempts) == 1
+    assert started_attempts[0].activity_task_started_event_attributes.attempt == 2
 
 
 async def test_b2_temporal_retries_transient_evidence_finalize(
@@ -836,6 +846,11 @@ async def test_b2_temporal_retries_transient_evidence_finalize(
         instance_config=instance_config,
         store=store,
         provider=provider,
+    )
+    service.profile_options["deterministic-unit"] = RunExecutionOptions(
+        shard_count=1,
+        max_concurrent_shards=1,
+        notify_on_complete=False,
     )
     ev_service = EvidenceService(
         InMemoryEvidenceStore(),
@@ -1154,29 +1169,31 @@ async def test_n6_force_terminal_from_requested_not_tagged_security_signal(
     await service.start(StartRequest.model_validate(make_start_payload(spec)))
     result = await service.activities.finalize_run(run_id, 1, True)
     assert result["state"] == RunState.REJECTED.value
-    audits = await rig.store.list_audits(service.instance_id, run_id)
-    transitions = [a for a in audits if a.action.startswith("run.transition")]
+    transitions = await rig.store.list_transitions(service.instance_id, run_id)
     assert transitions
-    assert transitions[-1].actor != "security_policy"
+    assert transitions[-1].to_state == RunState.REJECTED
+    assert transitions[-1].actor == "policy_service"
+    assert transitions[-1].guard == "policy_denied_or_invalid"
 
 
 async def test_n7_evidence_runtime_aclose_is_idempotent(
-    instance_config: Any,
+    instance_config: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
-    engine = __import__(
-        "qaas.orchestration.db", fromlist=["build_async_engine"]
-    ).build_async_engine(make_url("sqlite+aiosqlite:///:memory:"))
+    from qaas.orchestration.db import build_async_engine
+
+    engine = build_async_engine(make_url("sqlite+aiosqlite:///:memory:"))
     dispose_calls = 0
-    original_dispose = engine.dispose
+    original_dispose = AsyncEngine.dispose
 
-    async def _counting_dispose() -> None:
+    async def _counting_dispose(self: AsyncEngine) -> None:
         nonlocal dispose_calls
         dispose_calls += 1
-        await original_dispose()
+        await original_dispose(self)
 
-    engine.dispose = _counting_dispose  # type: ignore[method-assign]
+    monkeypatch.setattr(AsyncEngine, "dispose", _counting_dispose)
     rt = EvidenceRuntime(
         service=None,  # type: ignore[arg-type]
         recorder=None,  # type: ignore[arg-type]

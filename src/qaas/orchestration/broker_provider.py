@@ -2205,6 +2205,17 @@ class HttpBrokerEffectProvider:
         """Bind broker-managed destination-scoped credentials to the shard."""
         try:
             execution_id, status, _ = await self._resolve_execution(identity)
+            if (
+                execution_id is not None
+                and status is not None
+                and status.state in ("failed", "cancelled")
+            ):
+                shards = await self._get_shards(execution_id)
+                own_shard = self._find_shard(shards, identity, shard_id)
+                if own_shard is None or own_shard.terminal:
+                    return self._shard_test_outcome(
+                        execution_id, own_shard, shard_id=shard_id
+                    )
         except _BrokerCallError as exc:
             return exc.outcome
         if execution_id is None or status is None:
@@ -2216,8 +2227,6 @@ class HttpBrokerEffectProvider:
             )
         if status.state == "unknown":
             return self._unknown(execution_id)
-        if status.state in ("failed", "cancelled"):
-            return self._operation_error_outcome(status, execution_id)
         cred_id = deterministic_id(
             "credential",
             identity.instance_id,
@@ -2267,12 +2276,16 @@ class HttpBrokerEffectProvider:
                 )
             if status.state == "unknown":
                 return self._unknown(execution_id)
-            if status.state in ("failed", "cancelled"):
-                return self._operation_error_outcome(status, execution_id)
             shards = await self._get_shards(execution_id)
+            shard = self._find_shard(shards, identity)
+            if status.state in ("failed", "cancelled") and (
+                shard is None or shard.terminal
+            ):
+                return self._shard_test_outcome(
+                    execution_id, shard, shard_id=identity.shard_id
+                )
         except _BrokerCallError as exc:
             return exc.outcome
-        shard = self._find_shard(shards, identity)
         partial_refs = await self._partial_evidence_refs(
             execution_id, shard.shard_key if shard else None
         )

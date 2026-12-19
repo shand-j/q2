@@ -118,8 +118,10 @@ class SyntheticStagedBroker:
                 if "cancelled" in outcomes
                 else "failed"
             )
-            record["complete"] = record["outcome"] == "passed" and all(
-                not s["attempts"][-1]["missing_evidence"] for s in shards
+            record["complete"] = all(
+                not s["attempts"][-1]["missing_evidence"]
+                and s["attempts"][-1]["outcome"] not in (None, "unknown")
+                for s in shards
             )
         else:
             record["state"] = (

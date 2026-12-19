@@ -17,7 +17,11 @@ from typing import Any, cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    WorkflowAlreadyStartedError,
+)
 
 _TERMINAL_STATE_VALUES = frozenset(
     {"PROPOSED", "REJECTED", "FAILED", "CANCELLED", "QUARANTINED"}
@@ -203,6 +207,15 @@ class DeterministicRunWorkflow:
             self._started_shards += 1
             try:
                 await self._run_shard(inp, ordinal)
+            except ActivityError as exc:
+                cause = exc.cause
+                if (
+                    isinstance(cause, ApplicationError)
+                    and cause.non_retryable
+                    and cause.type != "cancelled"
+                ):
+                    self._halt_shards = True
+                raise
             except ApplicationError as exc:
                 if exc.non_retryable and exc.type != "cancelled":
                     self._halt_shards = True
@@ -262,15 +275,15 @@ class DeterministicRunWorkflow:
                 for idx in range(workers)
             ],
         )
-        done, _pending = await workflow.wait(
+        await workflow.wait(
             list(self._pool.tasks),
             return_when=asyncio.FIRST_EXCEPTION,
         )
         if self._is_cancelled():
             return await self._cancel_cleanup(inp)
         errors: list[BaseException] = []
-        for task in done:
-            if task.cancelled():
+        for task in self._pool.tasks:
+            if not task.done() or task.cancelled():
                 continue
             task_exc = task.exception()
             if task_exc is not None:
