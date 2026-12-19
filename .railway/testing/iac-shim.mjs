@@ -14,6 +14,12 @@ export function preserve() {
   return { $preserve: true };
 }
 
+export function ref(resource, output) {
+  const type = resource.type ?? resource.kind ?? "resource";
+  const address = resource.address ?? `${type}.${resource.name}`;
+  return { $ref: `${address}.${output}` };
+}
+
 function variableRef(prefix, name) {
   return new Proxy(
     {},
@@ -46,7 +52,14 @@ export function postgres(name, config = {}) {
 }
 
 export function bucket(name, config = {}) {
-  return { kind: "bucket", name, region: config.region ?? "iad", config };
+  return {
+    kind: "bucket",
+    type: "bucket",
+    address: `bucket.${name}`,
+    name,
+    region: config.region ?? "iad",
+    config,
+  };
 }
 
 export function volume(name, config = {}) {

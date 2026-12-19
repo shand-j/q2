@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Collection
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,6 +19,12 @@ from qaas.deployment.models import (
     PreflightCheck,
     PreflightReport,
     RenderedInstance,
+)
+from qaas.deployment.render import (
+    BROKER_TARGET_ALLOWED_KEYS,
+    BROKER_TARGET_MAX_PORTS,
+    BROKER_TARGET_MAX_TARGETS,
+    is_valid_broker_approved_host,
 )
 from qaas.deployment.secrets import validate_secret_ref
 
@@ -282,6 +289,7 @@ def run_preflight(
     _check_destinations(rendered, backend, foreign, record)
     _check_secret_ownership(rendered, foreign, record)
     _check_internal_topology(rendered, record)
+    _check_runtime_env_contract(rendered, record)
 
     inference = check_inference_health(rendered, backend)
     record(
@@ -521,6 +529,126 @@ def _check_internal_topology(rendered: RenderedInstance, record: _Recorder) -> N
         "OpenTelemetry export uses private instance-local collector",
         "OpenTelemetry export must use private collector endpoint",
         path="$.blueprint.otel",
+    )
+
+
+def _valid_approved_targets_payload(raw: str) -> bool:
+    try:
+        parsed: Any = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    if not isinstance(parsed, list) or not (
+        1 <= len(parsed) <= BROKER_TARGET_MAX_TARGETS
+    ):
+        return False
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            return False
+        if any(key not in BROKER_TARGET_ALLOWED_KEYS for key in entry):
+            return False
+        if not is_valid_broker_approved_host(entry.get("host")):
+            return False
+        ports = entry.get("ports", [443])
+        if (
+            not isinstance(ports, list)
+            or not (1 <= len(ports) <= BROKER_TARGET_MAX_PORTS)
+            or any(
+                isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 65535
+                for p in ports
+            )
+        ):
+            return False
+        for flag in ("allow_load", "allow_security", "allow_private_network"):
+            if flag in entry and not isinstance(entry[flag], bool):
+                return False
+    return True
+
+
+def _is_railway_ref(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith("railway-ref://")
+
+
+def _json_object_or_none(raw: str | None) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    try:
+        parsed: Any = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _check_runtime_env_contract(rendered: RenderedInstance, record: _Recorder) -> None:
+    env = rendered.service_env
+    control_env = env.get("control-api", {})
+    worker_env = env.get("workflow-worker", {})
+    broker_env = env.get("sandbox-broker", {})
+
+    broker_targets_raw = broker_env.get("BROKER_APPROVED_TARGETS_JSON", "")
+    record(
+        "broker.approved_targets",
+        "network_policy",
+        _valid_approved_targets_payload(broker_targets_raw),
+        "strict broker approved targets contain 1..64 non-private DNS targets",
+        "broker approved targets missing, empty, or invalid for strict parser",
+        path="$.blueprint.services.sandbox-broker.env.BROKER_APPROVED_TARGETS_JSON",
+    )
+
+    control_ic = _json_object_or_none(control_env.get("QAAS_INSTANCE_CONFIG_JSON"))
+    worker_ic = _json_object_or_none(worker_env.get("QAAS_INSTANCE_CONFIG_JSON"))
+    instance_config_ok = (
+        control_ic is not None
+        and worker_ic is not None
+        and control_ic == worker_ic
+        and control_ic.get("instance_id") == rendered.instance_id
+        and control_env.get("QAAS_INSTANCE_ID") == rendered.instance_id
+        and worker_env.get("QAAS_INSTANCE_ID") == rendered.instance_id
+        and bool(control_env.get("BROKER_BASE_URL"))
+        and bool(worker_env.get("BROKER_BASE_URL"))
+        and control_env.get("AGENT_AUTHORING") == "false"
+        and worker_env.get("AGENT_AUTHORING") == "false"
+        and all(
+            "BROKER_TOKEN" not in e and "QAAS_BROKER_TOKEN" not in e
+            for e in (control_env, worker_env)
+        )
+    )
+    record(
+        "runtime.instance_config",
+        "runtime",
+        instance_config_ok,
+        "API and worker share matching InstanceConfig JSON and broker base URL",
+        "API/worker InstanceConfig JSON, instance ID, or broker URL misconfigured",
+        path="$.blueprint.services",
+    )
+
+    s3_pairs = (
+        ("RAILWAY_BUCKET_NAME", "AWS_S3_BUCKET"),
+        ("RAILWAY_BUCKET_ENDPOINT", "AWS_ENDPOINT_URL"),
+        ("RAILWAY_BUCKET_REGION", "AWS_DEFAULT_REGION"),
+        ("RAILWAY_BUCKET_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"),
+        ("RAILWAY_BUCKET_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"),
+    )
+    s3_ok = control_env.get("QAAS_EVIDENCE_MODE") == "required" and (
+        worker_env.get("QAAS_EVIDENCE_MODE") == "required"
+    )
+    for control in (control_env, worker_env):
+        s3_ok = s3_ok and all(
+            _is_railway_ref(control.get(a))
+            and control.get(a) == control.get(b)
+            and control.get(a) == control_env.get(a)
+            for a, b in s3_pairs
+        )
+    export_root_ok = (
+        control_env.get("QAAS_EXPORT_ROOT") == "/evidence-exports"
+        and "QAAS_EXPORT_ROOT" not in worker_env
+    )
+    record(
+        "evidence.s3_config",
+        "artifact",
+        s3_ok and export_root_ok,
+        "S3 evidence bucket refs consistent and export root confined to control-api",
+        "evidence mode, S3 bucket references, or export root confinement misconfigured",
+        path="$.blueprint.services",
     )
 
 
