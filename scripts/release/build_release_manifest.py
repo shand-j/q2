@@ -138,6 +138,11 @@ def resolve_evidence_input(raw: Path, flag: str, repo_root: Path) -> tuple[Path,
     Returns ``(resolved_path, repo_relative_posix_path)`` and raises
     ``ValueError`` if the input (or its symlink target) escapes ``repo_root``.
     """
+    if "\x00" in str(raw):
+        raise ValueError(
+            f"{flag} evidence path must not contain embedded NUL bytes, "
+            f"got {str(raw)!r}"
+        )
     root = repo_root.resolve()
     candidate = raw if raw.is_absolute() else root / raw
     resolved = candidate.resolve()
@@ -731,7 +736,7 @@ def describe_signature(manifest: Any) -> str:
         or attestations.get("release_signature") != BLOCKED_SIGNATURE_ATTESTATION
     ):
         return (
-            "unsigned (unattested: safety_attestations.release_signature must be "
+            "invalid (unattested: safety_attestations.release_signature must be "
             f"{BLOCKED_SIGNATURE_ATTESTATION!r})"
         )
     return "unsigned (blocked: no release key provisioned)"

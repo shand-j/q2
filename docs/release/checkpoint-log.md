@@ -1,10 +1,10 @@
 # Railway-First M0/M1 Checkpoint Log (`shand-j/q2`)
 
 Repository: `https://github.com/shand-j/q2`  
-Current `origin/main`: `037bdff` (PR [#18](https://github.com/shand-j/q2/pull/18) Lark collaboration merged 2026-12-17T12:34:57Z, on top of PR [#32](https://github.com/shand-j/q2/pull/32) sandbox-broker CI tests and PR [#39](https://github.com/shand-j/q2/pull/39) deployment rollback flag-guard merged 2026-12-17, and PR #27 PRD-002 Railway IaC `7194721` merged 2026-12-16)  
-Integration branch: `delivery/m1-lead-integration`  
-Coordination issue: [#25 — Scale cloud delivery to parallel specialist agents](https://github.com/shand-j/q2/issues/25)  
-Completed M0 issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2) (`Done`)
+Current `origin/main`: `6ba3013` (PR [#52](https://github.com/shand-j/q2/pull/52) M1 evidence runtime wiring, broker handoff, and `/v1/evidence` API mount merged 2026-12-19T11:37:11Z, completing M1 Integration Wave 1 code on top of PRs #28 `b22a821`, #29 `9b40874`, #41 `a114543`, #43 `0a2d601`, #45 `5467dc6`, #46 `33c12b0`, #49 `7c6b30c`, #50 `5c912cc`, and #51 `d4dc1f9`; see the 2026-12-19 checkpoint below)  
+Coordination issue: [#25 — Scale cloud delivery to parallel specialist agents](https://github.com/shand-j/q2/issues/25) · Review policy: [#40](https://github.com/shand-j/q2/issues/40) (Copilot retired)  
+Completed M0 issue: [#2 — PRD-001 Foundation, Contracts, and Adapter Boundaries](https://github.com/shand-j/q2/issues/2) (`Done`)  
+Open M1 issues (merged code, **not `Done`** pending live gates): [#3](https://github.com/shand-j/q2/issues/3), [#4](https://github.com/shand-j/q2/issues/4), [#5](https://github.com/shand-j/q2/issues/5), [#6](https://github.com/shand-j/q2/issues/6) (`In progress`), [#16](https://github.com/shand-j/q2/issues/16) (`Ready`)
 
 > All work in `shand-j/q2` starts from clean `origin/main` worktrees. No git history is imported from `/root/q-agent`; reviewed candidate paths at `52581ff` are salvaged selectively and remediated per `docs/release/recovery-audit.md`. Authors never approve or merge their own PRs.
 
@@ -142,3 +142,45 @@ Delivery tracking docs (`m1-readiness.md`, `prd-issue-map.json`, `backlog-valida
 1. **No `RAILWAY_TOKEN` in sandbox:** Live `SPIKE-01..12` exit `20` (`BLOCKED_MISSING_RAILWAY_CREDENTIALS`); AT-002/003/004/005 live gates, rehearsals, and M1 sign-off blocked. No live Railway evidence exists or is claimed. Protected `coglabs` website untouched.
 2. **Review gate set per issue #40:** every merge requires independent developer peer review + independent QA/security review + Technical Lead review of the exact head + green required checks + explicit disposition of every finding, with fresh re-review after any material head change.
 3. **Open PRs held on fixes, reviews, or live gates:** #24 (`7da8b2cd`, CI green; QA REQUEST CHANGES at 2026-12-17T12:36Z — F1/F2/F3 + B6b remediation in progress), #23 (`716a5106`, QA-approved at `716a510`; `CONFLICTING` against `main`; held on conflict resolution + live Lark group scope/secret gates + app publish, then Lead + peer review per #40), #29 (`17fe2345`, CI green, QA + Lead approved; held on PRD-003 #4 with no merged PR, live spike #16 / missing scoped `RAILWAY_TOKEN`, #40 exact-head peer review; hardening #35/#36 open), #28 (`460aeb71`, CI green, QA + Lead approved; held on PRD-003 #4, PRD-002 buckets, live spike #16 / `RAILWAY_TOKEN`, #40 exact-head peer review; hardening #37 open), #31 (`a18f18fe`, CI green; fresh peer + QA reviews in progress), #38 (`5e8c12b1`, CI green; author remediation of QA REQUEST CHANGES in progress; no exact-head approvals yet), and #33 (this integration PR; under remediation, not approved). Merged 2026-12-17: #32 (`37c6852`), #39 (`fda5c47`), #18 (`037bdff`). Merged code is not marked `Done` without live qualification.
+
+---
+
+## M1 Integration Wave 1 Merge & Post-Wave Cleanup Checkpoint (2026-12-19 UTC)
+
+Recorded on branch `chore/m1-post-wave-cleanup` (base `origin/main` `6ba301383e6e027f99908f89b26f7cc634fd82f5`). This entry supersedes the 2026-12-16/17 PR-state and blocker snapshots above; those earlier sections remain as historical records. Full gate tracking lives in `docs/release/m1-readiness.md`.
+
+### Merged Wave 1 / Evidence-Hygiene PRs (live GitHub verified)
+
+| PR | Merge commit | Exact head SHA | Merged at (UTC) | Scope & verified evidence |
+|---|---|---|---|---|
+| [#41](https://github.com/shand-j/q2/pull/41) | `a11454360edb74cba765aacf2bd0bd2fe52bcabd` | `ea3613e3bad54738cd9edd944571d430c81bad2f` | 2026-12-18T12:03:44Z | PRD-003 durable Temporal orchestration and side-effect ownership |
+| [#43](https://github.com/shand-j/q2/pull/43) | `0a2d60119b555d8c4ce26798de027a6f3dd54b71` | `84c149de86f79c37bf1bfd2a748c76553b31c6c1` | 2026-12-18T12:16:00Z | `aiosqlite` dev extra + `uv.lock`, scoped `at-002-report.json` (`AT-002-01..04` only), fail-closed `incomplete` partial-skip aggregation, manifest R1–R3 guards (#42) |
+| [#29](https://github.com/shand-j/q2/pull/29) | `9b408743ac09132f0ac72bcaecfaf06461091b61` | `a978072905ceb781bb3e672a37a5837f8ae9cf10` | 2026-12-19T01:18:30Z | PRD-004 Railway Sandbox broker with fail-closed trust and durable state |
+| [#45](https://github.com/shand-j/q2/pull/45) | `5467dc6c38fd456d4e70951cf4a15c092ce389c1` | `c8fd5b8c867db91b024452465b88916877ddb026` | 2026-12-19T01:20:46Z | PRD-003 integration shims, 1-based shards, and PRD-004 HTTP bridge |
+| [#28](https://github.com/shand-j/q2/pull/28) | `b22a821eef64ed2ed745f3b3eab5d5a442a35025` | `d1d68ce840b8201ba1da8fddfe5cbb1943dea7f1` | 2026-12-19T03:01:44Z | PRD-005 evidence bundles, artifact storage, and run history preparation |
+| [#46](https://github.com/shand-j/q2/pull/46) | `33c12b0ac90ed227914816cda56b7ae0875476e2` | `fdc3afcd815a10f15dc5db08ffd578692d36581c` | 2026-12-18T23:57:20Z | Live Railway spike `SPIKE-01..12` **12/12 passed** in `coglabs/q-agent-validation` (canonical run `1b839d63`: 133/133 assertions, `orphans: []`; private-target run `59be55c2`: 134/134; 463/463 sandboxes `DESTROYED`; peer R5 + live QA R5 + Lead APPROVE) |
+| [#49](https://github.com/shand-j/q2/pull/49) | `7c6b30cb683477fb304ffee2b68b0f87ddacf626` | `a26fefc29c10a0e9be3f19ff2024665641c416c1` | 2026-12-19T11:03:01Z | `0003_evidence` Alembic migration + hardened migration runner (peer R2 + QA R1 + Lead APPROVE) |
+| [#50](https://github.com/shand-j/q2/pull/50) | `5c912ccb1acb978be436fa57978ce8f5ae39a99b` | `57c29790efc4cf70166a723bf5a627f7d67c77c9` | 2026-12-19T11:16:17Z | Railway IaC runtime env, broker config, `volume.control-evidence-export` (`exportVolumeSizeMb` default `1024`), service Dockerfiles (peer R2 + QA R1 + Lead APPROVE) |
+| [#51](https://github.com/shand-j/q2/pull/51) | `d4dc1f95a32cff2929cb751ced262dfd671af317` | `467fbca02185a730de330c625d175f22166f0578` | 2026-12-19T11:17:15Z | Broker live project-token auth, egress counter telemetry, durable artifact staging; live broker QA on `coglabs/q-agent-validation`: `broker_left_running_orphans_count: 0`, 473/473 sandboxes `DESTROYED`, 0 secret leaks (peer R1 + live QA R2 + Lead APPROVE) |
+| [#52](https://github.com/shand-j/q2/pull/52) | `6ba301383e6e027f99908f89b26f7cc634fd82f5` | `be7ac40aa1108016a665bf49c3511e0fd347a624` | 2026-12-19T11:37:11Z | M1 evidence runtime wiring, broker handoff, `/v1/evidence` API mount, `egress_denials == 0` gate; independent combined-tree verification **PASS** (`1497 passed / 0 failed / 0 skipped`, 87.03% cov, broker 184/184, 24/24 AT parity, all 5 committed `at-001..005` byte-identical) |
+
+Also merged since the previous checkpoint: #24 (`4e956d9`), #31 (`3f6b67e`), #33 (`3e3c25f`), and #38 (`1946406`). The only remaining open PR in `shand-j/q2` is #23 (`ops/lark-event-router` at `e7660f48`), held on external live Lark credentials/scopes, single-listener topology choice, and #48 pre-live hardening (Copilot retired per #40).
+
+### Post-Wave Cleanup on `chore/m1-post-wave-cleanup`
+
+- **`src/qaas/deployment/plan.py` residuals (from `wave5-integration-followups.json` / PR #50 disclosure):**
+  - `desired_resource_config` no longer emits an HTTP `healthcheck` for `workflow-worker` (no HTTP server) or `temporal-server`, matching `railway.ts`; `control-api`, `sandbox-broker`, `temporal-ui`, and `otel-collector` keep `/healthz`.
+  - `volume.control-evidence-export` `size_mb` now maps to `cfg.export_volume_size_mb` (default `1024`, matching PR #50 IaC) instead of `postgres_volume_size_mb`; `volume.broker-state` maps to `broker_volume_size_mb` and `volume.postgres` stays on `postgres_volume_size_mb`.
+  - Regression tests in `tests/unit/deployment/test_render_runtime_readiness.py` verify desired-config parity with `rendered.graph`, apply round-trip `spec_digest` stability, deterministic `NO_OP` re-plan, and destructive `REPLACE` on export-volume shrink.
+- **Issue #42 closeout status (`Refs #42`, not `Closes #42`):**
+  1. **`aiosqlite` dev-extra / CI lane:** **Resolved.** `aiosqlite>=0.21,<1` was locked in `dev` by PR #43; this cleanup replaces the remaining `pytest.importorskip("aiosqlite")` in `tests/unit/orchestration/test_review_regressions.py` and `tests/unit/orchestration/test_unit_components.py` with hard `import aiosqlite` plus a live `aiosqlite.Connection` driver assertion. Full pytest runs with **0 skipped**.
+  2. **Scoped `docs/release/at-002-report.json`:** **Resolved on `main` (PR #43).** Contains only `AT-002-01..04` and is byte-identical on this branch.
+  3. **Manifest R1–R3 fail-closed polish:** **Resolved.** R1 (`status: []`/`{}` unhashable in evidence sections, gates, and attached AT reports → clean `[FAIL]` / exit 1) and R2 (`_resolve_recorded_path` embedded NUL → clean `[FAIL]` / exit 1) guards and regression tests were already merged in PR #43 (`84c149d`) and re-verified here; this cleanup adds an explicit build-time NUL check (`FATAL:` / exit 2) and fixes R3 so an absent/invalid `safety_attestations.release_signature` prints `Signature: invalid (unattested: ...)` instead of `Signature: unsigned (unattested: ...)` above `CHECK FAILED`.
+  4. **Partial-skip `derive_status`:** **Resolved on `main` (PR #43).** Partially skipped ATs derive `incomplete`, populate `incomplete_required_at_ids` and `summary.incomplete`, exit 1, and are rejected as passing release evidence by `build_release_manifest.py`.
+  5. **Sync M1 tracking docs:** **Resolved by this cleanup.** `delivery/prd-issue-map.json`, `docs/release/m1-readiness.md`, and this checkpoint log are synced to `6ba3013`; `delivery/backlog-validation.json` regenerated via `validate_backlog.py --offline` (**9 passed / 0 failed / 5 skipped**).
+  - **Why #42 is not closed by the author:** per instructions the author does not close #42; the Lead can close #42 after reviewing this PR. Project 5 live field verification/mutation remains externally gated on `read:project` + `gh >= 2.33`.
+
+### Honest Project 5 / Live Qualification Posture
+
+- `project_status` in `delivery/prd-issue-map.json` preserves the last verified live Project 5 values: `#2` `Done`; `#3`, `#4`, `#5`, `#6` `In progress`; `#16` `Ready`; `#7`–`#15` `Todo`. None of `#3`, `#4`, `#5`, `#6`, or `#16` is marked `Done` while managed Railway PostgreSQL/S3 live qualification, Project 5 scope (`read:project` + `gh >= 2.33`), and final M1 live rehearsals remain open.
+- **Live PostgreSQL 15 sandbox qualification on `6ba3013`:** running at sync time per `post-merge-live-pg-plan.md`. `/var/lib/q2/lead/evidence/live-pg-sandbox-qualification.json` did **not** exist when this checkpoint was written; no result is claimed here.

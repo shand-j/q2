@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import aiosqlite
 import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
@@ -336,8 +337,10 @@ async def test_concurrent_conflicting_starts_persist_exactly_one_run(rig: Any) -
 async def test_real_sqlite_sqlalchemy_store_concurrency_and_rollback(
     rig: Any, tmp_path: Path
 ) -> None:
-    pytest.importorskip("aiosqlite")
     engine = build_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'qaas_app.sqlite'}")
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert isinstance(raw.driver_connection, aiosqlite.Connection)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     store = SqlAlchemyOrchestrationStore(build_session_factory(engine))

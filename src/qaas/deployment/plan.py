@@ -55,16 +55,18 @@ def desired_resource_config(
         }.get(name)
         if image_key is None:
             return None
-        return {
+        service_cfg: dict[str, Any] = {
             "image": getattr(cfg, image_key),
             "env": rendered.service_env.get(name, {}),
-            "healthcheck": "/healthz" if name != "temporal-server" else None,
             "preDeploy": (
                 ["python -m qaas.deployment.migrations"]
                 if name == "control-api"
                 else []
             ),
         }
+        if name not in {"workflow-worker", "temporal-server"}:
+            service_cfg["healthcheck"] = "/healthz"
+        return service_cfg
     if address == "database.postgres":
         return {
             "region": cfg.region,
@@ -81,11 +83,10 @@ def desired_resource_config(
     if address == "bucket.artifacts":
         return {"region": cfg.bucket_region}
     if kind == "volume":
-        size = (
-            cfg.broker_volume_size_mb
-            if name == "broker-state"
-            else cfg.postgres_volume_size_mb
-        )
+        size = {
+            "broker-state": cfg.broker_volume_size_mb,
+            "control-evidence-export": cfg.export_volume_size_mb,
+        }.get(name, cfg.postgres_volume_size_mb)
         return {"region": cfg.region, "size_mb": size}
     if kind in {"domain", "variable", "token", "schedule", "identity"}:
         return {"name": spec.name, "parent": spec.parent, "public": spec.public}

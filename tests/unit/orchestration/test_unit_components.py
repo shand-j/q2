@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import aiosqlite
 import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
@@ -106,8 +107,10 @@ async def test_postgresql_ddl_and_sqlalchemy_store_crud(tmp_path: Path) -> None:
     assert build_session_factory(pg_engine) is not None
     await pg_engine.dispose()
 
-    pytest.importorskip("aiosqlite")
     engine = build_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'crud.sqlite'}")
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert isinstance(raw.driver_connection, aiosqlite.Connection)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     store = SqlAlchemyOrchestrationStore(build_session_factory(engine))

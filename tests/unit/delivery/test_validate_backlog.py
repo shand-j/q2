@@ -312,7 +312,7 @@ def test_live_verifies_prd004_and_prd005_pull_requests(
         for e in mapping["prds"]
         if e["prd_id"] in ("PRD-004", "PRD-005")
     }
-    assert prs_by_prd == {"PRD-004": [29], "PRD-005": [28]}
+    assert prs_by_prd == {"PRD-004": [29, 51, 52], "PRD-005": [28, 49, 52]}
 
     seen_prs: list[int] = []
     base_fake = _fake_live_run_gh(mapping)
@@ -329,17 +329,30 @@ def test_live_verifies_prd004_and_prd005_pull_requests(
     )
     by_name = {c["name"]: c for c in v.checks}
     assert by_name["github_issues_live"]["status"] == "pass"
-    assert seen_prs == [20, 27, 29, 28, 19]
+    expected_seen = [
+        pr["number"]
+        for e in [*mapping["prds"], *mapping["tracking_items"]]
+        for pr in (e.get("development") or {}).get("pull_requests", [])
+    ]
+    assert seen_prs == expected_seen
+    assert 29 in seen_prs and 28 in seen_prs
 
-    monkeypatch.setattr(
-        validator,
-        "run_gh",
-        _fake_live_run_gh(mapping, pr_overrides={29: {"headRefName": "wrong-branch"}}),
-    )
-    v_drift = validator.Validator()
-    validator.check_live_github(
-        v_drift, "shand-j/q2", 5, "shand-j", mapping, _context(validator, mapping)
-    )
-    issues_check = next(c for c in v_drift.checks if c["name"] == "github_issues_live")
-    assert issues_check["status"] == "fail"
-    assert any("PR #29 head wrong-branch" in err for err in issues_check["errors"])
+    for pr_num in (29, 28):
+        monkeypatch.setattr(
+            validator,
+            "run_gh",
+            _fake_live_run_gh(
+                mapping, pr_overrides={pr_num: {"headRefName": "wrong-branch"}}
+            ),
+        )
+        v_drift = validator.Validator()
+        validator.check_live_github(
+            v_drift, "shand-j/q2", 5, "shand-j", mapping, _context(validator, mapping)
+        )
+        issues_check = next(
+            c for c in v_drift.checks if c["name"] == "github_issues_live"
+        )
+        assert issues_check["status"] == "fail"
+        assert any(
+            f"PR #{pr_num} head wrong-branch" in err for err in issues_check["errors"]
+        )
