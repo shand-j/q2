@@ -1921,14 +1921,15 @@ class HttpBrokerEffectProvider:
                 if cancelled.state != "succeeded":
                     return cancelled
                 cancel_requested = True
-            elif view.state == "reconciling" or view.outcome == "unknown":
-                await self._reconcile_execution(identity, execution_id, "destroy")
         except _BrokerCallError as exc:
             return exc.outcome
 
-        deadline = (
-            self._clock.monotonic() + self.config.teardown_confirm_timeout_seconds
+        start = self._clock.monotonic()
+        deadline = start + self.config.teardown_confirm_timeout_seconds
+        grace_deadline = start + min(
+            0.25, self.config.teardown_confirm_timeout_seconds / 2
         )
+        nudged = False
         while True:
             await asyncio.sleep(self.config.poll_interval_seconds)
             try:
@@ -1956,7 +1957,16 @@ class HttpBrokerEffectProvider:
                         "cancel_requested": cancel_requested,
                     },
                 )
-            if self._clock.monotonic() >= deadline:
+            now = self._clock.monotonic()
+            if not nudged and (now >= grace_deadline or now >= deadline):
+                try:
+                    await self._nudge_teardown(
+                        identity, execution_id, view, shard, orphan_sweep=True
+                    )
+                except _BrokerCallError as exc:
+                    return exc.outcome
+                nudged = True
+            if now >= deadline:
                 return failed_outcome(
                     ErrorClass.INFRASTRUCTURE_FAILURE,
                     "sandbox_destroy_unconfirmed",
@@ -2052,6 +2062,50 @@ class HttpBrokerEffectProvider:
                     handle=credential_id,
                 )
             await asyncio.sleep(self.config.poll_interval_seconds)
+
+    async def _reconcile_orphans(self, execution_id: str, reason: str) -> None:
+        """Invoke broker ``POST /v1/reconcile`` orphan sweep for an execution.
+
+        Tolerates older brokers without the REST route (404); subsequent
+        ``GET /v1/executions/{id}`` ground truth remains authoritative.
+        """
+        try:
+            await self._call(
+                "POST",
+                "/v1/reconcile",
+                body={
+                    "instance_id": self.instance_id,
+                    "execution_id": execution_id,
+                    "include_orphans": True,
+                    "reason": reason,
+                },
+                dispatched=True,
+                allow_not_found=True,
+                handle=execution_id,
+            )
+        except _BrokerCallError as exc:
+            if (
+                exc.outcome.error is not None
+                and exc.outcome.error.error_class == ErrorClass.MISSING_CONTEXT
+            ):
+                return
+            raise
+
+    async def _nudge_teardown(
+        self,
+        identity: IdempotencyIdentity,
+        execution_id: str,
+        view: _ExecutionView,
+        shard: _ShardView | None,
+        *,
+        orphan_sweep: bool,
+    ) -> None:
+        """Actively trigger broker teardown retry for terminal undestroyed VMs."""
+        await self._reconcile_execution(
+            identity, execution_id, "destroy_unconfirmed_retry"
+        )
+        if orphan_sweep and self._shard_terminal(view, shard):
+            await self._reconcile_orphans(execution_id, "destroy_unconfirmed")
 
     async def _reconcile_execution(
         self, identity: IdempotencyIdentity, execution_id: str, reason: str
@@ -2255,7 +2309,32 @@ class HttpBrokerEffectProvider:
                     if not destroyed and (
                         status.state == "unknown" or view.state == "reconciling"
                     ):
-                        return self._unknown(execution_id)
+                        await self._reconcile_execution(
+                            identity, execution_id, "reconcile_sandbox_destroy"
+                        )
+                        refreshed = await self._get_execution(
+                            execution_id,
+                            expected_run_id=identity.run_id,
+                            expected_attempt=identity.attempt,
+                        )
+                        if refreshed is None or self._vm_confirmed_destroyed(
+                            refreshed, self._find_shard(refreshed.shards, identity)
+                        ):
+                            destroyed = True
+                        else:
+                            return self._unknown(execution_id)
+                    elif not destroyed and self._shard_terminal(view, shard):
+                        await self._nudge_teardown(
+                            identity, execution_id, view, shard, orphan_sweep=True
+                        )
+                        refreshed = await self._get_execution(
+                            execution_id,
+                            expected_run_id=identity.run_id,
+                            expected_attempt=identity.attempt,
+                        )
+                        destroyed = refreshed is None or self._vm_confirmed_destroyed(
+                            refreshed, self._find_shard(refreshed.shards, identity)
+                        )
                     return EffectOutcome(
                         state="succeeded",
                         provider_handle=execution_id,
