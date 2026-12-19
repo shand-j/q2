@@ -606,7 +606,7 @@ export class StagedArtifactManager {
     let fd: FileHandle | undefined;
     try {
       const fullPath = path.join(this.#requireRoot(), record.relative_path);
-      fd = await open(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+      fd = await open(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const before = await fd.stat();
       if (!before.isFile() || before.isSymbolicLink() || before.size !== record.staged_size_bytes) {
         throw new BrokerError("MALFORMED_RESPONSE", "Staged artifact integrity verification failed");
