@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from logging.config import fileConfig
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,12 @@ def _normalize_online_url(url: URL) -> URL:
 
 
 def _sqlite_evidence_target(url: URL) -> str | None:
+    """Return sidecar path next to resolved SQLite file, or ``:memory:``.
+
+    Relative SQLite URLs resolve against CWD via ``Path.resolve()`` so the
+    persistent ``<main_db>.evidence`` sidecar sits next to the resolved main
+    file (never deleted automatically because it stores evidence tables).
+    """
     if not url.drivername.startswith("sqlite"):
         return None
     database = url.database
@@ -110,6 +117,22 @@ async def _run_async(url: URL, sqlite_target: str | None) -> None:
         await connectable.dispose()
 
 
+def _run_async_in_clean_context(url: URL, sqlite_target: str | None) -> None:
+    def _invoke() -> None:
+        asyncio.run(_run_async(url, sqlite_target))
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _invoke()
+        return
+
+    with ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="qaas-alembic-env"
+    ) as pool:
+        pool.submit(_invoke).result()
+
+
 def run_migrations_online() -> None:
     """Run migrations against a live sync or async SQLAlchemy URL."""
     url = _normalize_online_url(_resolve_url())
@@ -123,7 +146,7 @@ def run_migrations_online() -> None:
 
     driver = url.drivername
     if "+asyncpg" in driver or "+aiosqlite" in driver:
-        asyncio.run(_run_async(url, sqlite_target))
+        _run_async_in_clean_context(url, sqlite_target)
         return
     connectable = create_engine(url, poolclass=pool.NullPool)
     if sqlite_target is not None:

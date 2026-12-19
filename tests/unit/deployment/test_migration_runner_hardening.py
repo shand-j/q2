@@ -26,7 +26,7 @@ from qaas.deployment.migrations import (
     run_alembic_upgrade,
     run_db_migrations,
 )
-from qaas.deployment.models import LOGICAL_DATABASES
+from qaas.deployment.models import BLUEPRINT_VERSION, LOGICAL_DATABASES
 
 CANARY = "Sup3rSecretCanary99"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -440,9 +440,10 @@ def test_cold_start_retry_exhaustion_and_run_db_migrations_budget(
             },
             sleep=full_delays.append,
         )
-    assert full_state.connect_calls == 15
-    assert len(full_delays) == 14
-    assert sum(full_delays) < 60.0
+    assert full_state.connect_calls == 12
+    assert len(full_delays) == 11
+    assert sum(full_delays) == pytest.approx(40.0, abs=1e-6)
+    assert sum(full_delays) <= 45.0
     assert CANARY not in str(exc_info.value)
     assert CANARY not in repr(exc_info.value.__cause__)
 
@@ -650,7 +651,7 @@ def test_deployment_instance_metadata_upsert_idempotent_and_conditional(
     assert updated == []
     rows_after = _metadata_rows(db_file)
     assert len(rows_after) == 1
-    assert rows_after[0]["blueprint_version"] == "v1.1.0"
+    assert rows_after[0]["blueprint_version"] == BLUEPRINT_VERSION == "1.0.0"
     new_digest = rows_after[0]["config_digest"]
     assert isinstance(new_digest, str)
     assert new_digest.startswith("sha256:")

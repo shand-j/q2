@@ -130,6 +130,7 @@ def _collect_reachable_exception_nodes(exc: BaseException) -> list[BaseException
 
 
 def _assert_zero_leak_and_no_chain(exc: BaseException) -> None:
+    assert type(exc) is DeploymentError
     assert isinstance(exc, DeploymentError)
     assert exc.__cause__ is None
     assert exc.__context__ is None
@@ -408,7 +409,8 @@ def test_short_password_not_over_redacted_and_url_masked_structurally(
     assert "***" not in msg
     assert hasattr(exc_info.value, "sqlstate")
     masked_url = make_url("postgresql://u:p@pg.internal/db").set(password="***")
-    assert "u:***@pg.internal" in masked_url.render_as_string(hide_password=False)
+    assert masked_url.password == "***"
+    assert "u:***@pg.internal" in masked_url.render_as_string(hide_password=True)
 
 
 def test_partial_ddl_08006_upgrade_once_not_masked_and_fresh_db_succeeds(
@@ -499,7 +501,15 @@ def test_partial_ddl_08006_upgrade_once_not_masked_and_fresh_db_succeeds(
         )
         == []
     )
+    fresh_sidecar = Path(str(fresh_db.resolve()) + ".evidence")
     verify_engine = create_engine(f"sqlite:///{fresh_db}")
+
+    @event.listens_for(verify_engine, "connect")
+    def _attach_fresh(dbapi_conn: Any, _rec: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute(f"ATTACH DATABASE '{fresh_sidecar}' AS evidence")
+        cursor.close()
+
     try:
         ev_tables = inspect(verify_engine).get_table_names(schema="evidence")
         assert len(ev_tables) == 11
