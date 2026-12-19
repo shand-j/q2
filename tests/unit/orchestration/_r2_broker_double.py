@@ -123,6 +123,10 @@ class R2StrictBroker:
         self.profile_digests: dict[str, str] = {}
         self.cancel_mode = "terminal"
         self.auto_outcome: str | None = None
+        self.destroy_available = True
+        self.reconcile_retries_teardown = True
+        self.teardown_retry_calls: list[str] = []
+        self.v1_reconcile_calls: list[dict[str, Any]] = []
         self.now = "2026-12-18T00:00:00Z"
 
     def transport(self) -> httpx.MockTransport:
@@ -648,8 +652,40 @@ class R2StrictBroker:
                     response = self.error_response(
                         404, "EXECUTION_NOT_FOUND", "missing_context", "not found"
                     )
+                elif (
+                    self.reconcile_retries_teardown
+                    and self.destroy_available
+                    and record["state"] == "terminal"
+                ):
+                    self._retry_terminal_teardown(record)
+                    response = httpx.Response(200, json=self.operation_result(record))
                 else:
                     response = httpx.Response(200, json=self.operation_result(record))
+
+        elif path == "/v1/reconcile" and request.method == "POST":
+            if body.get("instance_id") != self.instance_id:
+                response = self.error_response(
+                    403, "CROSS_ENGAGEMENT", "security_signal", "instance mismatch"
+                )
+            else:
+                self.v1_reconcile_calls.append(body)
+                target = self.executions.get(str(body.get("execution_id")))
+                destroyed: list[str] = []
+                if (
+                    target is not None
+                    and body.get("include_orphans", True)
+                    and self.destroy_available
+                ):
+                    destroyed = self._retry_terminal_teardown(target)
+                response = httpx.Response(
+                    200,
+                    json={
+                        "reconciled": [],
+                        "adopted_sandboxes": [],
+                        "destroyed_orphans": destroyed,
+                        "still_unknown": [],
+                    },
+                )
 
         else:
             exec_match = re.fullmatch(
@@ -702,6 +738,23 @@ class R2StrictBroker:
                 404, "EXECUTION_NOT_FOUND", "missing_context", "route not found"
             )
         return self._run_hooks(request, response)
+
+    def _retry_terminal_teardown(self, record: dict[str, Any]) -> list[str]:
+        destroyed: list[str] = []
+        for shard in record["shards"]:
+            att = shard["attempts"][-1]
+            if shard["state"] not in TERMINAL_SHARD_STATES:
+                continue
+            provenance = att.get("provenance")
+            if (
+                isinstance(provenance, dict)
+                and provenance.get("destroyed") is False
+                and att.get("sandbox_id")
+            ):
+                provenance["destroyed"] = True
+                destroyed.append(str(att["sandbox_id"]))
+                self.teardown_retry_calls.append(record["execution_id"])
+        return destroyed
 
     def _run_hooks(
         self, request: httpx.Request, response: httpx.Response

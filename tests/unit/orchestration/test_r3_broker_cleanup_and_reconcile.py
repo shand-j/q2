@@ -162,6 +162,7 @@ async def test_r3_destroy_sandbox_requires_provenance_destroyed(
 ) -> None:
     spec = _spec(base_run_spec)
     broker = R2StrictBroker(spec["instance_id"], spec=spec)
+    broker.destroy_available = False
     provider = _provider(broker)
     parsed = RunSpec.model_validate(spec)
     _, idem, sid = shard_identity_parts(parsed, attempt=1, ordinal=1, total=1)
@@ -202,6 +203,7 @@ async def test_r3_destroy_sandbox_requires_provenance_destroyed(
             queried.state == "succeeded" and queried.result.get("applied") is True
         ), queried
 
+        broker.destroy_available = True
         broker.executions[exec_id]["shards"][0]["attempts"][-1]["provenance"] = {
             "destroyed": True
         }
@@ -317,6 +319,7 @@ async def test_r3_cleanup_preserves_vm_handle_until_provenance_destroyed(
     spec = _spec(base_run_spec)
     store, engine = await _store(tmp_path)
     broker = R2StrictBroker(spec["instance_id"], spec=spec)
+    broker.destroy_available = False
     provider = _provider(broker, store)
     service = _service(instance_config, store, provider)
     try:
