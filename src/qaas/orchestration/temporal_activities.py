@@ -2205,7 +2205,11 @@ class OrchestrationActivities:
                     if outcome is not None
                     else record.provider_handle
                 )
-                artifact_finalize_ok = True
+                artifact_finalize_ok = (
+                    outcome.result.get("complete") is not False
+                    if outcome is not None
+                    else (record.result or {}).get("complete") is not False
+                )
             except (asyncio.CancelledError, TemporalCancelledError):
                 raise
             except ApplicationError as exc:
@@ -2232,6 +2236,14 @@ class OrchestrationActivities:
             and self._is_verified_pass_stats(s.cleanup_stats)
             for s in shards
         )
+        current = await self._load_run(run_id)
+        run_gate_ok = bool(
+            local_all_passed
+            and artifact_finalize_ok
+            and not current.cancel_requested
+            and not current.dormant
+            and current.state == RunState.EVALUATING
+        )
         ev_summary: dict[str, Any] | None = None
         evidence_gate_ok = True
         if recorder is not None:
@@ -2246,16 +2258,15 @@ class OrchestrationActivities:
                 local_shards=shards,
                 exec_ids=exec_ids,
                 fallback_exec=fallback_exec,
-                local_all_passed=local_all_passed,
+                local_all_passed=run_gate_ok,
             )
             evidence_gate_ok = bool(
                 ev_summary is not None and ev_summary.get("evidence_pass_ok")
             )
 
         current = await self._load_run(run_id)
-        can_propose = (
-            local_all_passed
-            and artifact_finalize_ok
+        can_propose = bool(
+            run_gate_ok
             and evidence_gate_ok
             and not current.cancel_requested
             and not current.dormant

@@ -1478,6 +1478,13 @@ class EvidenceRunRecorder:
         ``finalize_bundle`` never receives an invalid passing request on
         incomplete evidence (``registry.py`` also asserts existing bundles
         before returning them and never partially saves on pass violations).
+
+        ``local_all_passed`` is the caller's full run-pass gate (all planned
+        shards verified AND all non-evidence orchestration gates satisfied:
+        ``ARTIFACT_FINALIZE`` ledger effect complete, not cancelled/dormant,
+        run in ``EVALUATING``). ``RunStatus.PASSED`` is requested only when
+        ``local_all_passed`` is True, so a non-``PROPOSED`` run never leaves an
+        immutable passing bundle usable by ``assert_passing`` or export/restore.
         """
         self._check_instance(run, spec)
         plan_total = max(1, total)
@@ -1658,7 +1665,7 @@ class EvidenceRunRecorder:
                 candidate_status = RunStatus.QUARANTINED
             elif cancelled_requested:
                 candidate_status = RunStatus.CANCELLED
-            elif local_all_passed:
+            elif local_all_passed and completeness.complete:
                 candidate_status = RunStatus.PASSED
             else:
                 candidate_status = RunStatus.FAILED

@@ -240,11 +240,25 @@ test workers and `worker.py` registrations stay compatible.
   persisted so terminal runs in `required` mode still produce an
   `EvidenceBundle`; security/digest mismatches never write fallback plans.
   `requested_status` is precomputed through `CompletenessEvaluator.derive_status`
-  so `service.finalize_run` requests `passed` only when evidence and local shard
-  gates both pass; `assert_passing(bundle)` is called on passing bundles and any
-  `CompletenessViolationError` prevents a pass outcome. Finalize result dicts
-  carry the real `evidence_id` (`bundle.evidence_id`) and `bundle_sha256` — never
-  a synthetic `manifest_...` ID.
+  so `service.finalize_run` requests `passed` only when evidence and all
+  orchestration run gates pass; `assert_passing(bundle)` is called on passing
+  bundles and any `CompletenessViolationError` prevents a pass outcome. Finalize
+  result dicts carry the real `evidence_id` (`bundle.evidence_id`) and
+  `bundle_sha256` — never a synthetic `manifest_...` ID.
+- **Non-`PROPOSED` bundle pass invariant (QA-B1):** `finalize_run` computes
+  `run_gate_ok = local_all_passed and artifact_finalize_ok and not
+  current.cancel_requested and not current.dormant and current.state ==
+  EVALUATING` **before** calling `_safe_evidence_finalize` (where
+  `artifact_finalize_ok` also requires the ledger `ARTIFACT_FINALIZE` result's
+  `complete` flag not to be `False`). The recorder receives `run_gate_ok` as its
+  pass-request gate and requests `RunStatus.PASSED` only when `run_gate_ok` is
+  true (and `completeness.complete` holds). Consequently, when shard artifacts
+  genuinely pass but `ARTIFACT_FINALIZE` retry exhausts, `cancel_requested=True`,
+  or `dormant=True`, the run settles `REJECTED` with `all_passed=False` **and** a
+  persisted non-pass (`failed`) immutable `EvidenceBundle` — `assert_passing`
+  raises `CompletenessViolationError` and export/restore never treats it as a
+  passing (`status="passed"`) bundle. A post-finalize reload of `current` still
+  guards the `PROPOSED` transition against mid-finalize cancellation.
 
 ## 5. Timeouts, halt, and finalization resilience
 
