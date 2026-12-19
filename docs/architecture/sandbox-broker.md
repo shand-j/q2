@@ -342,9 +342,11 @@ and asserts at build time that no `*synthetic*` or `*test-only*` file exists in
 ## 8. Verification and Remaining Gates
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (104 offline tests passing:
+- `npm --workspace @qaas/sandbox-broker test` (105 offline tests passing:
   53 prior + 47 round-4 regression tests in `remediation-r4.test.ts` and
-  `real-client-r4.test.ts` + 4 round-5 reattach tests in `remediation-r5.test.ts`).
+  `real-client-r4.test.ts` + 5 round-5 reattach/event-loop tests in `remediation-r5.test.ts`).
+  `RealRailwayClient` operation timers stay ref'd until settlement (cleared on
+  settle/close/cancel) so pending exec/file calls never let Node exit unsettled.
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
   (35 passing: 32 AT-marked tests covering the 56 AT-004-01..05 cases plus 3
   non-AT round-4 regressions in `test_execution_r4_remediation.py`;

@@ -605,6 +605,14 @@ qualification previously performed on `fix/railway-spike-live-remediation`
      start. Broker passes bounded `idleTimeoutMs` on bootstrap (60s) and runner
      (`max(60s, min(runnerTimeoutSec*1000, 120s))`); idle timer resets on exec
      WS messages while `timeoutSec` remains the absolute total ceiling.
+     `RealRailwayClient` operation-scoped timers (exec startup, timeout, kill,
+     settle, idle, hard-deadline, and `/ws/files` open/RPC/read/stream/write
+     timers) are **ref'd while the operation is pending** and cleared on every
+     settle/close/cancel path, matching real TCP socket semantics so standalone
+     callers and mock-WebSocket Node 22 `node --test` workers never exit with
+     `unsettled top-level await` (exit 13) / `cancelledByParent`. Only
+     `BrokerService` background timers (store heartbeat, cancel KILL escalation,
+     bounded `close()` drain) are `unref()`'d.
    - `BrokerService.close()` is idempotent (`#closePromise`), sets `#closing = true`
      (queued capacity callbacks skip via `#closing`, and
      `capacity.cancelAllQueued()` clears queued entries), aborts all active
@@ -750,7 +758,7 @@ qualification previously performed on `fix/railway-spike-live-remediation`
   cannot overwrite, no silent log loss, no leaked orphan VMs, and no false
   `passed` or false `failed`/`cancelled` classifications after cancellation.
 - Zero new runtime npm dependencies beyond existing `ajv`/`ajv-formats`; all
-  104 TypeScript broker tests and the Python SPI/startup/regression tests run
+  105 TypeScript broker tests and the Python SPI/startup/regression tests run
   offline in seconds.
 
 ### Negative / Trade-offs
@@ -775,10 +783,10 @@ qualification previously performed on `fix/railway-spike-live-remediation`
 ## Verification
 
 - `npm --workspace @qaas/sandbox-broker run typecheck`
-- `npm --workspace @qaas/sandbox-broker test` (104/104 passing: 53 prior broker
+- `npm --workspace @qaas/sandbox-broker test` (105/105 passing: 53 prior broker
   tests + 47 round-4 regression tests across `remediation-r4.test.ts` and
-  `real-client-r4.test.ts`, plus 4 round-5 reattach regression tests in
-  `remediation-r5.test.ts`, exercising real-client mock WS/abort frames,
+  `real-client-r4.test.ts`, plus 5 round-5 reattach/event-loop regression tests
+  in `remediation-r5.test.ts`, exercising real-client mock WS/abort frames,
   label-less open intents, concurrent single-flight reconcile, loopback nft
   rendering/classification, fd-pinned `stage_file` shell tests, and ZIP bombs).
 - `TOKIO_WORKER_THREADS=2 uv run pytest tests/unit/execution --no-cov --at-report=docs/release/at-004-report.json`
