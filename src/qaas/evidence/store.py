@@ -190,6 +190,7 @@ class EvidenceStore(Protocol):
         shards: Sequence[ShardExecutionResult],
         *,
         artifact_ids: Sequence[str] = (),
+        check_verified_snapshot: bool = True,
     ) -> BundleRecord:
         """Persist an immutable EvidenceBundle, shards, and bindings atomically."""
         ...
@@ -704,6 +705,7 @@ class InMemoryEvidenceStore:
         shards: Sequence[ShardExecutionResult],
         *,
         artifact_ids: Sequence[str] = (),
+        check_verified_snapshot: bool = True,
     ) -> BundleRecord:
         """Save an immutable bundle and bind its artifacts under one lock."""
         key = (record.instance_id, record.run_id, record.attempt)
@@ -724,6 +726,20 @@ class InMemoryEvidenceStore:
                     msg = "evidence_id already bound to another bundle digest"
                     raise EvidenceImmutableError(msg)
                 return existing
+            if check_verified_snapshot:
+                live_verified = {
+                    art.artifact_id
+                    for art in self._artifacts.values()
+                    if art.instance_id == record.instance_id
+                    and art.run_id == record.run_id
+                    and art.attempt == record.attempt
+                    and art.status == ArtifactStatus.VERIFIED
+                }
+                if live_verified != set(artifact_ids):
+                    raise UploadConflictError(
+                        "verified artifacts changed while finalizing bundle",
+                        code="bundle_artifacts_changed",
+                    )
             to_bind: list[StoredArtifact] = []
             for artifact_id in dict.fromkeys(artifact_ids):
                 artifact = self._artifacts.get(artifact_id)
@@ -1612,6 +1628,7 @@ class SqlAlchemyEvidenceStore:
         shards: Sequence[ShardExecutionResult],
         *,
         artifact_ids: Sequence[str] = (),
+        check_verified_snapshot: bool = True,
     ) -> BundleRecord:
         """Persist an immutable EvidenceBundle, shards, and bindings in one tx."""
         async with self._write_tx() as db:
@@ -1644,6 +1661,20 @@ class SqlAlchemyEvidenceStore:
                     bundle=existing.document,
                     finalized_at=_utc(existing.finalized_at),
                 )
+            if check_verified_snapshot:
+                live_verified_rows = await db.scalars(
+                    select(EvidenceArtifactRow.artifact_id).where(
+                        EvidenceArtifactRow.instance_id == record.instance_id,
+                        EvidenceArtifactRow.run_id == record.run_id,
+                        EvidenceArtifactRow.attempt == record.attempt,
+                        EvidenceArtifactRow.status == ArtifactStatus.VERIFIED.value,
+                    )
+                )
+                if set(live_verified_rows) != set(artifact_ids):
+                    raise UploadConflictError(
+                        "verified artifacts changed while finalizing bundle",
+                        code="bundle_artifacts_changed",
+                    )
             to_bind: list[EvidenceArtifactRow] = []
             for artifact_id in dict.fromkeys(artifact_ids):
                 art_row = await db.get(EvidenceArtifactRow, artifact_id)

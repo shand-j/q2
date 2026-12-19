@@ -27,6 +27,7 @@ from qaas.evidence.errors import (
     EvidenceError,
     EvidenceNotFoundError,
     QuarantinedArtifactError,
+    UploadConflictError,
 )
 from qaas.evidence.models import (
     ArtifactStatus,
@@ -174,81 +175,95 @@ class EvidenceRegistry:
                 "qaas.attempt": attempt,
             },
         ):
-            results_list = await self.store.list_shard_results(
-                instance_id, run_id, attempt
-            )
-            results = {item.shard_id: item for item in results_list}
-            artifacts = await self.store.list_artifacts(
-                instance_id, run_id=run_id, attempt=attempt
-            )
-            shards = self.evaluator.materialize_shards(plan, results, artifacts)
-            completeness = self.evaluator.evaluate(plan, results, artifacts)
-            status = self.evaluator.derive_status(
-                requested_status=requested_status,
-                completeness=completeness,
-                shards=shards,
-                has_quarantined_artifacts=any(
-                    item.status == ArtifactStatus.QUARANTINED for item in artifacts
-                ),
-            )
-            evidence_id = new_id()
-            verified = sorted(
-                (item for item in artifacts if item.status == ArtifactStatus.VERIFIED),
-                key=lambda item: (item.shard_id, item.artifact_id),
-            )
-            unsigned: dict[str, Any] = {
-                "schema_version": CONTRACT_VERSION,
-                "evidence_id": evidence_id,
-                "instance_id": plan.instance_id,
-                "run_id": plan.run_id,
-                "attempt": plan.attempt,
-                "run_spec_sha256": plan.run_spec_sha256,
-                "status": status.value,
-                "shards": [shard.model_dump(mode="json") for shard in shards],
-                "artifacts": [
-                    item.to_manifest().model_dump(mode="json") for item in verified
-                ],
-                "environment": {
-                    key: value
-                    for key, value in plan.environment.model_dump(mode="json").items()
-                    if not (key in _OPTIONAL_ENV_FIELDS and value is None)
-                },
-                "started_at": plan.started_at,
-                "ended_at": ended_at,
-                "completeness": completeness.model_dump(mode="json"),
-            }
-            try:
-                candidate = EvidenceBundle.model_validate(
-                    {**unsigned, "bundle_sha256": "sha256:" + "0" * 64}
+            for snapshot_attempt in range(3):
+                results_list = await self.store.list_shard_results(
+                    instance_id, run_id, attempt
                 )
-                bundle_digest = compute_bundle_sha256(candidate)
-                document = bundle_to_wire(
-                    candidate.model_copy(update={"bundle_sha256": bundle_digest})
+                results = {item.shard_id: item for item in results_list}
+                artifacts = await self.store.list_artifacts(
+                    instance_id, run_id=run_id, attempt=attempt
                 )
-                validation = validate_contract("EvidenceBundle", document)
-                if not validation.valid:
-                    msg = (
-                        "EvidenceBundle failed contract validation: "
-                        f"{validation.errors}"
+                shards = self.evaluator.materialize_shards(plan, results, artifacts)
+                completeness = self.evaluator.evaluate(plan, results, artifacts)
+                status = self.evaluator.derive_status(
+                    requested_status=requested_status,
+                    completeness=completeness,
+                    shards=shards,
+                    has_quarantined_artifacts=any(
+                        item.status == ArtifactStatus.QUARANTINED for item in artifacts
+                    ),
+                )
+                evidence_id = new_id()
+                verified = sorted(
+                    (
+                        item
+                        for item in artifacts
+                        if item.status == ArtifactStatus.VERIFIED
+                    ),
+                    key=lambda item: (item.shard_id, item.artifact_id),
+                )
+                unsigned: dict[str, Any] = {
+                    "schema_version": CONTRACT_VERSION,
+                    "evidence_id": evidence_id,
+                    "instance_id": plan.instance_id,
+                    "run_id": plan.run_id,
+                    "attempt": plan.attempt,
+                    "run_spec_sha256": plan.run_spec_sha256,
+                    "status": status.value,
+                    "shards": [shard.model_dump(mode="json") for shard in shards],
+                    "artifacts": [
+                        item.to_manifest().model_dump(mode="json") for item in verified
+                    ],
+                    "environment": {
+                        key: value
+                        for key, value in plan.environment.model_dump(
+                            mode="json"
+                        ).items()
+                        if not (key in _OPTIONAL_ENV_FIELDS and value is None)
+                    },
+                    "started_at": plan.started_at,
+                    "ended_at": ended_at,
+                    "completeness": completeness.model_dump(mode="json"),
+                }
+                try:
+                    candidate = EvidenceBundle.model_validate(
+                        {**unsigned, "bundle_sha256": "sha256:" + "0" * 64}
                     )
-                    raise EvidenceError(msg, code="bundle_contract_invalid")
-                model = EvidenceBundle.model_validate(document)
-            except ValidationError as exc:
-                msg = "EvidenceBundle failed schema validation"
-                raise EvidenceError(msg, code="bundle_contract_invalid") from exc
-            record = BundleRecord(
-                evidence_id=evidence_id,
-                instance_id=instance_id,
-                run_id=run_id,
-                attempt=attempt,
-                bundle=document,
-                finalized_at=utc_now(),
-            )
-            await self.store.save_bundle(
-                record,
-                results_list,
-                artifact_ids=[item.artifact_id for item in verified],
-            )
+                    bundle_digest = compute_bundle_sha256(candidate)
+                    document = bundle_to_wire(
+                        candidate.model_copy(update={"bundle_sha256": bundle_digest})
+                    )
+                    validation = validate_contract("EvidenceBundle", document)
+                    if not validation.valid:
+                        msg = (
+                            "EvidenceBundle failed contract validation: "
+                            f"{validation.errors}"
+                        )
+                        raise EvidenceError(msg, code="bundle_contract_invalid")
+                    model = EvidenceBundle.model_validate(document)
+                except ValidationError as exc:
+                    msg = "EvidenceBundle failed schema validation"
+                    raise EvidenceError(msg, code="bundle_contract_invalid") from exc
+                record = BundleRecord(
+                    evidence_id=evidence_id,
+                    instance_id=instance_id,
+                    run_id=run_id,
+                    attempt=attempt,
+                    bundle=document,
+                    finalized_at=utc_now(),
+                )
+                try:
+                    await self.store.save_bundle(
+                        record,
+                        results_list,
+                        artifact_ids=[item.artifact_id for item in verified],
+                        check_verified_snapshot=True,
+                    )
+                except UploadConflictError as exc:
+                    if exc.code == "bundle_artifacts_changed" and snapshot_attempt < 2:
+                        continue
+                    raise
+                break
             for missing_key, reason in zip(
                 completeness.missing_required, completeness.reasons, strict=True
             ):

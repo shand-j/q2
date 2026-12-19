@@ -1477,7 +1477,10 @@ class EvidenceRestorer:
 
                 for bundle_record, shards, bound_ids in prepared_bundles:
                     await self.store.save_bundle(
-                        bundle_record, shards, artifact_ids=bound_ids
+                        bundle_record,
+                        shards,
+                        artifact_ids=bound_ids,
+                        check_verified_snapshot=False,
                     )
                     needs_binding = [
                         aid

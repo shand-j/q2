@@ -47,10 +47,8 @@ class UploadNotFoundError(EvidenceError):
 class UploadConflictError(EvidenceError):
     """Raised when an idempotency key or artifact identity is reused inconsistently."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(
-            message, code="upload_conflict", error_class=ErrorClass.SECURITY_SIGNAL
-        )
+    def __init__(self, message: str, *, code: str = "upload_conflict") -> None:
+        super().__init__(message, code=code, error_class=ErrorClass.SECURITY_SIGNAL)
 
 
 class UploadStateError(EvidenceError):
