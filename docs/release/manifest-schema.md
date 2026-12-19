@@ -203,8 +203,9 @@ verification key is provisioned`). The `Signature:` line printed by `--check`
 is derived from the manifest itself: `unsigned (blocked: no release key
 provisioned)` only when all four fields are present and null **and**
 `safety_attestations.release_signature` equals `blocked: no release key
-provisioned`; `unsigned (unattested: ...)` when the four fields are null but
-that blocked attestation is missing or invalid (which also fails `--check`);
+provisioned`; `invalid (unattested: ...)` when the four fields are null but
+that blocked attestation is missing or invalid (which also fails `--check`
+without printing a misleading `Signature: unsigned` label above `CHECK FAILED`);
 `unverified (non-null ...)` when any signature field is populated; and
 `invalid (missing required fields: ...)` / `invalid (unrecognized fields: ...)`
 / `invalid (signature block is not a JSON object)` when the block is

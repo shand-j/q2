@@ -1410,8 +1410,24 @@ def test_check_rejects_lone_surrogate_escape_without_traceback(
             id="null-release-signature-attestation",
         ),
         pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature="unsigned"),
+            id="unsigned-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature=[]),
+            id="list-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature={}),
+            id="dict-release-signature-attestation",
+        ),
+        pytest.param(
             lambda m: m.update(safety_attestations={}),
             id="empty-safety-attestations",
+        ),
+        pytest.param(
+            lambda m: m.update(safety_attestations=[]),
+            id="list-safety-attestations",
         ),
         pytest.param(
             lambda m: m.pop("safety_attestations"),
@@ -1423,7 +1439,7 @@ def test_check_failed_without_blocked_attestation_does_not_print_bare_unsigned(
     repo_root: Path, tmp_path: Path, mutation: Any
 ) -> None:
     """Regression (R3): CHECK FAILED without a valid release_signature attestation
-    must not print 'Signature: unsigned (blocked: no release key provisioned)'."""
+    must print 'Signature: invalid (...)', never 'Signature: unsigned'."""
     out = build(tmp_path, repo_root)
     manifest = load_manifest(out)
     mutation(manifest)
@@ -1431,11 +1447,56 @@ def test_check_failed_without_blocked_attestation_does_not_print_bare_unsigned(
     proc = run_manifest(repo_root, "--check", str(out))
     assert proc.returncode == 1, proc.stderr
     assert "CHECK FAILED" in proc.stdout
-    assert (
-        "Signature: unsigned (blocked: no release key provisioned)" not in proc.stdout
+    assert "Signature: unsigned" not in proc.stdout
+    assert "Signature: invalid (unattested:" in proc.stdout
+    assert "safety_attestations" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        pytest.param("--at-all-report", id="at-all-report-nul"),
+        pytest.param("--live-evidence", id="live-evidence-nul"),
+        pytest.param("--review-provenance", id="review-provenance-nul"),
+    ],
+)
+def test_build_rejects_embedded_nul_evidence_path_without_traceback(
+    repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """Regression (R2): in-process build with NUL evidence path exits 2 cleanly."""
+    spec = importlib.util.spec_from_file_location(
+        "build_release_manifest_nul_under_test",
+        REPO_ROOT_FROM_FILE / SCRIPT,
     )
-    assert "Signature: unsigned (unattested:" in proc.stdout
-    assert "release_signature" in proc.stderr
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    out = tmp_path / "nul-build-manifest.json"
+    value = (
+        "spike=docs/release/live.json\x00"
+        if flag == "--live-evidence"
+        else "docs/release/evidence.json\x00"
+    )
+    rc = module.main(
+        [
+            "--repo-root",
+            str(repo_root),
+            flag,
+            value,
+            "--gate",
+            "ruff-check=0",
+            "--output",
+            str(out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "FATAL:" in captured.err
+    assert "NUL" in captured.err
+    assert "Traceback" not in captured.err
+    assert not out.exists()
 
 
 def test_attach_rejects_incomplete_summary_count_at_build_and_check(
