@@ -2033,7 +2033,11 @@ export class BrokerService {
     const artifacts: ArtifactManifestEntry[] = [];
     const missing: string[] = [];
     if (profile) {
-      await this.#collectArtifacts(sandbox, {}, profile.required_evidence, artifacts, missing);
+      try {
+        await this.#collectArtifacts(sandbox, {}, profile.required_evidence, artifacts, missing);
+      } catch {
+        missing.push("artifact_staging");
+      }
     }
     await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
       state: "cancelled",
@@ -2321,29 +2325,48 @@ export class BrokerService {
   }
 
   async #readEgressDenials(sandbox: SandboxHandleLike): Promise<number> {
+    // Raw sandbox.exec runs as uid 0 (PR #46 live verification); never route through the uid-10001 launcher.
+    // Runner-writable egress-denials.json is never read here (root staging copies untrusted content).
+    let probe: ExecResult;
     try {
-      const raw = await this.#readEvidenceText(sandbox, "egress-denials.json", MAX_SMALL_JSON_BYTES);
-      const parsed = JSON.parse(raw) as { count?: unknown };
-      if (typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count >= 0) {
-        return parsed.count;
-      }
-    } catch {
-      // fall back to firewall probe
-    }
-    try {
-      const probe = await sandbox.exec(buildEgressDenialProbeCommand(), {
+      probe = await sandbox.exec(buildEgressDenialProbeCommand(), {
         cwd: "/",
         timeoutSec: 10,
         maxOutputBytes: 4096,
         captureOutput: true,
         ephemeral: true,
       });
-      const firstLine = probe.stdout.trim().split("\n")[0] ?? "0";
-      const count = Number(firstLine);
-      return Number.isInteger(count) && count >= 0 ? count : 0;
-    } catch {
-      return 0;
+    } catch (error) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial probe did not complete",
+        { retryable: true, cause: error },
+      );
     }
+    if (probe.exitCode !== 0 || probe.timedOut || probe.truncated) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial probe failed or timed out",
+        { retryable: true },
+      );
+    }
+    const trimmed = probe.stdout.trim();
+    if (!/^[0-9]+$/.test(trimmed)) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial probe did not return a single integer line",
+        { retryable: true },
+      );
+    }
+    const count = Number(trimmed);
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new BrokerError(
+        "INFRASTRUCTURE_FAILURE",
+        "Authoritative egress-denial count is outside the safe integer range",
+        { retryable: true },
+      );
+    }
+    return count;
   }
 
   async #finalizeFromSandbox(
@@ -2390,8 +2413,20 @@ export class BrokerService {
     if (!resultJson) {
       missingEvidence.push("result_json");
     }
-    const egressDenials = await this.#readEgressDenials(sandbox);
-    await this.#collectArtifacts(sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
+    let egressDenials = 0;
+    let egressTelemetryError: string | null = null;
+    try {
+      egressDenials = await this.#readEgressDenials(sandbox);
+    } catch (error) {
+      egressTelemetryError = safeErrorMessage(error);
+    }
+    let stagingError: string | null = null;
+    try {
+      await this.#collectArtifacts(sandbox, shard.parameters, profile.required_evidence, artifacts, missingEvidence);
+    } catch (error) {
+      stagingError = safeErrorMessage(error);
+      missingEvidence.push("artifact_staging");
+    }
     for (const [kind, relPath] of [
       ["playwright_json", "playwright-results.json"],
       ["k6_summary", toEvidenceRel(String(shard.parameters["summary_path"] ?? "/qaas/out/k6-summary.json"))],
@@ -2516,6 +2551,32 @@ export class BrokerService {
         error_code: "POLICY_REJECTED",
         message: `Non-root execution proof violated (uid=${String(resultJson.uid)}, gid=${String(resultJson.gid)})`,
         retryable: false,
+      });
+      return;
+    }
+
+    if (egressTelemetryError !== null) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "infrastructure_failed",
+        outcome: "infrastructure_failed",
+        classification: "infrastructure_failure",
+        error_code: "INFRASTRUCTURE_FAILURE",
+        message: `Egress denial telemetry failed closed; refusing pass classification: ${egressTelemetryError}`.slice(0, 480),
+        retryable: true,
+      });
+      return;
+    }
+
+    if (stagingError !== null) {
+      await this.#setShardOutcome(executionId, shardKey, attemptNumber, {
+        ...commonPatch,
+        state: "infrastructure_failed",
+        outcome: "infrastructure_failed",
+        classification: "infrastructure_failure",
+        error_code: "INFRASTRUCTURE_FAILURE",
+        message: `Artifact staging failed closed: ${stagingError}`.slice(0, 480),
+        retryable: true,
       });
       return;
     }

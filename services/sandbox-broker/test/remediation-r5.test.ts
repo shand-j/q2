@@ -75,7 +75,12 @@ function stubHandle(id: string, overrides: Partial<SandboxHandleLike> = {}): San
     async sessions() {
       return [];
     },
-    exec() {
+    exec(command: string) {
+      if (command.includes("# qaas-egress-denial-probe-v1")) {
+        return new R5ExecHandle(
+          Promise.resolve({ exitCode: 0, stdout: "0\n", stderr: "", truncated: false, timedOut: false }),
+        );
+      }
       return new R5ExecHandle(Promise.reject(new Error("exec not expected")));
     },
     reattach() {
