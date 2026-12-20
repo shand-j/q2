@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import subprocess
-from typing import Any, cast
+from typing import Any
 
 from qaas.lark_router.config import (
     CHAT_ID_PATTERN,
@@ -136,7 +136,7 @@ class LarkMessenger:
             raise LarkMessengerError(msg, transient=proc.returncode != 2)
 
         try:
-            payload = cast(dict[str, Any], json.loads(proc.stdout))
+            payload: Any = json.loads(proc.stdout)
         except json.JSONDecodeError as exc:
             logger.warning(
                 "Could not parse %s output: %s",
@@ -145,6 +145,15 @@ class LarkMessenger:
             )
             msg = f"lark-cli {argv[2]} returned non-JSON output"
             raise LarkMessengerError(msg, transient=True) from exc
+
+        if not isinstance(payload, dict):
+            logger.warning(
+                "lark-cli %s returned non-object JSON (%s)",
+                argv[2],
+                type(payload).__name__,
+            )
+            msg = f"lark-cli {argv[2]} returned non-object JSON output"
+            raise LarkMessengerError(msg, transient=False)
 
         if payload.get("ok") is False:
             logger.warning(
