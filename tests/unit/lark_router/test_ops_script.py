@@ -75,7 +75,9 @@ def _run_script(
     )
 
 
-def test_script_relative_repo_root_detection_and_foreground_exec(tmp_path: Path) -> None:
+def test_script_relative_repo_root_detection_and_foreground_exec(
+    tmp_path: Path,
+) -> None:
     checkout = tmp_path / "railway-app"
     script, calls_log = _stage_checkout(checkout)
     home = tmp_path / "home"
