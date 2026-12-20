@@ -518,7 +518,7 @@ def test_partial_ddl_08006_upgrade_once_not_masked_and_fresh_db_succeeds(
                 conn.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0003_evidence"
+                == "0004_events"
             )
     finally:
         verify_engine.dispose()
@@ -756,7 +756,7 @@ def test_blueprint_version_default_matches_models_constant_and_overrides(
                 {"i": iid},
             ).one()
         assert row[0] == BLUEPRINT_VERSION == "1.0.0"
-        assert row[1] == "0003_evidence"
+        assert row[1] == "0004_events"
     finally:
         engine.dispose()
 

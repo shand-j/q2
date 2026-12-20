@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -354,6 +355,155 @@ def test_async_sqlite_runner_creates_events_sidecar_at_0004(tmp_path: Path) -> N
         assert set(inspect(engine).get_table_names(schema=EVENTS_SCHEMA)) == (
             EXPECTED_EVENTS_TABLES
         )
+    finally:
+        engine.dispose()
+
+
+def test_env_attaches_both_sidecars_and_records_0004_metadata(tmp_path: Path) -> None:
+    main_db = tmp_path / "plain_caller.sqlite"
+    url = f"sqlite:///{main_db}"
+    iid = "11111111-1111-4111-8111-111111111111"
+    assert run_db_migrations(database_url=url, env={"QAAS_INSTANCE_ID": iid}) == []
+
+    ev_sidecar = Path(str(main_db.resolve()) + ".evidence")
+    events_sidecar = Path(str(main_db.resolve()) + ".events")
+    assert ev_sidecar.exists()
+    assert events_sidecar.exists()
+
+    plain_engine = create_engine(
+        url,
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False, "timeout": 15},
+    )
+    try:
+        with plain_engine.connect() as conn:
+            attached = {row[1] for row in conn.exec_driver_sql("PRAGMA database_list")}
+            assert "evidence" not in attached and "events" not in attached
+
+        _run_alembic(plain_engine, url, "upgrade", "head")
+        with plain_engine.connect() as conn:
+            attached = {row[1] for row in conn.exec_driver_sql("PRAGMA database_list")}
+            assert {"evidence", "events"} <= attached
+            assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+            assert _alembic_version(plain_engine) == "0004_events"
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT schema_revision FROM deployment_instance_metadata "
+                        "WHERE instance_id=:iid"
+                    ),
+                    {"iid": iid},
+                ).scalar_one()
+                == "0004_events"
+            )
+            assert conn.exec_driver_sql("PRAGMA evidence.foreign_key_check").all() == []
+            assert conn.exec_driver_sql("PRAGMA events.foreign_key_check").all() == []
+    finally:
+        plain_engine.dispose()
+
+
+def test_0003_to_0004_upgrade_and_downgrade_preserves_existing_rows(
+    tmp_path: Path,
+) -> None:
+    main_db = tmp_path / "preserve_main.sqlite"
+    ev_db = tmp_path / "preserve_ev.sqlite"
+    events_db = tmp_path / "preserve_events.sqlite"
+    url = f"sqlite:///{main_db}"
+    engine = _make_attached_engine(main_db, ev_db, events_db)
+    try:
+        _run_alembic(engine, url, "upgrade", "0003_evidence")
+        now_dt = datetime.now(UTC)
+        now = now_dt.isoformat().replace("+00:00", "Z")
+        with engine.begin() as conn:
+            digest = "sha256:" + "a" * 64
+            conn.execute(
+                text(
+                    "INSERT INTO deployment_instance_metadata "
+                    "(instance_id, blueprint_version, config_digest, "
+                    "schema_revision, applied_at) "
+                    "VALUES ('inst-keep', '1.0.0', :digest, '0003_evidence', :now)"
+                ),
+                {"digest": digest, "now": now},
+            )
+            conn.execute(
+                EvidenceBase.metadata.tables["evidence.evidence_runs"]
+                .insert()
+                .values(
+                    run_id="run-keep",
+                    instance_id="inst-keep",
+                    attempt=1,
+                    run_spec_sha256="sha256:" + "b" * 64,
+                    status="running",
+                    plan={"shards": []},
+                    started_at=now_dt,
+                    ended_at=None,
+                    created_at=now_dt,
+                    updated_at=now_dt,
+                )
+            )
+
+        _run_alembic(engine, url, "upgrade", "0004_events")
+        assert _alembic_version(engine) == "0004_events"
+        with engine.begin() as conn:
+            _insert_valid_envelope_and_outbox(conn)
+
+        _run_alembic(engine, url, "downgrade", "0003_evidence")
+        assert _alembic_version(engine) == "0003_evidence"
+        assert inspect(engine).get_table_names(schema=EVENTS_SCHEMA) == []
+        with engine.connect() as conn:
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM evidence.evidence_runs "
+                        "WHERE run_id='run-keep'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM deployment_instance_metadata "
+                        "WHERE instance_id='inst-keep'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+            assert conn.exec_driver_sql("PRAGMA evidence.foreign_key_check").all() == []
+
+        _run_alembic(engine, url, "upgrade", "head")
+        assert _alembic_version(engine) == "0004_events"
+        assert set(inspect(engine).get_table_names(schema=EVENTS_SCHEMA)) == (
+            EXPECTED_EVENTS_TABLES
+        )
+        with engine.connect() as conn:
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM events.events_event_envelopes "
+                        "WHERE event_id='evt-1'"
+                    )
+                ).scalar_one()
+                == 0
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM evidence.evidence_runs "
+                        "WHERE run_id='run-keep'"
+                    )
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM deployment_instance_metadata "
+                        "WHERE instance_id='inst-keep'"
+                    )
+                ).scalar_one()
+                == 1
+            )
     finally:
         engine.dispose()
 
