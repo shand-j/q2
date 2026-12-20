@@ -113,10 +113,11 @@ and emits a `TelemetryGapRecord` (`subject_kind="telemetry_outbox"`).
 and broad `except Exception` containment (preserving `CancelledError`), so SDK
 errors (`httpx`, gRPC, `RuntimeError`) and hung backends never escape into run,
 runbook, or evidence paths. Lightweight `health()` probes use
-`health_timeout_seconds` (default `0.5s`), while `export()` and `query()` use
-`backend_timeout_seconds` (default `2.0s`, sized for a full 2048-envelope
-OTLP/gRPC batch over Railway private networking without false-positive
-failures while keeping hangs tightly bounded).
+`health_timeout_seconds` (default `min(0.5s, backend_timeout_seconds)` so an
+explicit tighter backend timeout also bounds health probes), while `export()`
+and `query()` use `backend_timeout_seconds` (default `2.0s`, sized for a full
+2048-envelope OTLP/gRPC batch over Railway private networking without
+false-positive failures while keeping hangs tightly bounded).
 
 `IndependentEvidenceReader` reads run headers from `OrchestrationStore`,
 finalized bundles/artifacts from `EvidenceStore`, and original bytes from

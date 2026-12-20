@@ -234,6 +234,87 @@ async def test_r3_healthy_150ms_export_succeeds_at_default_timeout(
     assert time.monotonic() - t0 < 3.0
 
 
+@pytest.mark.at("AT-012-01")
+async def test_r3_explicit_backend_timeout_bounds_health_by_default(
+    ops_rig: OpsRig,
+) -> None:
+    class _HungHealthBackend(InMemoryTelemetryBackend):
+        async def health(self) -> bool:
+            await asyncio.sleep(3600)
+            return True
+
+    tel = OpsTelemetry(
+        ops_rig.ops_store, _HungHealthBackend(), backend_timeout_seconds=0.05
+    )
+    assert tel.health_timeout_seconds == 0.05
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
+    await tel.record_log("hang-health", ctx)
+    t0 = time.monotonic()
+    res = await tel.flush(ops_rig.instance_id)
+    view = await tel.inspect_run(ops_rig.instance_id, str(ctx.run_id))
+    assert res.backend_available is False
+    assert view.backend_available is False
+    assert time.monotonic() - t0 < 0.5
+
+
+@pytest.mark.at("AT-012-04")
+async def test_r3_queued_leases_hold_source_backpressure_across_rounds(
+    ops_rig: OpsRig,
+) -> None:
+    from qaas.ops.errors import CapacityExceededError
+
+    cfg = CapacityPoolConfig(
+        workspace_sandbox_cap=10,
+        reserved_headroom=2,
+        instance_max_sandboxes=8,
+        class_quotas={CapacityClass.UNIT_API: 8},
+        default_source_quota=8,
+    )
+    managers = [
+        CapacityManager(ops_rig.ops_store, cfg, clock=ops_rig.clock) for _ in range(8)
+    ]
+    for round_no in range(5):
+        reqs = [
+            CapacityRequest(
+                instance_id=(
+                    ops_rig.instance_id if i % 2 == 0 else FOREIGN_INSTANCE_ID
+                ),
+                source_id="src-repo-alpha",
+                capacity_class=CapacityClass.UNIT_API,
+                run_id=str(uuid4()),
+                attempt=1,
+                shard_id=f"s-{round_no * 100 + i}",
+            )
+            for i in range(32)
+        ]
+        if round_no < 2:
+            await asyncio.gather(
+                *(managers[i % 8].acquire(r) for i, r in enumerate(reqs))
+            )
+        else:
+            results = await asyncio.gather(
+                *(managers[i % 8].acquire(r) for i, r in enumerate(reqs)),
+                return_exceptions=True,
+            )
+            assert any(isinstance(r, CapacityExceededError) for r in results)
+        leases = await ops_rig.ops_store.list_capacity_leases()
+        active = [lease for lease in leases if lease.state.value == "active"]
+        assert len(active) == 8
+        for lease in active:
+            await managers[0].release(lease.instance_id, lease.lease_id)
+
+    for state in ("active", "queued"):
+        for lease in await ops_rig.ops_store.list_capacity_leases(states=(state,)):
+            await managers[0].release(lease.instance_id, lease.lease_id)
+    final_reqs = [
+        r.model_copy(update={"shard_id": f"final-{i}"}) for i, r in enumerate(reqs)
+    ]
+    await asyncio.gather(
+        *(managers[i % 8].acquire(r) for i, r in enumerate(final_reqs))
+    )
+    assert len(await ops_rig.ops_store.list_capacity_leases(states=("active",))) == 8
+
+
 @pytest.mark.at("AT-012-05")
 async def test_r3_reconcile_checks_derived_cost_scalars(ops_rig: OpsRig) -> None:
     econ = EconomicsEngine(ops_rig.ops_store, clock=ops_rig.clock)

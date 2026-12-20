@@ -469,12 +469,16 @@ class OpsTelemetry:
         sanitizer: TelemetrySanitizer | None = None,
         max_outbox: int = MAX_OUTBOX_PENDING,
         backend_timeout_seconds: float = DEFAULT_BACKEND_TIMEOUT_SECONDS,
-        health_timeout_seconds: float = DEFAULT_HEALTH_TIMEOUT_SECONDS,
+        health_timeout_seconds: float | None = None,
     ) -> None:
         """Initialize over an instance-local ``OpsStore`` and optional backend."""
         if not math.isfinite(backend_timeout_seconds) or backend_timeout_seconds <= 0:
             msg = "backend_timeout_seconds must be positive and finite"
             raise ValueError(msg)
+        if health_timeout_seconds is None:
+            health_timeout_seconds = min(
+                DEFAULT_HEALTH_TIMEOUT_SECONDS, backend_timeout_seconds
+            )
         if not math.isfinite(health_timeout_seconds) or health_timeout_seconds <= 0:
             msg = "health_timeout_seconds must be positive and finite"
             raise ValueError(msg)

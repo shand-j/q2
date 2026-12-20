@@ -105,9 +105,10 @@ gaps never mask missing run identities).
    assigned, durable per-instance sequences (`ops_telemetry_state`), so clean
    flush + restart never reuses exported sequence numbers.
 2. `flush()` and `inspect_run()` bound every backend call with `asyncio.wait_for`
-   — `health()` at `health_timeout_seconds` (default `0.5s`), `export()` and
-   `query()` at `backend_timeout_seconds` (default `2.0s`, sized for a
-   2048-envelope OTLP/gRPC batch on Railway) — and contain all `Exception`s,
+   — `health()` at `health_timeout_seconds` (default
+   `min(0.5s, backend_timeout_seconds)`), `export()` and `query()` at
+   `backend_timeout_seconds` (default `2.0s`, sized for a 2048-envelope
+   OTLP/gRPC batch on Railway) — and contain all `Exception`s,
    returning `backend_available=False` and retaining envelopes without raising
    into run, runbook, or evidence paths.
 3. Bounded outbox evictions increment durable `dropped_pending` (reported in

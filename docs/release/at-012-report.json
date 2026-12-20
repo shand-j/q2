@@ -136,6 +136,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_explicit_backend_timeout_bounds_health_by_default",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_healthy_150ms_export_succeeds_at_default_timeout",
           "outcome": "passed"
         },
@@ -153,7 +157,7 @@
         }
       ],
       "failed": 0,
-      "passed": 37,
+      "passed": 38,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -190,6 +194,7 @@
         "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[True]",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_disabled_model_route_model_copy_bypass_scrubbed",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_disabled_model_route_route_id_scrubbed",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_explicit_backend_timeout_bounds_health_by_default",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_healthy_150ms_export_succeeds_at_default_timeout",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_model_call_gap_does_not_mask_terminal_run_coverage",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_outbox_gap_does_not_mask_terminal_run_coverage",
@@ -348,6 +353,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_queued_leases_hold_source_backpressure_across_rounds",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[memory]",
           "outcome": "passed"
         },
@@ -357,7 +366,7 @@
         }
       ],
       "failed": 0,
-      "passed": 16,
+      "passed": 17,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -375,6 +384,7 @@
         "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../tmp/client-secret.py]",
         "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/local/bin/implant]",
         "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_untrusted_attester_rejected",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_queued_leases_hold_source_backpressure_across_rounds",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[memory]",
         "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[sql]"
       ]
