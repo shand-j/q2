@@ -74,6 +74,7 @@ class RecordContent(ContractModel):
     task_id: Identifier | None = None
     task_tags: tuple[str, ...] = ()
     instruction_trust: InstructionTrust = InstructionTrust.UNTRUSTED_DATA
+    source_material_sha256: Sha256Digest | None = None
 
 
 class StoredKnowledgeRecord(ContractModel):
@@ -415,6 +416,7 @@ class KnowledgeStore:
                 created_at=now,
             )
             session.add(row)
+            await session.flush()
             for link in record.links:
                 session.add(
                     KnowledgeLinkRow(
@@ -457,7 +459,9 @@ class KnowledgeStore:
                         instance_id=record.instance_id,
                         connector_id=content.source_connector_id,
                         record_key_digest=sha256_digest(content.record_key),
-                        content_sha256=content_sha256,
+                        content_sha256=(
+                            content.source_material_sha256 or content_sha256
+                        ),
                         knowledge_id=record.knowledge_id,
                         version=record.version,
                         source_version=record.provenance[0].source_version,

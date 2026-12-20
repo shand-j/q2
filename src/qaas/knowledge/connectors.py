@@ -260,13 +260,25 @@ def path_matches_globs(path: str, globs: Sequence[str]) -> bool:
     return False
 
 
-def extract_repo_path(uri: str) -> str | None:
-    """Extract a normalized repository-relative path from ``repo://`` or POSIX URI."""
+def extract_repo_path(uri: str, repository: str | None = None) -> str | None:
+    """Extract a normalized repository-relative path from ``repo://`` or POSIX URI.
+
+    ``repo://`` URIs use the canonical ``repo://<owner>/<repo>/<path>`` layout
+    (matching ``contracts/v1/examples/context-bundle.json``). When ``repository``
+    is supplied, the URI must match that exact repository prefix.
+    """
     if uri.startswith("repo://"):
         remainder = uri[len("repo://") :]
-        if "/" not in remainder:
-            return None
-        path = remainder.split("/", 1)[1]
+        if repository is not None:
+            prefix = repository.strip("/") + "/"
+            if not remainder.startswith(prefix):
+                return None
+            path = remainder[len(prefix) :]
+        else:
+            parts = remainder.split("/")
+            if len(parts) < 3 or not parts[0] or not parts[1]:
+                return None
+            path = "/".join(parts[2:])
     elif uri.startswith("file://"):
         path = uri[len("file://") :].lstrip("/")
     elif "://" in uri:
@@ -658,6 +670,7 @@ class BaseConnector:
             task_id=record.task_id,
             task_tags=record.task_tags,
             instruction_trust=InstructionTrust.UNTRUSTED_DATA,
+            source_material_sha256=content_sha256,
         )
         with self.telemetry.span(
             "qaas.knowledge.record.write",
@@ -702,7 +715,7 @@ class BaseConnector:
         ):
             return False, "invalid_source_revision"
         if record.source_object is not None and scope.allowed_path_globs:
-            path = extract_repo_path(record.source_object.uri)
+            path = extract_repo_path(record.source_object.uri, record.repository)
             if path is None or not path_matches_globs(path, scope.allowed_path_globs):
                 return False, "out_of_scope_path"
         if (
@@ -892,12 +905,20 @@ class FileRepositorySource:
     def _safe_file(self, relative: str) -> Path | None:
         if not path_matches_globs(relative, self.scope.allowed_path_globs):
             return None
-        if any(part in SKIPPED_REPO_DIRS for part in PurePosixPath(relative).parts):
+        pure = PurePosixPath(relative)
+        if pure.is_absolute() or any(part in ("", ".", "..") for part in pure.parts):
             return None
-        candidate = (self.root / relative).resolve()
+        if any(part in SKIPPED_REPO_DIRS for part in pure.parts):
+            return None
+        current = self.root
+        for part in pure.parts:
+            current = current / part
+            if current.is_symlink():
+                return None
+        candidate = current.resolve()
         if not candidate.is_relative_to(self.root) or not candidate.is_file():
             return None
-        if candidate.is_symlink() or candidate.stat().st_size > MAX_SOURCE_FILE_BYTES:
+        if candidate.stat().st_size > MAX_SOURCE_FILE_BYTES:
             return None
         return candidate
 
