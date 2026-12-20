@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from enum import StrEnum
 from queue import Empty, Full, Queue
-from typing import Any, TextIO
+from typing import IO, Any
 
 from pydantic import ValidationError
 
@@ -177,7 +177,7 @@ class LarkEventConsumer:
                 proc.wait()
         logger.info("lark-cli consumer stopped")
 
-    def _read_bounded_line(self, stdout: TextIO) -> str | None:
+    def _read_bounded_line(self, stdout: IO[str]) -> str | None:
         """Read one NDJSON line bounded by max_line_bytes, draining oversized lines."""
         line = stdout.readline(self.max_line_bytes + 2)
         if not line:
