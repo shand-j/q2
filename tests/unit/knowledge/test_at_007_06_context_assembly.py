@@ -96,7 +96,7 @@ async def test_bundle_is_bounded_reproducible_and_explicit_about_gaps(
         ),
     )
     await rig.store.add_link(
-        rig.worker,
+        rig.steward,
         INSTANCE_ID,
         src=KnowledgeRef(knowledge_id=R_TOP, version=1),
         relationship=RelationshipType.CONTRADICTS,

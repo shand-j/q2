@@ -164,21 +164,31 @@ async def test_agent_privileged_mutations_fail_closed_with_403(
         make_record(knowledge_id=RULE_B),
         content=RecordContent(content_text="rule B"),
     )
+    with pytest.raises(KnowledgeAuthorizationError):
+        await rig.store.add_link(
+            rig.agent,
+            INSTANCE_ID,
+            src=KnowledgeRef(knowledge_id=RULE_A, version=1),
+            relationship=RelationshipType.CONTRADICTS,
+            dst_knowledge_id=RULE_B,
+        )
+
     link = await rig.store.add_link(
-        rig.agent,
+        rig.worker,
         INSTANCE_ID,
-        src=KnowledgeRef(knowledge_id=RULE_A, version=1),
+        src=KnowledgeRef(knowledge_id=CANDIDATE_ID, version=1),
         relationship=RelationshipType.CONTRADICTS,
-        dst_knowledge_id=RULE_B,
+        dst_knowledge_id=RULE_A,
     )
     assert link.resolution_status == "open"
+    assert link.steward_endorsed is False
 
     with pytest.raises(KnowledgeAuthorizationError) as resolve_exc:
         await rig.store.resolve_contradiction(
             rig.agent,
             INSTANCE_ID,
-            src=KnowledgeRef(knowledge_id=RULE_A, version=1),
-            dst_knowledge_id=RULE_B,
+            src=KnowledgeRef(knowledge_id=CANDIDATE_ID, version=1),
+            dst_knowledge_id=RULE_A,
             note="agent self-resolution",
         )
     assert resolve_exc.value.status_code == 403
@@ -214,7 +224,7 @@ async def test_steward_resolves_contradiction_and_owner_updates_retention(
         content=RecordContent(content_text="rule B"),
     )
     await rig.store.add_link(
-        rig.worker,
+        rig.steward,
         INSTANCE_ID,
         src=KnowledgeRef(knowledge_id=RULE_A, version=1),
         relationship=RelationshipType.CONTRADICTS,

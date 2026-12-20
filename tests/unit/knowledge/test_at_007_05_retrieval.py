@@ -210,7 +210,7 @@ async def test_contradictory_records_are_labeled_uncertain(rig: KnowledgeRig) ->
         ),
     )
     await rig.store.add_link(
-        rig.worker,
+        rig.steward,
         INSTANCE_ID,
         src=KnowledgeRef(knowledge_id=R_EXACT, version=1),
         relationship=RelationshipType.CONTRADICTS,
