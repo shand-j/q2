@@ -206,8 +206,11 @@ async def test_inmemory_store_outbox_bound_and_audit_tamper() -> None:
     calls = await store.list_model_calls(INSTANCE_ID)
     assert len(calls) == 1
     gaps = await store.list_telemetry_gaps(INSTANCE_ID)
-    assert len(gaps) == 1
-    assert "event_id" in gaps[0].missing_fields
+    call_gaps = [g for g in gaps if g.subject_kind == "model_call"]
+    drop_gaps = [g for g in gaps if g.subject_kind == "telemetry_outbox"]
+    assert len(call_gaps) == 1
+    assert "event_id" in call_gaps[0].missing_fields
+    assert len(drop_gaps) == 3
 
     await store.save_instance_controls(
         InstanceControls(instance_id=INSTANCE_ID, updated_at="2026-12-20T12:00:00Z")

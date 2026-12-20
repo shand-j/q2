@@ -12,7 +12,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from qaas.contracts.common import ContractModel, Identifier, JsonInt, UtcTimestamp
 from qaas.contracts.models import RunSpec
@@ -116,6 +116,25 @@ class CorrelationContext(ContractModel):
         default=None, pattern=r"^[0-9a-f]{32}$", description="W3C trace ID"
     )
 
+    @field_validator(
+        "workflow_id",
+        "sandbox_id",
+        "shard_id",
+        "acceptance_id",
+        "idempotency_key",
+    )
+    @classmethod
+    def _check_identifier_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            msg = "correlation identifiers must not contain control characters"
+            raise ValueError(msg)
+        if not value.strip():
+            msg = "correlation identifiers must not be blank"
+            raise ValueError(msg)
+        return value
+
     @classmethod
     def from_run_spec(
         cls,
@@ -147,7 +166,7 @@ class CorrelationContext(ContractModel):
 
     def with_updates(self, **updates: Any) -> CorrelationContext:
         """Return a validated copy with stage identities attached."""
-        return self.model_copy(update=updates)
+        return type(self).model_validate({**self.model_dump(mode="json"), **updates})
 
     def missing_fields(self, required: tuple[str, ...]) -> list[str]:
         """Return required identity fields that are absent or empty."""
@@ -207,11 +226,11 @@ class CorrelationContext(ContractModel):
 
 
 class TelemetryGapRecord(ContractModel):
-    """Explicit record emitted when a terminal run or model call lacks identities."""
+    """Explicit record for missing identities or bounded outbox eviction."""
 
     gap_id: Identifier
     instance_id: Identifier
-    subject_kind: Literal["terminal_run", "model_call"]
+    subject_kind: Literal["terminal_run", "model_call", "telemetry_outbox"]
     subject_id: str = Field(min_length=1, max_length=256)
     run_id: Identifier | None = None
     attempt: JsonInt | None = Field(default=None, ge=1)
@@ -225,7 +244,7 @@ class TelemetryGapRecord(ContractModel):
         cls,
         *,
         instance_id: str,
-        subject_kind: Literal["terminal_run", "model_call"],
+        subject_kind: Literal["terminal_run", "model_call", "telemetry_outbox"],
         subject_id: str,
         missing_fields: list[str],
         reason: str,
@@ -233,18 +252,19 @@ class TelemetryGapRecord(ContractModel):
         detected_at: str,
     ) -> TelemetryGapRecord:
         """Construct a deterministic telemetry-gap record."""
+        bounded_subject = subject_id[:256]
         gap_id = deterministic_id(
             "telemetry-gap",
             instance_id,
             subject_kind,
-            subject_id,
+            bounded_subject,
             ",".join(sorted(missing_fields)),
         )
         return cls(
             gap_id=gap_id,
             instance_id=instance_id,
             subject_kind=subject_kind,
-            subject_id=subject_id,
+            subject_id=bounded_subject,
             run_id=context.run_id if context else None,
             attempt=context.attempt if context else None,
             missing_fields=sorted(set(missing_fields)),

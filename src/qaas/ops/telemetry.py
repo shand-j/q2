@@ -10,10 +10,12 @@ through :class:`IndependentEvidenceReader` (FR-012-02, AT-012-01).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import math
 import re
-from collections.abc import Iterable, Mapping
-from typing import Any, Literal, Protocol
+from collections.abc import Awaitable, Iterable, Mapping
+from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import urlsplit
 
 from pydantic import Field
@@ -22,6 +24,7 @@ from qaas.contracts.common import ContractModel, RunState
 from qaas.contracts.models import EvidenceBundle
 from qaas.contracts.redaction import REDACTED
 from qaas.events.redaction import DEFAULT_REDACTOR, GatewayRedactor
+from qaas.evidence.errors import ArtifactTooLargeError, EvidenceNotFoundError
 from qaas.evidence.specs import StoredArtifact
 from qaas.evidence.storage import ArtifactBlobStore
 from qaas.evidence.store import EvidenceStore
@@ -40,6 +43,9 @@ from .store import OpsProjectionSource, OpsStore
 
 MAX_ATTRIBUTE_VALUE_LENGTH = 256
 MAX_OUTBOX_PENDING = 2048
+DEFAULT_BACKEND_TIMEOUT_SECONDS = 2.0
+
+_T = TypeVar("_T")
 
 TERMINAL_RUN_STATES: frozenset[RunState] = frozenset(
     {
@@ -130,7 +136,7 @@ _ALLOWED_REF_SUFFIXES = ("_ref", "_refs", ".ref", ".refs")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b", re.IGNORECASE)
 _PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*")
-_RAW_HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{64}\b")
+_RAW_HEX_SECRET_RE = re.compile(r"(?<!sha256:)[0-9a-fA-F]{64}")
 _URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)[^@\s]+(@)")
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _SECRET_SCHEME_RE = re.compile(r"^(?:secret|vault|env-ref)://[A-Za-z0-9._/-]+$")
@@ -172,7 +178,9 @@ class TelemetrySanitizer:
             return key.endswith(_ALLOWED_REF_SUFFIXES)
         return False
 
-    def scrub_text(self, value: str) -> str:
+    def scrub_text(
+        self, value: str, *, max_length: int = MAX_ATTRIBUTE_VALUE_LENGTH
+    ) -> str:
         """Scrub credentials, PII, URL passwords, code fences, and raw hex keys."""
         cleaned = _PRIVATE_KEY_RE.sub(REDACTED, value)
         cleaned = _CODE_FENCE_RE.sub(REDACTED, cleaned)
@@ -182,10 +190,68 @@ class TelemetrySanitizer:
         cleaned = _BEARER_RE.sub(REDACTED, cleaned)
         cleaned = _EMAIL_RE.sub("[REDACTED_EMAIL]", cleaned)
         cleaned = _RAW_HEX_SECRET_RE.sub("[REDACTED_HEX]", cleaned)
-        if len(cleaned) > MAX_ATTRIBUTE_VALUE_LENGTH:
+        cleaned = "".join(ch for ch in cleaned if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+        if len(cleaned) > max_length:
             digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
-            cleaned = f"{cleaned[:MAX_ATTRIBUTE_VALUE_LENGTH]}…[truncated:{digest}]"
+            suffix = f"…[truncated:{digest}]"
+            keep = max(0, max_length - len(suffix))
+            cleaned = f"{cleaned[:keep]}{suffix}"
         return cleaned
+
+    def sanitize_name(self, name: str) -> str:
+        """Scrub and bound a signal/span/log name to 256 characters."""
+        cleaned = self.scrub_text(str(name)).strip()
+        return cleaned or "qaas.redacted"
+
+    def sanitize_context(
+        self, context: CorrelationContext
+    ) -> tuple[CorrelationContext, list[str]]:
+        """Scrub free-form correlation IDs and model route labels."""
+        updates: dict[str, Any] = {}
+        redacted: list[str] = []
+        limits = {
+            "workflow_id": 256,
+            "sandbox_id": 256,
+            "shard_id": 128,
+            "acceptance_id": 128,
+            "idempotency_key": 256,
+        }
+        for field, limit in limits.items():
+            value = getattr(context, field)
+            if value is None:
+                continue
+            cleaned = self.scrub_text(value, max_length=limit).strip()
+            if not cleaned:
+                cleaned = REDACTED
+            if cleaned != value:
+                updates[field] = cleaned
+                redacted.append(f"qaas.{field}")
+        route = context.model_route
+        if not route.is_disabled:
+            provider = self.scrub_text(route.provider, max_length=64)
+            model = self.scrub_text(route.model, max_length=128)
+            route_id = self.scrub_text(route.route_id, max_length=128)
+            if (provider, model, route_id) != (
+                route.provider,
+                route.model,
+                route.route_id,
+            ):
+                updates["model_route"] = route.model_copy(
+                    update={
+                        "provider": provider,
+                        "model": model,
+                        "route_id": route_id,
+                    }
+                )
+                redacted.append("qaas.model_route")
+        if not updates:
+            return context, []
+        return (
+            CorrelationContext.model_validate(
+                {**context.model_dump(mode="json"), **updates}
+            ),
+            sorted(set(redacted)),
+        )
 
     def sanitize(
         self,
@@ -216,6 +282,12 @@ class TelemetrySanitizer:
                 clean[key] = raw_value
                 continue
             if isinstance(raw_value, (int, float)):
+                if isinstance(raw_value, float) and not math.isfinite(raw_value):
+                    if strict:
+                        msg = f"telemetry attribute {key!r} must be finite"
+                        raise TelemetryPolicyError(msg)
+                    redacted.append(key)
+                    continue
                 clean[key] = raw_value
                 continue
             if not isinstance(raw_value, str):
@@ -231,7 +303,10 @@ class TelemetrySanitizer:
                         raise TelemetryPolicyError(msg)
                     redacted.append(key)
                     continue
-                clean[key] = raw_value
+                scrubbed_ref = self.scrub_text(raw_value)
+                if scrubbed_ref != raw_value:
+                    redacted.append(key)
+                clean[key] = scrubbed_ref
                 continue
             if key == "qaas.artifact_uri":
                 if not _is_safe_artifact_ref(raw_value):
@@ -240,7 +315,10 @@ class TelemetrySanitizer:
                         raise TelemetryPolicyError(msg)
                     redacted.append(key)
                     continue
-                clean[key] = raw_value
+                scrubbed_uri = self.scrub_text(raw_value)
+                if scrubbed_uri != raw_value:
+                    redacted.append(key)
+                clean[key] = scrubbed_uri
                 continue
             scrubbed = self.scrub_text(raw_value)
             if scrubbed != raw_value:
@@ -351,25 +429,25 @@ class OpsTelemetry:
         clock: Clock | None = None,
         sanitizer: TelemetrySanitizer | None = None,
         max_outbox: int = MAX_OUTBOX_PENDING,
+        backend_timeout_seconds: float = DEFAULT_BACKEND_TIMEOUT_SECONDS,
     ) -> None:
         """Initialize over an instance-local ``OpsStore`` and optional backend."""
+        if not math.isfinite(backend_timeout_seconds) or backend_timeout_seconds <= 0:
+            msg = "backend_timeout_seconds must be positive and finite"
+            raise ValueError(msg)
+        if max_outbox < 1:
+            msg = "max_outbox must be >= 1"
+            raise ValueError(msg)
         self.store = store
         self.backend = backend
         self.clock = clock or SystemClock()
         self.sanitizer = sanitizer or TelemetrySanitizer()
         self.max_outbox = max_outbox
-        self._seq = 0
-        self._dropped_total = 0
+        self.backend_timeout_seconds = backend_timeout_seconds
+        self._signal_lock = asyncio.Lock()
 
-    async def _next_sequence(self, instance_id: str) -> int:
-        if self._seq == 0:
-            pending = await self.store.list_telemetry_outbox(
-                instance_id, limit=self.max_outbox
-            )
-            if pending:
-                self._seq = max(e.sequence for e in pending)
-        self._seq += 1
-        return self._seq
+    async def _backend_call(self, awaitable: Awaitable[_T]) -> _T:
+        return await asyncio.wait_for(awaitable, timeout=self.backend_timeout_seconds)
 
     async def record_signal(
         self,
@@ -379,21 +457,44 @@ class OpsTelemetry:
         attributes: Mapping[str, Any] | None = None,
     ) -> TelemetryEnvelope:
         """Sanitize and durably journal one telemetry signal before export."""
+        clean_context, ctx_redacted = self.sanitizer.sanitize_context(context)
+        clean_name = self.sanitizer.sanitize_name(name)
         clean, redacted = self.sanitizer.sanitize(
-            {**context.to_otel_attributes(), **dict(attributes or {})}
+            {
+                **clean_context.to_otel_attributes(),
+                **dict(attributes or {}),
+            }
         )
-        seq = await self._next_sequence(context.instance_id)
         envelope = TelemetryEnvelope(
-            sequence=seq,
-            instance_id=context.instance_id,
+            sequence=0,
+            instance_id=clean_context.instance_id,
             signal_kind=signal_kind,
-            name=name,
+            name=clean_name,
             attributes=clean,
-            correlation=context,
-            redacted_keys=redacted,
+            correlation=clean_context,
+            redacted_keys=sorted(set(redacted + ctx_redacted)),
             recorded_at=self.clock.now_iso(),
         )
-        await self.store.enqueue_telemetry([envelope], max_pending=self.max_outbox)
+        async with self._signal_lock:
+            _, dropped = await self.store.enqueue_telemetry(
+                [envelope], max_pending=self.max_outbox
+            )
+            if dropped > 0:
+                gap = TelemetryGapRecord.create(
+                    instance_id=clean_context.instance_id,
+                    subject_kind="telemetry_outbox",
+                    subject_id=(
+                        f"outbox:{clean_context.instance_id}:{envelope.sequence}"
+                    ),
+                    missing_fields=["outbox_envelopes"],
+                    reason=(
+                        f"evicted {dropped} telemetry envelope(s) at "
+                        f"max_outbox={self.max_outbox}"
+                    ),
+                    context=clean_context,
+                    detected_at=self.clock.now_iso(),
+                )
+                await self.store.save_telemetry_gap(gap)
         return envelope
 
     async def record_span(
@@ -434,34 +535,53 @@ class OpsTelemetry:
         )
 
     async def flush(self, instance_id: str) -> TelemetryFlushResult:
-        """Export buffered envelopes, retaining them on any backend outage."""
+        """Export buffered envelopes, containing all backend errors and hangs."""
         pending = await self.store.list_telemetry_outbox(
             instance_id, limit=self.max_outbox
         )
+        dropped = await self.store.drain_telemetry_dropped(instance_id)
         if not pending:
+            healthy = False
+            if self.backend is not None:
+                try:
+                    healthy = await self._backend_call(self.backend.health())
+                except Exception:
+                    healthy = False
             return TelemetryFlushResult(
                 instance_id=instance_id,
                 exported=0,
                 buffered=0,
-                dropped=self._dropped_total,
-                backend_available=self.backend is not None,
+                dropped=dropped,
+                backend_available=healthy,
             )
-        if self.backend is None or not await self.backend.health():
+        if self.backend is None:
             return TelemetryFlushResult(
                 instance_id=instance_id,
                 exported=0,
                 buffered=len(pending),
-                dropped=self._dropped_total,
+                dropped=dropped,
                 backend_available=False,
             )
         try:
-            await self.backend.export(pending)
-        except (TelemetryUnavailableError, TimeoutError, ConnectionError, OSError):
+            healthy = await self._backend_call(self.backend.health())
+        except Exception:
+            healthy = False
+        if not healthy:
             return TelemetryFlushResult(
                 instance_id=instance_id,
                 exported=0,
                 buffered=len(pending),
-                dropped=self._dropped_total,
+                dropped=dropped,
+                backend_available=False,
+            )
+        try:
+            await self._backend_call(self.backend.export(pending))
+        except Exception:
+            return TelemetryFlushResult(
+                instance_id=instance_id,
+                exported=0,
+                buffered=len(pending),
+                dropped=dropped,
                 backend_available=False,
             )
         await self.store.delete_telemetry_outbox(
@@ -474,15 +594,16 @@ class OpsTelemetry:
             instance_id=instance_id,
             exported=len(pending),
             buffered=len(remaining),
-            dropped=self._dropped_total,
+            dropped=dropped,
             backend_available=True,
         )
 
     async def save_identity_link(self, context: CorrelationContext) -> None:
-        """Persist the latest correlation context for a run attempt."""
-        if context.run_id is not None and context.attempt is not None:
+        """Persist the sanitized correlation context for a run attempt."""
+        clean_context, _ = self.sanitizer.sanitize_context(context)
+        if clean_context.run_id is not None and clean_context.attempt is not None:
             await self.store.save_identity_link(
-                context, updated_at=self.clock.now_iso()
+                clean_context, updated_at=self.clock.now_iso()
             )
 
     async def record_model_call(
@@ -495,6 +616,7 @@ class OpsTelemetry:
         cost_usd: float = 0.0,
     ) -> ModelCallRecord:
         """Record a model call (or disabled route) with NFR-012-01 gap tracking."""
+        context, _ = self.sanitizer.sanitize_context(context)
         await self.save_identity_link(context)
         call_id = new_ops_id(
             "model-call",
@@ -548,6 +670,7 @@ class OpsTelemetry:
         require_acceptance: bool = True,
     ) -> list[str]:
         """Validate NFR-012-01 identities for a terminal run, emitting gaps."""
+        context, _ = self.sanitizer.sanitize_context(context)
         await self.save_identity_link(context)
         missing = context.validate_for(
             "terminal_run",
@@ -598,11 +721,15 @@ class OpsTelemetry:
         ]
         exported: list[TelemetryEnvelope] = []
         available = False
-        if self.backend is not None and await self.backend.health():
+        if self.backend is not None:
             try:
-                exported = await self.backend.query(instance_id, run_id=run_id)
-                available = True
-            except (TelemetryUnavailableError, TimeoutError, ConnectionError, OSError):
+                healthy = await self._backend_call(self.backend.health())
+                if healthy:
+                    exported = await self._backend_call(
+                        self.backend.query(instance_id, run_id=run_id)
+                    )
+                    available = True
+            except Exception:
                 available = False
         return RunTelemetryView(
             context=context,
@@ -712,9 +839,13 @@ class IndependentEvidenceReader:
             if artifact.status.value == "deleted":
                 verified[artifact.artifact_id] = False
                 continue
-            data = await self._blobs.read_bytes(
-                artifact.storage_key, max_bytes=max(artifact.size_bytes, 1)
-            )
+            try:
+                data = await self._blobs.read_bytes(
+                    artifact.storage_key, max_bytes=max(artifact.size_bytes, 1)
+                )
+            except (ArtifactTooLargeError, EvidenceNotFoundError, OSError):
+                verified[artifact.artifact_id] = False
+                continue
             digest = "sha256:" + hashlib.sha256(data).hexdigest()
             verified[artifact.artifact_id] = (
                 digest == artifact.digest and len(data) == artifact.size_bytes

@@ -74,9 +74,7 @@ async def _seed_run(
     *,
     accepted: bool = True,
 ) -> tuple[Any, str]:
-    spec = make_run_spec(
-        ops_rig.run_spec_template, repository=repo, playbook=playbook
-    )
+    spec = make_run_spec(ops_rig.run_spec_template, repository=repo, playbook=playbook)
     run = await persist_run(ops_rig, spec, final_state=RunState.PROPOSED)
     await persist_shard(ops_rig, run)
     bundle, _ = await persist_complete_evidence(ops_rig, run)
@@ -98,9 +96,7 @@ async def _seed_run(
             reason="reviewed",
         )
     )
-    await ops_rig.telemetry.save_identity_link(
-        CorrelationContext.from_run_spec(spec)
-    )
+    await ops_rig.telemetry.save_identity_link(CorrelationContext.from_run_spec(spec))
     return run, pid
 
 
@@ -138,8 +134,10 @@ async def test_r2_assert_reconciled_detects_all_tamper_vectors(
             update={
                 "overall": report.overall.model_copy(
                     update={
-                        "cost_per_accepted_proposal": report.overall.cost_per_accepted_proposal.model_copy(
-                            update={"numerator": 9999.0, "value": 9999.0}
+                        "cost_per_accepted_proposal": (
+                            report.overall.cost_per_accepted_proposal.model_copy(
+                                update={"numerator": 9999.0, "value": 9999.0}
+                            )
                         )
                     }
                 )
@@ -176,9 +174,7 @@ async def test_r2_shared_costs_conserve_segment_sums(ops_rig: OpsRig) -> None:
     econ = EconomicsEngine(ops_rig.ops_store, clock=ops_rig.clock)
     sc = ScorecardEngine(ops_rig.ops_store, economics=econ, clock=ops_rig.clock)
     r1, _ = await _seed_run(ops_rig, "synthetic-org/ledger-service", "unit")
-    r2, _ = await _seed_run(
-        ops_rig, "synthetic-org/checkout-web", "browser_e2e"
-    )
+    r2, _ = await _seed_run(ops_rig, "synthetic-org/checkout-web", "browser_e2e")
     await econ.record_cost(_cost(ops_rig, 10.0, run_id=r1.run_id, task_type="unit"))
     await econ.record_cost(
         _cost(ops_rig, 20.0, run_id=r2.run_id, task_type="browser_e2e")
@@ -210,7 +206,7 @@ async def test_r2_overflow_cost_rejected(ops_rig: OpsRig) -> None:
     econ = EconomicsEngine(ops_rig.ops_store, clock=ops_rig.clock)
     for _ in range(2):
         await econ.record_cost(_cost(ops_rig, 1e308))
-    with pytest.raises(ReconciliationError, match="finite|overflow"):
+    with pytest.raises(ReconciliationError, match=r"finite|overflow"):
         await econ.build_report(ops_rig.instance_id)
     with pytest.raises(ValidationError):
         _cost(ops_rig, 1e308).model_validate(

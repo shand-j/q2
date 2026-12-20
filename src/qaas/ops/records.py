@@ -6,7 +6,7 @@ import math
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from qaas.contracts.common import (
     ContractModel,
@@ -41,7 +41,7 @@ class TelemetrySignalKind(StrEnum):
 class TelemetryEnvelope(ContractModel):
     """Sanitized telemetry envelope persisted in the durable outbox."""
 
-    sequence: JsonInt = Field(ge=1)
+    sequence: JsonInt = Field(ge=0)
     instance_id: Identifier
     signal_kind: TelemetrySignalKind
     name: str = Field(min_length=1, max_length=256)
@@ -49,6 +49,17 @@ class TelemetryEnvelope(ContractModel):
     correlation: CorrelationContext
     redacted_keys: list[str] = Field(default_factory=list)
     recorded_at: UtcTimestamp
+
+    @field_validator("attributes")
+    @classmethod
+    def _check_finite_attributes(
+        cls, value: dict[str, str | int | float | bool]
+    ) -> dict[str, str | int | float | bool]:
+        for key, item in value.items():
+            if isinstance(item, float) and not math.isfinite(item):
+                msg = f"telemetry attribute {key!r} must be finite"
+                raise ValueError(msg)
+        return value
 
 
 class ModelCallRecord(ContractModel):

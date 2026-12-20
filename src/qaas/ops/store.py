@@ -215,6 +215,17 @@ class OpsTelemetryOutboxRow(OpsBase):
     recorded_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
+class OpsTelemetryStateRow(OpsBase):
+    """Per-instance monotonic outbox sequence and unreported drop counter."""
+
+    __tablename__ = "ops_telemetry_state"
+
+    instance_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    next_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    dropped_pending: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
 class OpsAlertRow(OpsBase):
     """Actionable operational/security alert."""
 
@@ -481,7 +492,7 @@ class OpsStore(Protocol):
     async def enqueue_telemetry(
         self, envelopes: Sequence[TelemetryEnvelope], *, max_pending: int
     ) -> tuple[int, int]:
-        """Append telemetry envelopes to the durable outbox with a bound."""
+        """Atomically assign sequences, append to the bounded outbox, count drops."""
         ...
 
     async def list_telemetry_outbox(
@@ -494,6 +505,10 @@ class OpsStore(Protocol):
         self, instance_id: str, sequences: Sequence[int]
     ) -> None:
         """Remove exported telemetry envelopes from the outbox."""
+        ...
+
+    async def drain_telemetry_dropped(self, instance_id: str) -> int:
+        """Return and reset the unreported evicted-envelope count."""
         ...
 
     async def save_alert(self, alert: OperationalAlert) -> OperationalAlert:
@@ -692,6 +707,7 @@ class InMemoryOpsStore:
         self._model_calls: dict[tuple[str, str], ModelCallRecord] = {}
         self._gaps: dict[tuple[str, str], TelemetryGapRecord] = {}
         self._outbox: dict[str, dict[int, TelemetryEnvelope]] = {}
+        self._telemetry_state: dict[str, list[int]] = {}
         self._alerts: dict[tuple[str, str], OperationalAlert] = {}
         self._work_items: dict[tuple[str, str], QeWorkItem] = {}
         self._reviews: dict[tuple[str, str], ReviewDecisionRecord] = {}
@@ -816,18 +832,26 @@ class InMemoryOpsStore:
     async def enqueue_telemetry(
         self, envelopes: Sequence[TelemetryEnvelope], *, max_pending: int
     ) -> tuple[int, int]:
-        """Append telemetry envelopes to the durable outbox with a bound."""
+        """Atomically assign sequences, append to the bounded outbox, count drops."""
         if not envelopes:
             return 0, 0
+        instance_id = envelopes[0].instance_id
+        for env in envelopes:
+            _check_instance(env.instance_id, instance_id)
         async with self._lock:
-            box = self._outbox.setdefault(envelopes[0].instance_id, {})
+            state = self._telemetry_state.setdefault(instance_id, [1, 0])
+            box = self._outbox.setdefault(instance_id, {})
             for env in envelopes:
-                box[env.sequence] = env.model_copy(deep=True)
+                seq = max(state[0], env.sequence) if env.sequence > 0 else state[0]
+                state[0] = seq + 1
+                env.sequence = seq
+                box[seq] = env.model_copy(deep=True)
             dropped = 0
             while len(box) > max_pending:
                 oldest = min(box)
                 del box[oldest]
                 dropped += 1
+            state[1] += dropped
             return len(box), dropped
 
     async def list_telemetry_outbox(
@@ -846,6 +870,14 @@ class InMemoryOpsStore:
             box = self._outbox.get(instance_id, {})
             for seq in sequences:
                 box.pop(seq, None)
+
+    async def drain_telemetry_dropped(self, instance_id: str) -> int:
+        """Return and reset the unreported evicted-envelope count."""
+        async with self._lock:
+            state = self._telemetry_state.setdefault(instance_id, [1, 0])
+            dropped = state[1]
+            state[1] = 0
+            return dropped
 
     async def save_alert(self, alert: OperationalAlert) -> OperationalAlert:
         """Insert or update an alert keyed by ``(instance, condition, dedupe)``."""
@@ -1270,27 +1302,44 @@ class SqlAlchemyOpsStore:
     async def enqueue_telemetry(
         self, envelopes: Sequence[TelemetryEnvelope], *, max_pending: int
     ) -> tuple[int, int]:
-        """Append telemetry envelopes to the durable outbox with a bound."""
+        """Atomically assign sequences, append to the bounded outbox, count drops."""
         if not envelopes:
             return 0, 0
         instance_id = envelopes[0].instance_id
+        for env in envelopes:
+            _check_instance(env.instance_id, instance_id)
         async with self.transaction() as session:
             await self._lock_instance(session, instance_id)
-            for env in envelopes:
-                _check_instance(env.instance_id, instance_id)
-                existing = await session.get(
-                    OpsTelemetryOutboxRow, (instance_id, env.sequence)
+            state = await session.get(OpsTelemetryStateRow, instance_id)
+            if state is None:
+                state = OpsTelemetryStateRow(
+                    instance_id=instance_id,
+                    next_sequence=1,
+                    dropped_pending=0,
+                    updated_at=envelopes[0].recorded_at,
                 )
+                session.add(state)
+                await session.flush()
+            for env in envelopes:
+                seq = (
+                    max(state.next_sequence, env.sequence)
+                    if env.sequence > 0
+                    else state.next_sequence
+                )
+                state.next_sequence = seq + 1
+                env.sequence = seq
+                existing = await session.get(OpsTelemetryOutboxRow, (instance_id, seq))
                 if existing is None:
                     session.add(
                         OpsTelemetryOutboxRow(
                             instance_id=instance_id,
-                            sequence=env.sequence,
+                            sequence=seq,
                             signal_kind=env.signal_kind.value,
                             payload=env.model_dump(mode="json"),
                             recorded_at=env.recorded_at,
                         )
                     )
+            state.updated_at = envelopes[-1].recorded_at
             await session.flush()
             count_stmt = select(func.count(OpsTelemetryOutboxRow.sequence)).where(
                 OpsTelemetryOutboxRow.instance_id == instance_id
@@ -1310,6 +1359,7 @@ class SqlAlchemyOpsStore:
                     if row is not None:
                         await session.delete(row)
                 total -= len(oldest)
+                state.dropped_pending += len(oldest)
             return total, dropped
 
     async def list_telemetry_outbox(
@@ -1337,6 +1387,17 @@ class SqlAlchemyOpsStore:
                 row = await session.get(OpsTelemetryOutboxRow, (instance_id, seq))
                 if row is not None:
                     await session.delete(row)
+
+    async def drain_telemetry_dropped(self, instance_id: str) -> int:
+        """Return and reset the unreported evicted-envelope count."""
+        async with self.transaction() as session:
+            await self._lock_instance(session, instance_id)
+            state = await session.get(OpsTelemetryStateRow, instance_id)
+            if state is None:
+                return 0
+            dropped = int(state.dropped_pending)
+            state.dropped_pending = 0
+            return dropped
 
     async def save_alert(self, alert: OperationalAlert) -> OperationalAlert:
         """Insert or update an alert keyed by ``(instance, condition, dedupe)``."""

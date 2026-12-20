@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from uuid import uuid4
 
 import httpx
 import pytest
@@ -60,9 +59,7 @@ async def test_r2_signal_names_scrubbed_and_bounded(
     tel = OpsTelemetry(
         ops_rig.ops_store, ops_rig.telemetry_backend, sanitizer=sanitizer
     )
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     suffix = " | ".join(CANARIES) + (" x" * 200 if long_name else "")
     env = await tel.record_log(f"run failed for {suffix}", ctx)
     _assert_no_canaries(json.dumps(env.model_dump(mode="json")), "signal name")
@@ -78,9 +75,7 @@ async def test_r2_correlation_ids_scrubbed_in_envelope_and_gaps(
     tel = OpsTelemetry(
         ops_rig.ops_store, ops_rig.telemetry_backend, sanitizer=sanitizer
     )
-    base = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    base = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     hostile_fields = {
         "workflow_id": "wf-" + CANARIES[0],
         "sandbox_id": "sbx-" + CANARIES[1],
@@ -100,9 +95,7 @@ async def test_r2_correlation_ids_scrubbed_in_envelope_and_gaps(
             **hostile_fields,
         )
     env = await tel.record_span("qaas.probe.correlation", hostile)
-    _assert_no_canaries(
-        json.dumps(env.model_dump(mode="json")), "envelope.correlation"
-    )
+    _assert_no_canaries(json.dumps(env.model_dump(mode="json")), "envelope.correlation")
     await tel.record_terminal_run(hostile, terminal_state="FAILED")
     gaps = await ops_rig.ops_store.list_telemetry_gaps(ops_rig.instance_id)
     assert gaps
@@ -134,9 +127,7 @@ async def test_r2_nonfinite_attributes_rejected_and_never_persisted(
     with pytest.raises(TelemetryPolicyError):
         sanitizer.sanitize({"qaas.latency_ms": float("inf")}, strict=True)
 
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     tel = OpsTelemetry(ops_rig.ops_store, sanitizer=sanitizer)
     env = await tel.record_metric(
         "qaas.probe.finite",
@@ -160,9 +151,7 @@ async def test_r2_nonfinite_attributes_rejected_and_never_persisted(
 
 
 class _FaultyBackend:
-    def __init__(
-        self, exc: BaseException | None = None, *, on: str = "export"
-    ) -> None:
+    def __init__(self, exc: BaseException | None = None, *, on: str = "export") -> None:
         self.exc = exc
         self.on = on
 
@@ -176,19 +165,17 @@ class _FaultyBackend:
     async def export(self, envelopes: list[Any]) -> None:
         if self.on == "export_hang":
             await asyncio.sleep(3600)
-        if self.on == "export" and self.exc is not None:
+        if self.on in ("export", "export_and_query") and self.exc is not None:
             raise self.exc
 
-    async def query(
-        self, instance_id: str, *, run_id: str | None = None
-    ) -> list[Any]:
-        if self.on == "query" and self.exc is not None:
+    async def query(self, instance_id: str, *, run_id: str | None = None) -> list[Any]:
+        if self.on in ("query", "export_and_query") and self.exc is not None:
             raise self.exc
         return []
 
 
 @pytest.mark.at("AT-012-01")
-@pytest.mark.parametrize("on", ["health", "export", "query"])
+@pytest.mark.parametrize("on", ["health", "export_and_query", "query"])
 @pytest.mark.parametrize(
     "exc",
     [
@@ -202,14 +189,28 @@ class _FaultyBackend:
 async def test_r2_backend_exceptions_never_escape_flush_or_inspect(
     ops_rig: OpsRig, on: str, exc: BaseException
 ) -> None:
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     tel = OpsTelemetry(ops_rig.ops_store, _FaultyBackend(exc, on=on))
     await tel.record_log("qaas.probe.outage", ctx)
     result = await tel.flush(ops_rig.instance_id)
-    assert result.backend_available is False
-    assert result.buffered == 1
+    if on == "query":
+        assert result.backend_available is True
+    else:
+        assert result.backend_available is False
+        assert result.buffered == 1
+    view = await tel.inspect_run(ops_rig.instance_id, str(ctx.run_id))
+    if on == "export_and_query":
+        assert view.backend_available is False
+
+
+@pytest.mark.at("AT-012-01")
+async def test_r2_backend_query_exception_contained_in_inspect_run(
+    ops_rig: OpsRig,
+) -> None:
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
+    tel = OpsTelemetry(
+        ops_rig.ops_store, _FaultyBackend(httpx.ReadTimeout("query"), on="query")
+    )
     view = await tel.inspect_run(ops_rig.instance_id, str(ctx.run_id))
     assert view.backend_available is False
 
@@ -217,9 +218,7 @@ async def test_r2_backend_exceptions_never_escape_flush_or_inspect(
 @pytest.mark.at("AT-012-01")
 @pytest.mark.parametrize("on", ["health_hang", "export_hang"])
 async def test_r2_backend_hang_times_out(ops_rig: OpsRig, on: str) -> None:
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     tel = OpsTelemetry(
         ops_rig.ops_store, _FaultyBackend(on=on), backend_timeout_seconds=0.05
     )
@@ -233,12 +232,8 @@ async def test_r2_outbox_overflow_accounted_and_gap_recorded(
     ops_rig: OpsRig,
 ) -> None:
     ops_rig.telemetry_backend.set_available(False)
-    tel = OpsTelemetry(
-        ops_rig.ops_store, ops_rig.telemetry_backend, max_outbox=5
-    )
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    tel = OpsTelemetry(ops_rig.ops_store, ops_rig.telemetry_backend, max_outbox=5)
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     for i in range(25):
         await tel.record_log(f"qaas.probe.burst.{i}", ctx, {"qaas.ordinal": i})
     pending = await ops_rig.ops_store.list_telemetry_outbox(
@@ -256,9 +251,7 @@ async def test_r2_sequence_monotonic_across_flush_and_restart(
     ops_rig: OpsRig,
 ) -> None:
     backend = InMemoryTelemetryBackend()
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     t1 = OpsTelemetry(ops_rig.ops_store, backend)
     for i in range(3):
         await t1.record_log(f"boot1-{i}", ctx)
@@ -277,12 +270,8 @@ async def test_r2_concurrent_first_signals_sql_unique_sequences(
     ops_rig: OpsRig,
 ) -> None:
     tel = OpsTelemetry(ops_rig.ops_store, max_outbox=100)
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
-    await asyncio.gather(
-        *(tel.record_log(f"sig-{i}", ctx) for i in range(12))
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
+    await asyncio.gather(*(tel.record_log(f"sig-{i}", ctx) for i in range(12)))
     pending = await ops_rig.ops_store.list_telemetry_outbox(ops_rig.instance_id)
     assert len(pending) == 12
     assert len({e.sequence for e in pending}) == 12
