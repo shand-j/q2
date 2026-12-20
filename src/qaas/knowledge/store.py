@@ -238,6 +238,33 @@ class StoredContextBundle(ContractModel):
     health_snapshot: tuple[dict[str, Any], ...]
 
 
+class KnowledgeExportSnapshot(ContractModel):
+    """Complete instance-scoped knowledge snapshot for portable export/restore."""
+
+    instance_id: Identifier
+    records: tuple[StoredKnowledgeRecord, ...]
+    links: tuple[LinkView, ...]
+    observations: tuple[StoredObservation, ...]
+    checkpoints: tuple[KnowledgeCheckpoint, ...]
+    rejections: tuple[RejectedRecordReport, ...]
+    bundles: tuple[StoredContextBundle, ...]
+    embeddings: tuple[dict[str, Any], ...]
+    audit: tuple[AuditEntry, ...]
+
+    def counts(self) -> dict[str, int]:
+        """Return per-entity row counts for manifest verification."""
+        return {
+            "records": len(self.records),
+            "links": len(self.links),
+            "observations": len(self.observations),
+            "checkpoints": len(self.checkpoints),
+            "rejections": len(self.rejections),
+            "bundles": len(self.bundles),
+            "embeddings": len(self.embeddings),
+            "audit": len(self.audit),
+        }
+
+
 class KnowledgeStore:
     """Async SQLAlchemy 2.0 store enforcing instance scope and stewardship RBAC."""
 
@@ -292,7 +319,7 @@ class KnowledgeStore:
                     and same_version.content_sha256 == content_sha256
                 ):
                     return WriteResult(
-                        stored=_row_to_stored(same_version),
+                        stored=row_to_stored_record(same_version),
                         action="idempotent_replay",
                         superseded_previous=False,
                         idempotent_replay=True,
@@ -449,7 +476,7 @@ class KnowledgeStore:
                 occurred_at=now,
             )
             return WriteResult(
-                stored=_row_to_stored(row),
+                stored=row_to_stored_record(row),
                 action=decision.action,
                 superseded_previous=superseded_previous,
                 audit_reasons=decision.audit_reasons,
@@ -469,7 +496,7 @@ class KnowledgeStore:
                 row = await self._latest_row(session, instance_id, knowledge_id)
             else:
                 row = await self._load_row(session, instance_id, knowledge_id, version)
-            return _row_to_stored(row) if row is not None else None
+            return row_to_stored_record(row) if row is not None else None
 
     async def list_versions(
         self, caller: CallerContext, instance_id: str, knowledge_id: str
@@ -487,7 +514,7 @@ class KnowledgeStore:
                     .order_by(KnowledgeRecordRow.version)
                 )
             ).all()
-            return [_row_to_stored(row) for row in rows]
+            return [row_to_stored_record(row) for row in rows]
 
     async def find_source_dedupe(
         self,
@@ -507,7 +534,7 @@ class KnowledgeStore:
             row = await self._load_row(
                 session, instance_id, dedupe.knowledge_id, dedupe.version
             )
-            return _row_to_stored(row) if row is not None else None
+            return row_to_stored_record(row) if row is not None else None
 
     async def latest_connector_record(
         self, instance_id: str, connector_id: str, record_key: str
@@ -524,7 +551,7 @@ class KnowledgeStore:
                 .order_by(KnowledgeRecordRow.version.desc())
                 .limit(1)
             )
-            return _row_to_stored(row) if row is not None else None
+            return row_to_stored_record(row) if row is not None else None
 
     async def add_link(
         self,
@@ -1077,6 +1104,367 @@ class KnowledgeStore:
             ).all()
             return [_row_to_audit(row) for row in rows]
 
+    async def list_links(
+        self, caller: CallerContext, instance_id: str
+    ) -> list[LinkView]:
+        """List all typed relationships for an instance."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(KnowledgeLinkRow)
+                    .where(KnowledgeLinkRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeLinkRow.src_knowledge_id,
+                        KnowledgeLinkRow.src_version,
+                        KnowledgeLinkRow.relationship,
+                        KnowledgeLinkRow.dst_knowledge_id,
+                    )
+                )
+            ).all()
+            return [_row_to_link(row) for row in rows]
+
+    async def export_snapshot(
+        self, caller: CallerContext, instance_id: str
+    ) -> KnowledgeExportSnapshot:
+        """Read a consistent, instance-scoped snapshot for portable export."""
+        require_exporter(caller, instance_id)
+        async with self.session_factory() as session:
+            record_rows = (
+                await session.scalars(
+                    select(KnowledgeRecordRow)
+                    .where(KnowledgeRecordRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeRecordRow.created_at,
+                        KnowledgeRecordRow.knowledge_id,
+                        KnowledgeRecordRow.version,
+                    )
+                )
+            ).all()
+            links = (
+                await session.scalars(
+                    select(KnowledgeLinkRow).where(
+                        KnowledgeLinkRow.instance_id == instance_id
+                    )
+                )
+            ).all()
+            observations = (
+                await session.scalars(
+                    select(KnowledgeObservationRow).where(
+                        KnowledgeObservationRow.instance_id == instance_id
+                    )
+                )
+            ).all()
+            checkpoints = (
+                await session.scalars(
+                    select(KnowledgeCheckpointRow).where(
+                        KnowledgeCheckpointRow.instance_id == instance_id
+                    )
+                )
+            ).all()
+            rejections = (
+                await session.scalars(
+                    select(KnowledgeRejectedRecordRow).where(
+                        KnowledgeRejectedRecordRow.instance_id == instance_id
+                    )
+                )
+            ).all()
+            bundles = (
+                await session.scalars(
+                    select(KnowledgeContextBundleRow).where(
+                        KnowledgeContextBundleRow.instance_id == instance_id
+                    )
+                )
+            ).all()
+            embeddings = (
+                await session.scalars(
+                    select(KnowledgeEmbeddingRow).where(
+                        KnowledgeEmbeddingRow.instance_id == instance_id
+                    )
+                )
+            ).all()
+            audit = (
+                await session.scalars(
+                    select(KnowledgeStewardshipAuditRow)
+                    .where(KnowledgeStewardshipAuditRow.instance_id == instance_id)
+                    .order_by(KnowledgeStewardshipAuditRow.sequence)
+                )
+            ).all()
+            return KnowledgeExportSnapshot(
+                instance_id=instance_id,
+                records=tuple(row_to_stored_record(r) for r in record_rows),
+                links=tuple(_row_to_link(r) for r in links),
+                observations=tuple(_row_to_observation(r) for r in observations),
+                checkpoints=tuple(_row_to_checkpoint(r) for r in checkpoints),
+                rejections=tuple(_row_to_rejection(r) for r in rejections),
+                bundles=tuple(_row_to_bundle(r) for r in bundles),
+                embeddings=tuple(
+                    {
+                        "instance_id": r.instance_id,
+                        "knowledge_id": r.knowledge_id,
+                        "version": r.version,
+                        "route_id": r.route_id,
+                        "index_version": r.index_version,
+                        "dimensions": r.dimensions,
+                        "vector": list(r.vector),
+                        "content_sha256": r.content_sha256,
+                        "created_at": r.created_at,
+                    }
+                    for r in embeddings
+                ),
+                audit=tuple(_row_to_audit(r) for r in audit),
+            )
+
+    async def restore_snapshot(
+        self, caller: CallerContext, snapshot: KnowledgeExportSnapshot
+    ) -> dict[str, int]:
+        """Idempotently restore a verified snapshot, rejecting conflicting rows."""
+        require_steward(caller, snapshot.instance_id, "restore_knowledge")
+        inserted = {
+            "records": 0,
+            "links": 0,
+            "observations": 0,
+            "checkpoints": 0,
+            "rejections": 0,
+            "bundles": 0,
+            "embeddings": 0,
+            "audit": 0,
+        }
+        now = self.clock.now_iso()
+        async with self.session_factory() as session, session.begin():
+            pending = list(snapshot.records)
+            while pending:
+                progressed = False
+                remaining: list[StoredKnowledgeRecord] = []
+                for stored in pending:
+                    rec = stored.record
+                    if rec.instance_id != snapshot.instance_id:
+                        raise CrossInstanceKnowledgeError()
+                    if rec.supersedes is not None:
+                        target = await session.get(
+                            KnowledgeRecordRow,
+                            (
+                                rec.instance_id,
+                                rec.supersedes.knowledge_id,
+                                rec.supersedes.version,
+                            ),
+                        )
+                        if target is None:
+                            remaining.append(stored)
+                            continue
+                    existing = await session.get(
+                        KnowledgeRecordRow,
+                        (rec.instance_id, rec.knowledge_id, rec.version),
+                    )
+                    if existing is not None:
+                        if existing.content_sha256 != stored.content_sha256 or (
+                            canonical_json(existing.document)
+                            != canonical_json(rec.model_dump(mode="json"))
+                        ):
+                            raise KnowledgeConflictError(
+                                f"conflicting restored record {stored.ref}"
+                            )
+                        continue
+                    session.add(_stored_to_row(stored, now))
+                    inserted["records"] += 1
+                    progressed = True
+                if not progressed and remaining:
+                    raise KnowledgeValidationError(
+                        "cyclic or unresolvable supersedes chain in export"
+                    )
+                pending = remaining
+            await session.flush()
+
+            for link in snapshot.links:
+                existing_link = await session.get(
+                    KnowledgeLinkRow,
+                    (
+                        snapshot.instance_id,
+                        link.src.knowledge_id,
+                        link.src.version,
+                        link.relationship.value,
+                        link.dst_knowledge_id,
+                    ),
+                )
+                if existing_link is not None:
+                    continue
+                session.add(
+                    KnowledgeLinkRow(
+                        instance_id=snapshot.instance_id,
+                        src_knowledge_id=link.src.knowledge_id,
+                        src_version=link.src.version,
+                        relationship=link.relationship.value,
+                        dst_knowledge_id=link.dst_knowledge_id,
+                        dst_version=link.dst_version,
+                        resolution_status=link.resolution_status.value,
+                        resolved_by=link.resolved_by,
+                        resolved_at=link.resolved_at,
+                        resolution_note=link.resolution_note,
+                        created_by=link.created_by,
+                        created_at=link.created_at,
+                    )
+                )
+                inserted["links"] += 1
+
+            for obs in snapshot.observations:
+                existing_obs = await session.get(
+                    KnowledgeObservationRow,
+                    (snapshot.instance_id, obs.observation_id),
+                )
+                if existing_obs is not None:
+                    if existing_obs.payload_sha256 != obs.payload_sha256:
+                        raise KnowledgeConflictError(
+                            f"conflicting observation {obs.observation_id}"
+                        )
+                    continue
+                session.add(
+                    KnowledgeObservationRow(
+                        instance_id=snapshot.instance_id,
+                        observation_id=obs.observation_id,
+                        run_id=obs.run_id,
+                        evidence_id=obs.evidence_id,
+                        knowledge_id=obs.knowledge_id,
+                        source=obs.source,
+                        source_version=obs.source_version,
+                        connector_version=obs.connector_version,
+                        summary=obs.summary,
+                        payload=obs.payload,
+                        payload_sha256=obs.payload_sha256,
+                        classification=obs.classification.value,
+                        observed_by=obs.observed_by,
+                        observed_by_role=obs.observed_by_role,
+                        observed_at=obs.observed_at,
+                        created_at=obs.created_at,
+                    )
+                )
+                inserted["observations"] += 1
+
+            for cp in snapshot.checkpoints:
+                existing_cp = await session.get(
+                    KnowledgeCheckpointRow,
+                    (snapshot.instance_id, cp.connector_id),
+                )
+                if existing_cp is not None:
+                    continue
+                session.add(_checkpoint_to_row(cp, now))
+                inserted["checkpoints"] += 1
+
+            for rej in snapshot.rejections:
+                existing_rej = await session.get(
+                    KnowledgeRejectedRecordRow,
+                    (snapshot.instance_id, rej.rejection_id),
+                )
+                if existing_rej is not None:
+                    continue
+                session.add(
+                    KnowledgeRejectedRecordRow(
+                        instance_id=snapshot.instance_id,
+                        rejection_id=rej.rejection_id,
+                        connector_id=rej.connector_id,
+                        source=rej.source,
+                        source_version=rej.source_version,
+                        record_key_digest=rej.record_key_digest,
+                        reason_code=rej.reason_code,
+                        reason_detail=rej.reason_detail,
+                        field_paths=list(rej.field_paths),
+                        policy_version=rej.policy_version,
+                        payload_sha256=rej.payload_sha256,
+                        created_at=rej.created_at,
+                    )
+                )
+                inserted["rejections"] += 1
+
+            for bundle in snapshot.bundles:
+                doc = bundle.bundle
+                existing_b = await session.get(
+                    KnowledgeContextBundleRow,
+                    (snapshot.instance_id, doc.context_id),
+                )
+                if existing_b is not None:
+                    if existing_b.bundle_sha256 != doc.bundle_sha256:
+                        raise KnowledgeConflictError(
+                            f"conflicting ContextBundle {doc.context_id}"
+                        )
+                    continue
+                session.add(
+                    KnowledgeContextBundleRow(
+                        instance_id=snapshot.instance_id,
+                        context_id=doc.context_id,
+                        task_id=doc.task_id,
+                        bundle_sha256=doc.bundle_sha256,
+                        document=doc.model_dump(mode="json"),
+                        entries=[dict(e) for e in bundle.entries],
+                        health_snapshot=[dict(h) for h in bundle.health_snapshot],
+                        created_at=doc.created_at,
+                    )
+                )
+                inserted["bundles"] += 1
+
+            for emb in snapshot.embeddings:
+                key = (
+                    snapshot.instance_id,
+                    str(emb["knowledge_id"]),
+                    int(emb["version"]),
+                    str(emb["route_id"]),
+                    str(emb["index_version"]),
+                )
+                existing_emb = await session.get(KnowledgeEmbeddingRow, key)
+                if existing_emb is not None:
+                    continue
+                session.add(
+                    KnowledgeEmbeddingRow(
+                        instance_id=snapshot.instance_id,
+                        knowledge_id=str(emb["knowledge_id"]),
+                        version=int(emb["version"]),
+                        route_id=str(emb["route_id"]),
+                        index_version=str(emb["index_version"]),
+                        dimensions=int(emb["dimensions"]),
+                        vector=list(emb["vector"]),
+                        content_sha256=str(emb["content_sha256"]),
+                        created_at=str(emb["created_at"]),
+                    )
+                )
+                inserted["embeddings"] += 1
+
+            max_seq = await session.scalar(
+                select(func.max(KnowledgeStewardshipAuditRow.sequence)).where(
+                    KnowledgeStewardshipAuditRow.instance_id == snapshot.instance_id
+                )
+            )
+            next_seq = int(max_seq or 0) + 1
+            for entry in snapshot.audit:
+                session.add(
+                    KnowledgeStewardshipAuditRow(
+                        instance_id=snapshot.instance_id,
+                        sequence=entry.sequence,
+                        audit_id=entry.audit_id,
+                        actor=entry.actor,
+                        actor_role=entry.actor_role,
+                        action=entry.action,
+                        target_type=entry.target_type,
+                        target_id=entry.target_id,
+                        target_version=entry.target_version,
+                        outcome=entry.outcome,
+                        reason=entry.reason,
+                        previous_digest=entry.previous_digest,
+                        record_digest=entry.record_digest,
+                        occurred_at=entry.occurred_at,
+                    )
+                )
+                inserted["audit"] += 1
+            await session.flush()
+            await self._append_audit(
+                session,
+                caller=caller,
+                action="restore_knowledge",
+                target_type="instance",
+                target_id=snapshot.instance_id,
+                target_version=None,
+                reason=f"restored:{next_seq}",
+                occurred_at=now,
+            )
+        return inserted
+
     async def _append_audit(
         self,
         session: AsyncSession,
@@ -1171,13 +1559,86 @@ def obs_payload_instance(caller: CallerContext) -> str:
     return caller.instance_id
 
 
+def _stored_to_row(stored: StoredKnowledgeRecord, now: str) -> KnowledgeRecordRow:
+    rec = stored.record
+    content = stored.content
+    return KnowledgeRecordRow(
+        instance_id=rec.instance_id,
+        knowledge_id=rec.knowledge_id,
+        version=rec.version,
+        record_group=rec.record_group,
+        knowledge_kind=rec.knowledge_kind,
+        verification_state=rec.verification_state,
+        document=rec.model_dump(mode="json"),
+        provenance=[p.model_dump(mode="json") for p in rec.provenance],
+        observed_at=rec.observed_at,
+        observed_at_ts=parse_utc_timestamp(rec.observed_at).timestamp(),
+        valid_from=rec.valid_from,
+        valid_from_ts=parse_utc_timestamp(rec.valid_from).timestamp(),
+        valid_to=rec.valid_to,
+        valid_to_ts=(
+            parse_utc_timestamp(rec.valid_to).timestamp() if rec.valid_to else None
+        ),
+        confidence=rec.confidence,
+        owner=rec.owner,
+        classification=rec.classification.value,
+        retention=rec.retention,
+        content_ref=rec.content_ref,
+        title=content.title,
+        content_text=content.content_text,
+        content_sha256=stored.content_sha256,
+        source_connector_id=content.source_connector_id,
+        record_key=content.record_key,
+        source_object_uri=content.source_object_uri,
+        source_object_digest=content.source_object_digest,
+        source_object_media_type=content.source_object_media_type,
+        repository=content.repository,
+        revision=content.revision,
+        environment=content.environment,
+        task_id=content.task_id,
+        task_tags=list(content.task_tags),
+        instruction_trust=content.instruction_trust.value,
+        supersedes_knowledge_id=(
+            rec.supersedes.knowledge_id if rec.supersedes else None
+        ),
+        supersedes_version=rec.supersedes.version if rec.supersedes else None,
+        is_current=stored.is_current,
+        created_by=stored.created_by,
+        created_by_role=stored.created_by_role,
+        created_at=stored.created_at or now,
+    )
+
+
+def _checkpoint_to_row(cp: KnowledgeCheckpoint, now: str) -> KnowledgeCheckpointRow:
+    return KnowledgeCheckpointRow(
+        instance_id=cp.instance_id,
+        connector_id=cp.connector_id,
+        connector_kind=cp.connector_kind,
+        connector_version=cp.connector_version,
+        cursor=cp.cursor,
+        high_watermark=cp.high_watermark,
+        in_flight=cp.in_flight,
+        version=cp.version,
+        status=cp.status.value,
+        last_error_code=cp.last_error_code,
+        last_error_detail=cp.last_error_detail,
+        last_run_rejected=cp.last_run_rejected,
+        last_started_at=cp.last_started_at,
+        last_committed_at=cp.last_committed_at,
+        last_success_at=cp.last_success_at,
+        stale_after_seconds=cp.stale_after_seconds,
+        updated_at=cp.updated_at or now,
+    )
+
+
 def _row_to_contract(row: KnowledgeRecordRow) -> KnowledgeRecord:
     document = dict(row.document)
     document["verification_state"] = row.verification_state
     return KnowledgeRecord.model_validate(document)
 
 
-def _row_to_stored(row: KnowledgeRecordRow) -> StoredKnowledgeRecord:
+def row_to_stored_record(row: KnowledgeRecordRow) -> StoredKnowledgeRecord:
+    """Reconstruct a ``StoredKnowledgeRecord`` from its ORM row."""
     return StoredKnowledgeRecord(
         record=_row_to_contract(row),
         content=RecordContent(
@@ -1309,6 +1770,7 @@ def _row_to_audit(row: KnowledgeStewardshipAuditRow) -> AuditEntry:
 __all__ = [
     "AuditEntry",
     "KnowledgeCheckpoint",
+    "KnowledgeExportSnapshot",
     "KnowledgeRef",
     "KnowledgeStore",
     "LinkView",
