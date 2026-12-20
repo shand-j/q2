@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable, Iterable
@@ -42,7 +43,7 @@ def _parse_timestamp(raw: str | None) -> float | None:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.timestamp()
-    if numeric <= 0:
+    if not math.isfinite(numeric) or numeric <= 0:
         return None
     if numeric > 1e11:
         return numeric / 1000.0
