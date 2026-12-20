@@ -43,7 +43,8 @@ from .store import OpsProjectionSource, OpsStore
 
 MAX_ATTRIBUTE_VALUE_LENGTH = 256
 MAX_OUTBOX_PENDING = 2048
-DEFAULT_BACKEND_TIMEOUT_SECONDS = 0.1
+DEFAULT_BACKEND_TIMEOUT_SECONDS = 2.0
+DEFAULT_HEALTH_TIMEOUT_SECONDS = 0.5
 
 _T = TypeVar("_T")
 
@@ -136,7 +137,8 @@ _ALLOWED_REF_SUFFIXES = ("_ref", "_refs", ".ref", ".refs")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b", re.IGNORECASE)
 _PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*")
-_RAW_HEX_SECRET_RE = re.compile(r"(?<!sha256:)[0-9a-fA-F]{64}")
+_RAW_HEX_SECRET_RE = re.compile(r"[0-9a-fA-F]{64,}")
+_DIGEST_KEYS = frozenset({"qaas.digest", "qaas.image_digest", "qaas.artifact_uri"})
 _URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)[^@\s]+(@)")
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _SECRET_SCHEME_RE = re.compile(r"^(?:secret|vault|env-ref)://[A-Za-z0-9._/-]+$")
@@ -160,14 +162,28 @@ def _is_safe_artifact_ref(value: str) -> bool:
 class TelemetrySanitizer:
     """Enforce approved telemetry metadata and scrub secrets, source, and PII."""
 
-    def __init__(self, secrets: Iterable[str] = ()) -> None:
-        """Initialize with optional literal provider secrets to scrub."""
+    def __init__(
+        self,
+        secrets: Iterable[str] = (),
+        *,
+        allowed_digests: Iterable[str] = (),
+    ) -> None:
+        """Initialize with literal secrets and allowlisted content digests."""
         self._redactor: GatewayRedactor = GatewayRedactor(secrets)
         self._extra = DEFAULT_REDACTOR
+        self._allowed_hex: set[str] = set()
+        for digest in allowed_digests:
+            self.register_digest(digest)
 
     def add_secret(self, value: str | None) -> None:
         """Register an additional literal secret for redaction."""
         self._redactor.add_secret(value)
+
+    def register_digest(self, digest: str) -> None:
+        """Allowlist a content digest (``sha256:<64hex>`` or bare hex)."""
+        hex_part = str(digest).strip().lower().removeprefix("sha256:")
+        if len(hex_part) == 64 and all(ch in "0123456789abcdef" for ch in hex_part):
+            self._allowed_hex.add(hex_part)
 
     @staticmethod
     def is_approved_key(key: str) -> bool:
@@ -178,8 +194,25 @@ class TelemetrySanitizer:
             return key.endswith(_ALLOWED_REF_SUFFIXES)
         return False
 
+    def _redact_hex(self, value: str, *, preserve_digests: bool) -> str:
+        def _replace(match: re.Match[str]) -> str:
+            token = match.group(0)
+            if token.lower() in self._allowed_hex:
+                return token
+            if preserve_digests and len(token) == 64:
+                prefix = value[max(0, match.start() - 7) : match.start()].lower()
+                if prefix == "sha256:":
+                    return token
+            return "[REDACTED_HEX]"
+
+        return _RAW_HEX_SECRET_RE.sub(_replace, value)
+
     def scrub_text(
-        self, value: str, *, max_length: int = MAX_ATTRIBUTE_VALUE_LENGTH
+        self,
+        value: str,
+        *,
+        max_length: int = MAX_ATTRIBUTE_VALUE_LENGTH,
+        preserve_digests: bool = False,
     ) -> str:
         """Scrub credentials, PII, URL passwords, code fences, and raw hex keys."""
         cleaned = _PRIVATE_KEY_RE.sub(REDACTED, value)
@@ -189,7 +222,7 @@ class TelemetrySanitizer:
         cleaned = self._extra.redact(cleaned)
         cleaned = _BEARER_RE.sub(REDACTED, cleaned)
         cleaned = _EMAIL_RE.sub("[REDACTED_EMAIL]", cleaned)
-        cleaned = _RAW_HEX_SECRET_RE.sub("[REDACTED_HEX]", cleaned)
+        cleaned = self._redact_hex(cleaned, preserve_digests=preserve_digests)
         cleaned = "".join(ch for ch in cleaned if ord(ch) >= 0x20 and ord(ch) != 0x7F)
         if len(cleaned) > max_length:
             digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
@@ -227,23 +260,27 @@ class TelemetrySanitizer:
                 updates[field] = cleaned
                 redacted.append(f"qaas.{field}")
         route = context.model_route
-        if not route.is_disabled:
-            provider = self.scrub_text(route.provider, max_length=64)
-            model = self.scrub_text(route.model, max_length=128)
-            route_id = self.scrub_text(route.route_id, max_length=128)
-            if (provider, model, route_id) != (
-                route.provider,
-                route.model,
-                route.route_id,
-            ):
-                updates["model_route"] = route.model_copy(
-                    update={
-                        "provider": provider,
-                        "model": model,
-                        "route_id": route_id,
-                    }
-                )
-                redacted.append("qaas.model_route")
+        route_id = self.scrub_text(route.route_id, max_length=128).strip() or REDACTED
+        if route.is_disabled:
+            provider = "none"
+            model = "none"
+        else:
+            provider = self.scrub_text(route.provider, max_length=64).strip() or REDACTED
+            model = self.scrub_text(route.model, max_length=128).strip() or REDACTED
+        if (provider, model, route_id) != (
+            route.provider,
+            route.model,
+            route.route_id,
+        ):
+            updates["model_route"] = type(route).model_validate(
+                {
+                    **route.model_dump(mode="json"),
+                    "provider": provider,
+                    "model": model,
+                    "route_id": route_id,
+                }
+            )
+            redacted.append("qaas.model_route")
         if not updates:
             return context, []
         return (
@@ -315,12 +352,12 @@ class TelemetrySanitizer:
                         raise TelemetryPolicyError(msg)
                     redacted.append(key)
                     continue
-                scrubbed_uri = self.scrub_text(raw_value)
+                scrubbed_uri = self.scrub_text(raw_value, preserve_digests=True)
                 if scrubbed_uri != raw_value:
                     redacted.append(key)
                 clean[key] = scrubbed_uri
                 continue
-            scrubbed = self.scrub_text(raw_value)
+            scrubbed = self.scrub_text(raw_value, preserve_digests=key in _DIGEST_KEYS)
             if scrubbed != raw_value:
                 redacted.append(key)
             clean[key] = scrubbed
@@ -430,10 +467,14 @@ class OpsTelemetry:
         sanitizer: TelemetrySanitizer | None = None,
         max_outbox: int = MAX_OUTBOX_PENDING,
         backend_timeout_seconds: float = DEFAULT_BACKEND_TIMEOUT_SECONDS,
+        health_timeout_seconds: float = DEFAULT_HEALTH_TIMEOUT_SECONDS,
     ) -> None:
         """Initialize over an instance-local ``OpsStore`` and optional backend."""
         if not math.isfinite(backend_timeout_seconds) or backend_timeout_seconds <= 0:
             msg = "backend_timeout_seconds must be positive and finite"
+            raise ValueError(msg)
+        if not math.isfinite(health_timeout_seconds) or health_timeout_seconds <= 0:
+            msg = "health_timeout_seconds must be positive and finite"
             raise ValueError(msg)
         if max_outbox < 1:
             msg = "max_outbox must be >= 1"
@@ -444,10 +485,14 @@ class OpsTelemetry:
         self.sanitizer = sanitizer or TelemetrySanitizer()
         self.max_outbox = max_outbox
         self.backend_timeout_seconds = backend_timeout_seconds
+        self.health_timeout_seconds = health_timeout_seconds
         self._signal_lock = asyncio.Lock()
 
     async def _backend_call(self, awaitable: Awaitable[_T]) -> _T:
         return await asyncio.wait_for(awaitable, timeout=self.backend_timeout_seconds)
+
+    async def _health_call(self, awaitable: Awaitable[_T]) -> _T:
+        return await asyncio.wait_for(awaitable, timeout=self.health_timeout_seconds)
 
     async def record_signal(
         self,
@@ -544,7 +589,7 @@ class OpsTelemetry:
             healthy = False
             if self.backend is not None:
                 try:
-                    healthy = await self._backend_call(self.backend.health())
+                    healthy = await self._health_call(self.backend.health())
                 except Exception:
                     healthy = False
             return TelemetryFlushResult(
@@ -563,7 +608,7 @@ class OpsTelemetry:
                 backend_available=False,
             )
         try:
-            healthy = await self._backend_call(self.backend.health())
+            healthy = await self._health_call(self.backend.health())
         except Exception:
             healthy = False
         if not healthy:
@@ -723,7 +768,7 @@ class OpsTelemetry:
         available = False
         if self.backend is not None:
             try:
-                healthy = await self._backend_call(self.backend.health())
+                healthy = await self._health_call(self.backend.health())
                 if healthy:
                     exported = await self._backend_call(
                         self.backend.query(instance_id, run_id=run_id)
@@ -746,8 +791,17 @@ class OpsTelemetry:
         """Verify every terminal run and model call has identities or a gap."""
         projection = await self._load_projection(instance_id)
         gaps = await self.store.list_telemetry_gaps(instance_id)
-        gap_subjects = {g.subject_id for g in gaps}
-        gap_runs = {(g.run_id, g.attempt) for g in gaps if g.run_id is not None}
+        run_gap_subjects = {
+            g.subject_id for g in gaps if g.subject_kind == "terminal_run"
+        }
+        run_gap_keys = {
+            (g.run_id, g.attempt)
+            for g in gaps
+            if g.subject_kind == "terminal_run" and g.run_id is not None
+        }
+        call_gap_subjects = {
+            g.subject_id for g in gaps if g.subject_kind == "model_call"
+        }
 
         uncovered: list[str] = []
         terminal_runs = [r for r in projection.runs if r.state in TERMINAL_RUN_STATES]
@@ -758,14 +812,14 @@ class OpsTelemetry:
             )
             if ctx is None:
                 subject = f"{run.run_id}:{run.attempt}"
-                if (run.run_id, run.attempt) in gap_runs or subject in gap_subjects:
+                if (run.run_id, run.attempt) in run_gap_keys or subject in run_gap_subjects:
                     covered_runs += 1
                 else:
                     uncovered.append(f"terminal_run:{subject}")
                 continue
             missing = ctx.validate_for("terminal_run")
             subject = f"{run.run_id}:{run.attempt}"
-            if not missing or subject in gap_subjects:
+            if not missing or subject in run_gap_subjects:
                 covered_runs += 1
             else:
                 uncovered.append(f"terminal_run:{subject}")
@@ -774,7 +828,7 @@ class OpsTelemetry:
         covered_calls = 0
         for call in calls:
             missing = call.correlation.validate_for("model_call")
-            if not missing or call.call_id in gap_subjects:
+            if not missing or call.call_id in call_gap_subjects:
                 covered_calls += 1
             else:
                 uncovered.append(f"model_call:{call.call_id}")
@@ -916,6 +970,8 @@ def identity_chain_from_context(
 
 __all__ = [
     "CORRELATION_KEYS",
+    "DEFAULT_BACKEND_TIMEOUT_SECONDS",
+    "DEFAULT_HEALTH_TIMEOUT_SECONDS",
     "MAX_OUTBOX_PENDING",
     "TERMINAL_RUN_STATES",
     "CorrelationCoverageReport",

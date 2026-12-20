@@ -68,6 +68,17 @@ class ModelRoute(ContractModel):
     route_id: str = Field(default="route-disabled", min_length=1, max_length=128)
     fallback_policy: Literal["fail_closed", "allow_declared"] = "fail_closed"
 
+    @field_validator("provider", "model", "route_id")
+    @classmethod
+    def _check_route_text(cls, value: str) -> str:
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            msg = "model route fields must not contain control characters"
+            raise ValueError(msg)
+        if not value.strip():
+            msg = "model route fields must not be blank"
+            raise ValueError(msg)
+        return value
+
     @model_validator(mode="after")
     def _check_disabled_route(self) -> ModelRoute:
         if self.mode in (ModelRouteMode.DISABLED, ModelRouteMode.NONE):
