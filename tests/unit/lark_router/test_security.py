@@ -215,6 +215,43 @@ class TestContentAndFreshness:
         decision = security.evaluate(make_event(create_time=None, timestamp=NOW_MS))
         assert decision.allowed
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "nan",
+            "NaN",
+            "NAN",
+            "inf",
+            "+inf",
+            "-inf",
+            "Infinity",
+            "-Infinity",
+            "1e999",
+            "-1e999",
+            "1e309",
+            "9" * 400,
+        ],
+    )
+    def test_non_finite_timestamp_rejected(
+        self, security: MessageRouterSecurity, make_event: MakeEvent, raw: str
+    ) -> None:
+        for kwargs in (
+            {"create_time": raw, "timestamp": None},
+            {"create_time": None, "timestamp": raw},
+            {"create_time": raw, "timestamp": raw},
+        ):
+            decision = security.evaluate(make_event(**kwargs))
+            assert not decision.allowed, f"non-finite timestamp {raw!r} allowed"
+            assert "missing or invalid event timestamp" in decision.reason
+
+    @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "1e999"])
+    def test_non_finite_create_time_cannot_bypass_stale_fallback(
+        self, security: MessageRouterSecurity, make_event: MakeEvent, raw: str
+    ) -> None:
+        decision = security.evaluate(make_event(create_time=raw, timestamp="1000"))
+        assert not decision.allowed
+        assert "stale event" in decision.reason
+
 
 class TestRouteSelection:
     def test_tl_prefix(
