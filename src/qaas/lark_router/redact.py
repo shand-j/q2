@@ -109,8 +109,6 @@ def _classify_key(key: str) -> tuple[bool, bool]:
         )
         return is_secret, True
     words = [w.lower() for w in _CAMEL_SPLIT_RE.split(normalized) if w]
-    if not words:
-        return False, is_flag
     lowered = normalized.lower()
     if len(words) >= 2 and words[-1] in _FINAL_SECRET_WORDS:
         return True, True

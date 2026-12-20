@@ -212,6 +212,11 @@ def test_redact_diagnostic_runs_in_linear_time(payload: str, redos_alarm: None) 
     assert out == payload
 
 
+@pytest.mark.parametrize("text", ["--=value", "___=value", "---=value", "-- --verbose"])
+def test_degenerate_non_secret_keys_preserved(text: str) -> None:
+    assert redact_diagnostic(text, max_length=5000) == text
+
+
 def test_bounds_length() -> None:
     out = redact_diagnostic("x" * 1000, max_length=100)
     assert len(out) <= 120
