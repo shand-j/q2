@@ -16,11 +16,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from conftest import DELIVERY_CHAT_ID
-from qaas.lark_router.config import LarkRoutingConfig, RouterSettings
+from conftest import DELIVERY_CHAT_ID, NOW_MS
+from qaas.lark_router.config import (
+    MAX_EVENT_LINE_BYTES,
+    LarkRoutingConfig,
+    RouterSettings,
+)
 from qaas.lark_router.correspondent import KimiCorrespondent, KimiCorrespondentError
 from qaas.lark_router.daemon import (
-    MAX_EVENT_LINE_BYTES,
     READY_MARKER,
     DispatchOutcome,
     LarkEventConsumer,
@@ -585,6 +588,8 @@ def _valid_event_payload(message_id: str = "om_after_poison") -> dict[str, objec
         "message_type": "text",
         "sender_id": "ou_" + "1" * 32,
         "sender_type": "user",
+        "create_time": NOW_MS,
+        "timestamp": NOW_MS,
     }
 
 
@@ -618,7 +623,7 @@ def test_default_max_event_line_bytes_is_one_mib(settings: RouterSettings) -> No
     padded = json.dumps(valid)
     padding_len = MAX_EVENT_LINE_BYTES - len(padded) - 1
     assert padding_len > 0
-    line_at_limit = padded[:-1] + ',"pad":"' + ("x" * (padding_len - 9)) + '"}\n'
+    line_at_limit = padded[:-1] + ',"pad":"' + ("x" * (padding_len - 8)) + '"}\n'
     assert len(line_at_limit.rstrip("\n").encode("utf-8")) == MAX_EVENT_LINE_BYTES
     oversized_line = " " * (MAX_EVENT_LINE_BYTES + 1) + "\n"
     stream = io.StringIO(f"{oversized_line}{line_at_limit}\n")
@@ -663,9 +668,10 @@ def test_daemon_consume_loop_skips_poison_lines_without_restart(
     oversized = "x" * (MAX_EVENT_LINE_BYTES + 10)
     consumer = LarkEventConsumer(daemon.settings)
     consumer.proc = MagicMock()
-    consumer.proc.stdout = io.StringIO(
-        f"{poison}\n{oversized}\n{json.dumps(valid)}\n"
-    )
+    consumer.proc.stdout = io.StringIO(f"{poison}\n{oversized}\n{json.dumps(valid)}\n")
+
+    next_event = consumer.iter_events()
+    delivered = threading.Event()
 
     class InlineConsumer:
         def start(self) -> None:
@@ -675,19 +681,24 @@ def test_daemon_consume_loop_skips_poison_lines_without_restart(
             pass
 
         def iter_events(self) -> Callable[[], LarkMessageEvent | None]:
-            return consumer.iter_events()
+            def _next() -> LarkMessageEvent | None:
+                event = next_event()
+                if event is None:
+                    delivered.wait(timeout=5)
+                    daemon.stop()
+                return event
+
+            return _next
 
     daemon._consumer = InlineConsumer()  # type: ignore[assignment]
-    delivered = threading.Event()
     original_send = daemon.messenger.send
 
-    def _send_and_stop(message: OutboundMessage) -> dict[str, Any]:
+    def _send_and_signal(message: OutboundMessage) -> dict[str, Any]:
         result = original_send(message)
         delivered.set()
-        daemon.stop()
         return result
 
-    daemon.messenger.send = _send_and_stop  # type: ignore[method-assign]
+    daemon.messenger.send = _send_and_signal  # type: ignore[method-assign]
     daemon.dispatcher.messenger = daemon.messenger
     with patch.object(daemon._stop_event, "wait", return_value=False):
         daemon.run()

@@ -21,6 +21,7 @@ from qaas.contracts.common import ContractModel
 
 DEFAULT_ROUTING_CONFIG = Path("ops/lark/q2-routing.json")
 DEFAULT_STATE_DIR = Path.home() / ".local" / "state" / "qaas" / "lark-router"
+MAX_EVENT_LINE_BYTES = 1024 * 1024
 
 OPEN_ID_PATTERN = r"^ou_[a-f0-9]{32}$"
 CHAT_ID_PATTERN = r"^oc_[a-f0-9]{32}$"
@@ -137,6 +138,9 @@ class RouterSettings(BaseSettings):
     repo_path: Path = Path("/root/q2")
 
     max_queue_depth: int = Field(default=32, ge=1, le=1024)
+    max_event_line_bytes: int = Field(
+        default=MAX_EVENT_LINE_BYTES, ge=256, le=16 * 1024 * 1024
+    )
     max_correspondent_runtime_seconds: int = Field(default=120, ge=5, le=600)
     max_message_content_length: int = Field(default=4000, ge=100, le=20000)
     max_response_length: int = Field(default=2000, ge=100, le=10000)

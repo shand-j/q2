@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from enum import StrEnum
 from queue import Empty, Full, Queue
-from typing import Any
+from typing import Any, TextIO
 
 from pydantic import ValidationError
 
@@ -46,6 +46,7 @@ from qaas.lark_router.state import StateStore
 logger = logging.getLogger(__name__)
 
 READY_MARKER = "[event] ready event_key=im.message.receive_v1"
+_DRAIN_CHUNK_CHARS = 65_536
 
 POLICY_EXPLANATIONS: dict[DeniedAction, str] = {
     DeniedAction.APPROVAL: (
@@ -94,6 +95,7 @@ class LarkEventConsumer:
 
     def __init__(self, settings: RouterSettings) -> None:
         self.settings = settings
+        self.max_line_bytes = settings.max_event_line_bytes
         self.proc: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
         self._ready = threading.Event()
@@ -175,6 +177,32 @@ class LarkEventConsumer:
                 proc.wait()
         logger.info("lark-cli consumer stopped")
 
+    def _read_bounded_line(self, stdout: TextIO) -> str | None:
+        """Read one NDJSON line bounded by max_line_bytes, draining oversized lines."""
+        line = stdout.readline(self.max_line_bytes + 2)
+        if not line:
+            return None
+        content = line.rstrip("\r\n")
+        oversized = len(content) > self.max_line_bytes or (
+            len(content.encode("utf-8")) > self.max_line_bytes
+        )
+        if not line.endswith("\n"):
+            while True:
+                chunk = stdout.readline(_DRAIN_CHUNK_CHARS)
+                if not chunk:
+                    break
+                if chunk.strip("\r\n"):
+                    oversized = True
+                if chunk.endswith("\n"):
+                    break
+        if oversized:
+            logger.warning(
+                "Oversized NDJSON event line dropped (limit %s bytes)",
+                self.max_line_bytes,
+            )
+            return ""
+        return line
+
     def iter_events(self) -> Callable[[], LarkMessageEvent | None]:
         """Return a generator-like callable yielding parsed events."""
         if self.proc is None or self.proc.stdout is None:
@@ -183,10 +211,10 @@ class LarkEventConsumer:
 
         def _next() -> LarkMessageEvent | None:
             while True:
-                line = stdout.readline()
-                if not line:
+                raw_line = self._read_bounded_line(stdout)
+                if raw_line is None:
                     return None
-                line = line.strip()
+                line = raw_line.strip()
                 if not line:
                     continue
                 try:
@@ -194,6 +222,8 @@ class LarkEventConsumer:
                     return LarkMessageEvent.model_validate(data)
                 except json.JSONDecodeError:
                     logger.warning("Malformed JSON event line dropped")
+                except RecursionError:
+                    logger.warning("Deeply nested JSON event line dropped")
                 except ValidationError as exc:
                     locations = [list(err["loc"]) for err in exc.errors()]
                     logger.warning(
