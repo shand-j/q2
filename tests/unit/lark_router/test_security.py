@@ -335,7 +335,10 @@ class TestActionClassDenyGate:
             ("what is the status; then delete everything", DeniedAction.DESTRUCTIVE),
             ("status; then drop table users", DeniedAction.DESTRUCTIVE),
             ("status and then delete everything", DeniedAction.DESTRUCTIVE),
-            ("what is the deployment status? and then wipe the state", DeniedAction.DESTRUCTIVE),
+            (
+                "what is the deployment status? and then wipe the state",
+                DeniedAction.DESTRUCTIVE,
+            ),
             ("how do we deploy? then deploy now", DeniedAction.DEPLOY),
             ("status, then delete everything", DeniedAction.DESTRUCTIVE),
             ("can we deploy? then teardown the sandbox", DeniedAction.DESTRUCTIVE),
