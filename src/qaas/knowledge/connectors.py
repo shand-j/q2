@@ -544,6 +544,20 @@ class BaseConnector:
         if not min_result.accepted or min_result.sanitized_payload is None:
             return "rejected"
 
+        clean_object = (
+            record.source_object.model_copy(
+                update={
+                    "uri": self.minimizer.sanitize_link(record.source_object.uri)[0]
+                }
+            )
+            if record.source_object is not None
+            else None
+        )
+        clean_evidence_ref = (
+            self.minimizer.sanitize_link(record.evidence_ref)[0]
+            if record.evidence_ref
+            else None
+        )
         clean_title, title_changed = self.minimizer.sanitize_text(record.title)
         clean_text, text_changed = self.minimizer.sanitize_text(record.text)
         if not clean_text:
@@ -574,9 +588,7 @@ class BaseConnector:
             "payload": min_result.sanitized_payload,
             "source_version": record.source_version,
             "source_object": (
-                record.source_object.model_dump(mode="json")
-                if record.source_object
-                else None
+                clean_object.model_dump(mode="json") if clean_object else None
             ),
             "repository": record.repository,
             "revision": record.revision,
@@ -613,8 +625,8 @@ class BaseConnector:
         version = prior.record.version + 1 if prior is not None else 1
         now = self.clock.now_iso()
         provenance_source = (
-            record.source_object.uri
-            if record.source_object is not None
+            clean_object.uri
+            if clean_object is not None
             else f"{self.spec.kind}:{record.repository or self.spec.connector_id}"
         )
         links = (
@@ -640,7 +652,7 @@ class BaseConnector:
                     source=provenance_source,
                     source_version=record.source_version,
                     connector_version=self.spec.connector_version,
-                    evidence_ref=record.evidence_ref,
+                    evidence_ref=clean_evidence_ref,
                 )
             ],
             observed_at=record.observed_at,
@@ -652,8 +664,8 @@ class BaseConnector:
             retention=prior.record.retention if prior is not None else "90d",
             links=links,
             content_ref=(
-                record.source_object.uri
-                if record.source_object is not None
+                clean_object.uri
+                if clean_object is not None
                 else f"knowledge://{self.spec.connector_id}/{knowledge_id}/v{version}"
             ),
             supersedes=None,
@@ -663,14 +675,10 @@ class BaseConnector:
             title=clean_title,
             source_connector_id=self.spec.connector_id,
             record_key=record.record_key,
-            source_object_uri=(
-                record.source_object.uri if record.source_object else None
-            ),
-            source_object_digest=(
-                record.source_object.digest if record.source_object else None
-            ),
+            source_object_uri=(clean_object.uri if clean_object else None),
+            source_object_digest=(clean_object.digest if clean_object else None),
             source_object_media_type=(
-                record.source_object.media_type if record.source_object else None
+                clean_object.media_type if clean_object else None
             ),
             repository=record.repository,
             revision=record.revision,

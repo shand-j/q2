@@ -72,10 +72,14 @@
         {
           "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[redact]",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_source_object_uri_and_provenance_sanitized_everywhere",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 6,
+      "passed": 7,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -84,7 +88,8 @@
         "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_sanitized_exemplars_and_links_are_bounded_and_credential_free",
         "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_direct_observation_and_record_writes_are_minimized",
         "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[allowlist]",
-        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[redact]"
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[redact]",
+        "tests/unit/knowledge/test_r3_regressions.py::test_source_object_uri_and_provenance_sanitized_everywhere"
       ]
     },
     {
@@ -105,17 +110,22 @@
         {
           "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_steward_promotion_supersedes_all_prior_versions",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_not_exists_guard_excludes_legacy_duplicate_verified",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 4,
+      "passed": 5,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_candidate_cannot_be_verified_without_promotion",
         "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_client_owner_correction_supersedes_old_rule_and_preserves_audit",
         "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_cross_instance_records_are_invisible",
-        "tests/unit/knowledge/test_r2_regressions_core.py::test_steward_promotion_supersedes_all_prior_versions"
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_steward_promotion_supersedes_all_prior_versions",
+        "tests/unit/knowledge/test_r3_regressions.py::test_not_exists_guard_excludes_legacy_duplicate_verified"
       ]
     },
     {
@@ -152,10 +162,14 @@
         {
           "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_rbac_before_replay_and_consistent_403_on_all_writes",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_unendorsed_proposal_does_not_block_reverify_after_endorsed_resolve",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 8,
+      "passed": 9,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -166,7 +180,8 @@
         "tests/unit/knowledge/test_r2_regressions_core.py::test_agent_contradictions_never_mutate_or_downgrade_verified_rules",
         "tests/unit/knowledge/test_r2_regressions_core.py::test_concurrent_audit_chain_serialization",
         "tests/unit/knowledge/test_r2_regressions_core.py::test_document_json_synced_on_dispute_resolve_and_supersede",
-        "tests/unit/knowledge/test_r2_regressions_core.py::test_rbac_before_replay_and_consistent_403_on_all_writes"
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_rbac_before_replay_and_consistent_403_on_all_writes",
+        "tests/unit/knowledge/test_r3_regressions.py::test_unendorsed_proposal_does_not_block_reverify_after_endorsed_resolve"
       ]
     },
     {
@@ -254,16 +269,21 @@
         {
           "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_unrelated_task_contradictions_do_not_leak_into_bundle",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_pinned_trusted_entry_token_count_exact_fit",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 3,
+      "passed": 4,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/knowledge/test_at_007_06_context_assembly.py::test_bundle_is_bounded_reproducible_and_explicit_about_gaps",
         "tests/unit/knowledge/test_at_007_06_context_assembly.py::test_zero_budget_and_cross_instance_guards",
-        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_unrelated_task_contradictions_do_not_leak_into_bundle"
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_unrelated_task_contradictions_do_not_leak_into_bundle",
+        "tests/unit/knowledge/test_r3_regressions.py::test_pinned_trusted_entry_token_count_exact_fit"
       ]
     },
     {
@@ -284,17 +304,22 @@
         {
           "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_restore_rejects_cross_instance_rows_in_every_section_with_rollback",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_restore_missing_instance_id_clean_error_and_rollback",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 4,
+      "passed": 5,
       "skipped": 0,
       "status": "passed",
       "tests": [
         "tests/unit/knowledge/test_at_007_07_export_restore.py::test_export_restore_fail_closed_on_unset_root_traversal_tamper_and_foreign",
         "tests/unit/knowledge/test_at_007_07_export_restore.py::test_export_restore_preserves_graph_provenance_and_native_evidence",
         "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_export_restore_preserves_source_dedupe_and_repeat_restore",
-        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_restore_rejects_cross_instance_rows_in_every_section_with_rollback"
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_restore_rejects_cross_instance_rows_in_every_section_with_rollback",
+        "tests/unit/knowledge/test_r3_regressions.py::test_restore_missing_instance_id_clean_error_and_rollback"
       ]
     }
   ],

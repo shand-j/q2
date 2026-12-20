@@ -47,6 +47,7 @@ from qaas.knowledge.errors import (
     KnowledgeNotFoundError,
     KnowledgeValidationError,
 )
+from qaas.knowledge.minimize import sanitize_uri
 from qaas.knowledge.models import (
     IngestionHealthStatus,
     InstructionTrust,
@@ -645,7 +646,7 @@ class ContextAssembler:
         ):
             source_objects = (
                 SourceObject(
-                    uri=content.source_object_uri,
+                    uri=sanitize_uri(content.source_object_uri),
                     digest=content.source_object_digest,
                     media_type=content.source_object_media_type,
                     classification=rec.classification,

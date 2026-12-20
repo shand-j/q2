@@ -91,6 +91,8 @@ def _audit_denials(
 class _MinimizerProtocol(Protocol):
     def sanitize_text(self, text: str) -> tuple[str, bool]: ...
 
+    def sanitize_link(self, value: str) -> tuple[str, bool]: ...
+
     def minimize(
         self,
         payload: dict[str, Any],
@@ -406,8 +408,37 @@ class KnowledgeStore:
         clean_text, _ = minimizer.sanitize_text(content.content_text)
         if not clean_text.strip():
             raise KnowledgeValidationError("record content is empty after minimization")
+        clean_object_uri = (
+            minimizer.sanitize_link(content.source_object_uri)[0]
+            if content.source_object_uri
+            else None
+        )
         clean_content = content.model_copy(
-            update={"title": clean_title, "content_text": clean_text}
+            update={
+                "title": clean_title,
+                "content_text": clean_text,
+                "source_object_uri": clean_object_uri,
+            }
+        )
+        clean_content_ref = minimizer.sanitize_link(record.content_ref)[0]
+        clean_provenance = [
+            prov.model_copy(
+                update={
+                    "source": minimizer.sanitize_link(prov.source)[0],
+                    "evidence_ref": (
+                        minimizer.sanitize_link(prov.evidence_ref)[0]
+                        if prov.evidence_ref
+                        else None
+                    ),
+                }
+            )
+            for prov in record.provenance
+        ]
+        clean_record = record.model_copy(
+            update={
+                "content_ref": clean_content_ref,
+                "provenance": clean_provenance,
+            }
         )
         content_sha256 = sha256_digest(clean_text)
         now = self.clock.now_iso()
@@ -429,7 +460,7 @@ class KnowledgeStore:
                     canonical_json(
                         _row_to_contract(same_version).model_dump(mode="json")
                     )
-                    == canonical_json(record.model_dump(mode="json"))
+                    == canonical_json(clean_record.model_dump(mode="json"))
                     and same_version.content_sha256 == content_sha256
                 )
                 authorize_record_write(
@@ -511,8 +542,8 @@ class KnowledgeStore:
                 record_group=record.record_group,
                 knowledge_kind=record.knowledge_kind,
                 verification_state=record.verification_state,
-                document=record.model_dump(mode="json"),
-                provenance=[p.model_dump(mode="json") for p in record.provenance],
+                document=clean_record.model_dump(mode="json"),
+                provenance=[p.model_dump(mode="json") for p in clean_record.provenance],
                 observed_at=record.observed_at,
                 observed_at_ts=parse_utc_timestamp(record.observed_at).timestamp(),
                 valid_from=record.valid_from,
@@ -527,7 +558,7 @@ class KnowledgeStore:
                 owner=record.owner,
                 classification=record.classification,
                 retention=record.retention,
-                content_ref=record.content_ref,
+                content_ref=clean_record.content_ref,
                 title=clean_content.title,
                 content_text=clean_content.content_text,
                 content_sha256=content_sha256,
@@ -621,7 +652,7 @@ class KnowledgeStore:
                         ),
                         knowledge_id=record.knowledge_id,
                         version=record.version,
-                        source_version=record.provenance[0].source_version,
+                        source_version=clean_record.provenance[0].source_version,
                         created_at=now,
                     )
                 )
@@ -829,7 +860,8 @@ class KnowledgeStore:
     ) -> LinkView:
         """Resolve an open contradiction (steward or client owner only)."""
         require_steward(caller, instance_id, "resolve_contradiction")
-        if not note.strip():
+        clean_note, _ = self._get_minimizer().sanitize_text(note)
+        if not clean_note.strip():
             raise KnowledgeValidationError("contradiction resolution note is required")
         now = self.clock.now_iso()
         async with self.session_factory() as session, session.begin():
@@ -848,7 +880,7 @@ class KnowledgeStore:
             row.resolution_status = ContradictionStatus.RESOLVED.value
             row.resolved_by = caller.subject
             row.resolved_at = now
-            row.resolution_note = note.strip()
+            row.resolution_note = clean_note
             for kid, ver in (
                 (src.knowledge_id, src.version),
                 (dst_knowledge_id, row.dst_version),
@@ -883,7 +915,7 @@ class KnowledgeStore:
                 target_type="knowledge_record",
                 target_id=src.knowledge_id,
                 target_version=src.version,
-                reason=note.strip()[:256],
+                reason=clean_note[:256],
                 occurred_at=now,
             )
             return _row_to_link(row)
@@ -937,6 +969,7 @@ class KnowledgeStore:
             raise KnowledgeValidationError(
                 "observation summary is empty after minimization"
             )
+        clean_obs_source = minimizer.sanitize_link(obs.source)[0]
         clean_payload = min_result.sanitized_payload or {}
         payload_sha256 = canonical_sha256(clean_payload)
         now = self.clock.now_iso()
@@ -944,7 +977,7 @@ class KnowledgeStore:
         obs_id = obs.observation_id or deterministic_id(
             "qaas-observation-v1",
             caller.instance_id,
-            obs.source,
+            clean_obs_source,
             obs.source_version,
             payload_sha256,
         )
@@ -965,7 +998,7 @@ class KnowledgeStore:
                 run_id=obs.run_id,
                 evidence_id=obs.evidence_id,
                 knowledge_id=obs.knowledge_id,
-                source=obs.source,
+                source=clean_obs_source,
                 source_version=obs.source_version,
                 connector_version=obs.connector_version,
                 summary=clean_summary,
@@ -1009,7 +1042,7 @@ class KnowledgeStore:
                 target_type="observation",
                 target_id=obs_id,
                 target_version=None,
-                reason=obs.source,
+                reason=clean_obs_source,
                 occurred_at=now,
             )
             return _row_to_observation(row)

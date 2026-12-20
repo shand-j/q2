@@ -302,6 +302,14 @@ def _sanitize_link(value: str) -> tuple[str, bool]:
         _ = parts.port
         _ = parts.hostname
     except ValueError:
+        if "://" in value:
+            scheme, rest = value.split("://", 1)
+            authority = rest.split("/", 1)[0]
+            if "@" in authority:
+                host_and_rest = authority.rsplit("@", 1)[1] + rest[len(authority) :]
+                cleaned_tail, _ = _sanitize_link(f"{scheme}://{host_and_rest}")
+                _, _, tail = cleaned_tail.partition("://")
+                return f"{scheme}://{REDACTED}@{tail}", True
         return REDACTED, True
     netloc = parts.netloc
     changed = False
@@ -322,6 +330,12 @@ def _sanitize_link(value: str) -> tuple[str, bool]:
         urlunsplit((parts.scheme, netloc, cleaned_path, clean_query, clean_fragment)),
         changed,
     )
+
+
+def sanitize_uri(value: str) -> str:
+    """Return a credential- and token-free URI or reference string."""
+    cleaned, _ = _sanitize_link(value)
+    return cleaned[:2048]
 
 
 class DataMinimizer:
@@ -519,6 +533,13 @@ class DataMinimizer:
             rejection=report,
         )
 
+    def sanitize_link(self, value: str) -> tuple[str, bool]:
+        """Redact credentials, tokens, and PII from a URI or reference string."""
+        cleaned, changed = _sanitize_link(value)
+        without_registered = self.redactor.redact(cleaned)
+        truncated = without_registered[:2048]
+        return truncated, changed or truncated != value
+
     def sanitize_text(self, text: str) -> tuple[str, bool]:
         """Redact secrets and personal data from free text and cap its length."""
         cleaned, changed = self._sanitize_value(text, depth=0, key="message_template")
@@ -672,4 +693,5 @@ __all__ = [
     "MinimizationPolicy",
     "MinimizationResult",
     "redact_pii_text",
+    "sanitize_uri",
 ]

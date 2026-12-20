@@ -276,7 +276,10 @@ async def test_source_object_uri_and_provenance_sanitized_everywhere(
     for canary in CANARIES:
         assert canary not in wire
     assert bundle.bundle.source_objects
-    assert all("[REDACTED]" in obj.uri for obj in bundle.bundle.source_objects)
+    assert all(
+        ("[REDACTED]" in obj.uri or "%5BREDACTED%5D" in obj.uri)
+        for obj in bundle.bundle.source_objects
+    )
 
 
 @pytest.mark.at("AT-007-06")
