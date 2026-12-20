@@ -458,7 +458,7 @@
             "title": "feat(deployment): align Railway IaC runtime env, broker config, and service Dockerfiles for M1"
           }
         ],
-        "note": "PRD-002 code merged via PR #27 (7194721), PR #39 (fda5c47, rollback flag-guard fix), PR #49 (7c6b30c, Alembic 0003_evidence migration + hardened runner), and PR #50 (5c912cc, Railway IaC runtime env, broker config, and service Dockerfiles) with green CI and issue #40 peer + QA + Lead exact-head reviews on the wave-1 PRs. Post-wave cleanup aligns plan.py desired healthchecks (no healthcheck on workflow-worker) and control-evidence-export size_mb (export_volume_size_mb, default 1024) with PR #50 IaC. Issue #3 intentionally stays OPEN / In progress (not Done): managed Railway PostgreSQL + S3 live qualification (BLOCKED on clean dedicated project credentials; LiveRailwayBackend remains fail-closed _blocked()), GHCR image publication/signing (App packages:write 422 recorded), live PostgreSQL 15 sandbox qualification on 6ba3013 (running at sync time; /var/lib/q2/lead/evidence/live-pg-sandbox-qualification.json not yet present), and final M1 live rehearsals remain open; coglabs website untouched."
+        "note": "PRD-002 code merged via PR #27 (7194721), PR #39 (fda5c47, rollback flag-guard fix), PR #49 (7c6b30c, Alembic 0003_evidence migration + hardened runner), and PR #50 (5c912cc, Railway IaC runtime env, broker config, and service Dockerfiles) with green CI and issue #40 peer + QA + Lead exact-head reviews on the wave-1 PRs. Post-wave cleanup aligns plan.py desired healthchecks (no healthcheck on workflow-worker) and control-evidence-export size_mb (export_volume_size_mb, default 1024) with PR #50 IaC. Issue #3 intentionally stays OPEN / In progress (not Done): managed Railway PostgreSQL + S3 live qualification (BLOCKED on clean dedicated project credentials; LiveRailwayBackend remains fail-closed _blocked()), GHCR image publication/signing (App packages:write 422 recorded), live PostgreSQL 15 sandbox VM qualification on 6ba3013 PASSED 2026-12-19T12:05:31Z (live-pg-sandbox-qualification.json: PG 15.20, 19/19 assertions, K=10/10 4-process convergence, 0 orphans across 484 sandboxes; ephemeral Sandbox VM PG 15, NOT a managed Railway PostgreSQL service), and final M1 live rehearsals remain open; coglabs website untouched."
       }
     },
     {
@@ -586,7 +586,7 @@
             "title": "feat(orchestration): M1 evidence runtime wiring, broker handoff, and evidence API mount"
           }
         ],
-        "note": "Wave 3 durable Temporal orchestration and side-effect ownership merged via PR #41 (a114543), PR #43 (0a2d601, aiosqlite dev lock + scoped AT-002 + fail-closed aggregation/manifest), PR #45 (5467dc6, integration shims + 1-based shards + PRD-004 HTTP bridge), and PR #52 (6ba3013, M1 evidence runtime wiring + broker handoff + evidence API mount; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #4 stays OPEN / In progress (not Done) pending live PostgreSQL 15 sandbox qualification on 6ba3013 (running at sync time; result not yet recorded), managed Railway PostgreSQL + S3 live qualification, and final M1 live rehearsals under the issue #40 gate set."
+        "note": "Wave 3 durable Temporal orchestration and side-effect ownership merged via PR #41 (a114543), PR #43 (0a2d601, aiosqlite dev lock + scoped AT-002 + fail-closed aggregation/manifest), PR #45 (5467dc6, integration shims + 1-based shards + PRD-004 HTTP bridge), and PR #52 (6ba3013, M1 evidence runtime wiring + broker handoff + evidence API mount; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #4 stays OPEN / In progress (not Done) pending managed Railway PostgreSQL + S3 live qualification and final M1 live rehearsals under the issue #40 gate set (integrated live PG 15 sandbox VM qualification on 6ba3013 PASSED 2026-12-19T12:05:31Z: 19/19 assertions, K=10/10 4-process convergence, 0 orphans; ephemeral Sandbox VM, not managed PG)."
       }
     },
     {
@@ -707,7 +707,7 @@
             "title": "feat(orchestration): M1 evidence runtime wiring, broker handoff, and evidence API mount"
           }
         ],
-        "note": "Wave 3 broker merged via PR #29 (9b40874), PR #51 (d4dc1f9, live project-token auth, egress counter telemetry, durable artifact staging; live broker QA on coglabs/q-agent-validation passed with 0 broker-left orphans and 473/473 sandboxes DESTROYED), and PR #52 (6ba3013, evidence runtime wiring + broker handoff; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #5 stays OPEN / In progress (not Done) pending integrated live PostgreSQL 15 sandbox qualification on 6ba3013 (running at sync time; result not yet recorded), managed Railway PostgreSQL + S3 live qualification, and final M1 live rehearsals; non-blocking cosmetic SHARD_PASSED fallback string on quarantined security_signal tracked in wave5-integration-followups.json."
+        "note": "Wave 3 broker merged via PR #29 (9b40874), PR #51 (d4dc1f9, live project-token auth, egress counter telemetry, durable artifact staging; live broker QA on coglabs/q-agent-validation passed with 0 broker-left orphans and 473/473 sandboxes DESTROYED), and PR #52 (6ba3013, evidence runtime wiring + broker handoff; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #5 stays OPEN / In progress (not Done) pending managed Railway PostgreSQL + S3 live qualification and final M1 live rehearsals (integrated live PG 15 sandbox VM qualification on 6ba3013 PASSED 2026-12-19T12:05:31Z: 19/19 assertions, 0 orphans; ephemeral Sandbox VM, not managed PG); non-blocking cosmetic SHARD_PASSED fallback string on quarantined security_signal tracked in wave5-integration-followups.json."
       }
     },
     {
@@ -824,7 +824,7 @@
             "title": "feat(orchestration): M1 evidence runtime wiring, broker handoff, and evidence API mount"
           }
         ],
-        "note": "Wave 4 evidence/storage merged via PR #28 (b22a821, PRD-005 evidence bundles, artifact storage, and run history), PR #49 (7c6b30c, 0003_evidence Alembic migration + hardened migration runner), and PR #52 (6ba3013, evidence runtime wiring, broker handoff, /v1/evidence API mount, egress_denials == 0 gate; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #6 stays OPEN / In progress (not Done) pending live managed Railway PostgreSQL + S3 export/restore rehearsal, integrated live PG 15 sandbox qualification on 6ba3013 (running at sync time; result not yet recorded), HTTP export/restore RBAC policy decision for PRD-014 (#15), and final M1 live rehearsals."
+        "note": "Wave 4 evidence/storage merged via PR #28 (b22a821, PRD-005 evidence bundles, artifact storage, and run history), PR #49 (7c6b30c, 0003_evidence Alembic migration + hardened migration runner), and PR #52 (6ba3013, evidence runtime wiring, broker handoff, /v1/evidence API mount, egress_denials == 0 gate; combined-tree integration 1497 passed / 0 failed / 0 skipped). Issue #6 stays OPEN / In progress (not Done) pending live managed Railway PostgreSQL + S3 export/restore rehearsal, HTTP export/restore RBAC policy decision for PRD-014 (#15), and final M1 live rehearsals (integrated live PG 15 sandbox VM qualification on 6ba3013 PASSED 2026-12-19T12:05:31Z: 19/19 assertions, K=10/10 4-process restore convergence, 0 orphans; ephemeral Sandbox VM, not managed PG)."
       }
     },
     {
@@ -1554,6 +1554,18 @@
     },
     "recently_merged_pull_requests": [
       {
+        "number": 53,
+        "url": "https://github.com/shand-j/q2/pull/53",
+        "state": "MERGED",
+        "head_ref": "fix/orchestrator-pid1-reaper",
+        "head_sha": "6271eb7c71ffd1497e725c4dac5c02ed98ff0618",
+        "merge_commit": "b859bb88df8f0857ecebca9ee6d2c5399b8c25ea",
+        "merged_at": "2026-12-19T14:11:12Z",
+        "related_issue": 47,
+        "scope": "Reap adopted zombie grandchildren under PID 1 with tini in q2-team-orchestrator",
+        "gate_status": "Merged at b859bb8 (head 6271eb7c) with green CI; coordinated redeploy under tini PID 1 restored PID headroom (pids.current 59, zombies: 0)"
+      },
+      {
         "number": 52,
         "url": "https://github.com/shand-j/q2/pull/52",
         "state": "MERGED",
@@ -1699,6 +1711,26 @@
       }
     ],
     "open_pull_requests": [
+      {
+        "number": 55,
+        "url": "https://github.com/shand-j/q2/pull/55",
+        "state": "OPEN",
+        "head_ref": "feat/prd-006-webhooks",
+        "head_sha": "47446f377d4fa2663eb24b0721e2ab5b04f4a573",
+        "related_issue": 7,
+        "scope": "PRD-006 webhook gateway, event routing, and replay (M2)",
+        "gate_status": "Open M2 PR at 47446f37; outside M1 Wave 1 scope"
+      },
+      {
+        "number": 54,
+        "url": "https://github.com/shand-j/q2/pull/54",
+        "state": "OPEN",
+        "head_ref": "chore/m1-post-wave-cleanup",
+        "head_sha": "c9755979555671c67ecc1e270183cf4fcc39ffc6",
+        "related_issue": 42,
+        "scope": "M1 post-wave cleanup: plan.py residuals, aiosqlite hard requirement, manifest R1-R3 + NB-1/NB-2 hardening, delivery/release doc sync",
+        "gate_status": "R1 (c9755979): peer APPROVE, QA REQUEST CHANGES on B1 (4 remaining aiosqlite importorskip) + NB-1/NB-2 manifest CLI tracebacks + PG 15 sandbox note; R2 remediating on top of c9755979; requires fresh exact-head QA + Lead review; Refs #42/#3/#6, not Done"
+      },
       {
         "number": 23,
         "url": "https://github.com/shand-j/q2/pull/23",
