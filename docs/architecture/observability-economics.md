@@ -77,7 +77,9 @@ datastore, and keeps agents/models disabled by default (`ModelRoute.disabled()`
 `OpsTelemetry.record_terminal_run` and `record_model_call` validate required
 identities. Any missing identity writes an explicit `TelemetryGapRecord` to
 `ops_telemetry_gaps` (`NFR-012-01`); `verify_correlation_coverage` confirms
-zero uncovered terminal runs or model calls.
+zero uncovered terminal runs or model calls, counting only `terminal_run` gaps
+for terminal runs and only `model_call` gaps for model calls (outbox eviction
+gaps never mask missing run identities).
 
 ### Content policy
 
@@ -89,19 +91,25 @@ zero uncovered terminal runs or model calls.
 - Prompts, raw source, PII fields, credentials, cookies, and raw request/
   response bodies are rejected in strict mode and stripped in instrumentation
   mode. All string values — attributes, `*_ref`/`artifact_uri` paths, signal
-  names (<=256 chars), free-form correlation IDs, model-route labels, and gap
+  names (<=256 chars), free-form correlation IDs, model-route labels (including
+  `route_id` and disabled-route normalization to `none:none`), and gap
   attributes — pass through token, URL-userinfo, private-key, email, and
-  raw-hex scrubbing plus length-bounded truncation.
+  `[0-9a-fA-F]{64,}` scrubbing plus length-bounded truncation. `sha256:`-prefixed
+  hex secrets are redacted unless registered via `allowed_digests` /
+  `register_digest()`; typed digest keys (`qaas.digest`, `qaas.image_digest`,
+  `qaas.artifact_uri`) preserve `sha256:<64hex>` / `@sha256:<64hex>`.
 
 ### Backend outage (`FR-012-02`, `AT-012-01`)
 
 1. Signals are appended to `ops_telemetry_outbox` before export with atomically
    assigned, durable per-instance sequences (`ops_telemetry_state`), so clean
    flush + restart never reuses exported sequence numbers.
-2. `flush()` and `inspect_run()` bound every backend call (`health`, `export`,
-   `query`) with `asyncio.wait_for` (default `0.1s`) and contain all
-   `Exception`s, returning `backend_available=False` and retaining envelopes
-   without raising into run, runbook, or evidence paths.
+2. `flush()` and `inspect_run()` bound every backend call with `asyncio.wait_for`
+   — `health()` at `health_timeout_seconds` (default `0.5s`), `export()` and
+   `query()` at `backend_timeout_seconds` (default `2.0s`, sized for a
+   2048-envelope OTLP/gRPC batch on Railway) — and contain all `Exception`s,
+   returning `backend_available=False` and retaining envelopes without raising
+   into run, runbook, or evidence paths.
 3. Bounded outbox evictions increment durable `dropped_pending` (reported in
    `flush().dropped`) and emit `TelemetryGapRecord(subject_kind="telemetry_outbox")`.
 4. During the outage, identity links remain queryable from `ops_identity_links`
@@ -174,9 +182,10 @@ Excess requests enter durable FIFO `QUEUED` state up to per-source and
 per-instance queue ceilings; further requests fail closed with
 `CapacityExceededError`. Authoring is fail-closed while `agent_authoring` is
 disabled. All managers sharing an `OpsStore` serialize acquire/release/promote
-under `store.capacity_lock(instance_id)`, parse TTLs as aware datetimes
-(`parse_iso`), refresh TTL on promotion, and persist `allow_warm` so fresh-only
-queued requests never receive warm VMs.
+under the workspace-scoped `store.capacity_guard()` (engine-shared
+`capacity_lock()` plus a PostgreSQL `pg_advisory_xact_lock` across instances),
+parse TTLs as aware datetimes (`parse_iso`), refresh TTL on promotion, and
+persist `allow_warm` so fresh-only queued requests never receive warm VMs.
 
 Warm sandboxes are **off by default** (`warm_pool_enabled=False`). When
 explicitly enabled, a warm VM is handed out only if all six checks pass at
@@ -248,8 +257,12 @@ counts are checked against underlying records.
 - USD amounts and invoice residuals: `<= $0.01` (`amount_tolerance_usd`).
 - Ratios: `<= 1e-6` (`ratio_tolerance`).
 
-`ScorecardEngine.assert_reconciled` recomputes facts from raw rows on every
-call so mutated or stale reports raise `ReconciliationError`.
+`ScorecardEngine` aggregates costs via `_safe_fsum` (`OverflowError`/non-finite
+-> `ReconciliationError`). `ScorecardEngine.assert_reconciled` recomputes facts
+from raw rows on every call — including `model_cost_usd`,
+`uninvoiced_cost_usd`, `unattributed_cost_rows`, `model_route_labels`, and
+per-invoice reconciliations — so mutated or stale reports raise
+`ReconciliationError`.
 
 ## 7. Persistence and migration seam
 

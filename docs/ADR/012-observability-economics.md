@@ -62,7 +62,10 @@ set. Missing identities produce a durable `TelemetryGapRecord` in
 `ops_telemetry_gaps` (and a `qaas.ops.telemetry_gaps` metric) rather than
 silently dropping the signal. `OpsTelemetry.verify_correlation_coverage`
 verifies that every terminal run and model call in the synthetic suite has
-complete identities or an explicit gap (`INV-005`).
+complete identities or an explicit gap (`INV-005`). Coverage gaps are scoped by
+`subject_kind`: only `terminal_run` gaps satisfy terminal-run coverage and only
+`model_call` gaps satisfy model-call coverage, so `telemetry_outbox` eviction
+gaps (or unrelated model-call gaps) never mask an uncovered terminal run.
 
 ### 3. Approved-metadata scrubbing, durable outbox, and independent evidence (`FR-012-02`)
 
@@ -83,8 +86,20 @@ and operational metadata keys:
   IDs (`workflow_id`, `sandbox_id`, `shard_id`, `acceptance_id`,
   `idempotency_key`), `TelemetryGapRecord` attributes, and model-route labels —
   pass through `GatewayRedactor`, token/private-key/URL userinfo regexes, email
-  masking, raw 64-hex masking, and length-bounded truncation with a SHA-256
-  suffix. `CorrelationContext.with_updates` re-validates on every update.
+  masking, raw hex masking, and length-bounded truncation with a SHA-256
+  suffix. `CorrelationContext.with_updates` re-validates on every update, and
+  `ModelRoute` rejects blank or control-character `provider`/`model`/`route_id`
+  values at validation.
+- All `[0-9a-fA-F]{64,}` runs — including `sha256:`-prefixed values — are
+  redacted as `[REDACTED_HEX]` in signal names, correlation IDs, and free-text
+  attributes unless explicitly allowlisted via
+  `TelemetrySanitizer(allowed_digests=...)` or `register_digest()`. Typed digest
+  keys (`qaas.digest`, `qaas.image_digest`, and credential-free
+  `qaas.artifact_uri`) preserve `sha256:<64hex>` / `@sha256:<64hex>` values.
+- `sanitize_context` always scrubs `ModelRoute.route_id` and normalizes any
+  non-`"none"` `provider`/`model` on disabled/none routes back to `"none"`
+  (recording `qaas.model_route` in `redacted_keys`), preventing leaks through
+  free-form route IDs or unvalidated `model_copy(update=...)` bypasses.
 
 `OpsTelemetry` journals every sanitized envelope to `ops_telemetry_outbox`
 (bounded, drop-oldest) **before** export. Sequences are assigned atomically
@@ -94,11 +109,14 @@ sequences never restart at 1 after a clean flush + process restart. Every
 eviction increments durable `dropped_pending` (reported by `flush().dropped`)
 and emits a `TelemetryGapRecord` (`subject_kind="telemetry_outbox"`).
 
-`flush()` and `inspect_run()` wrap **all** backend calls (`health()`, `export()`,
-`query()`) in `asyncio.wait_for` (`backend_timeout_seconds`, default `0.1s`)
+`flush()` and `inspect_run()` wrap **all** backend calls in `asyncio.wait_for`
 and broad `except Exception` containment (preserving `CancelledError`), so SDK
 errors (`httpx`, gRPC, `RuntimeError`) and hung backends never escape into run,
-runbook, or evidence paths.
+runbook, or evidence paths. Lightweight `health()` probes use
+`health_timeout_seconds` (default `0.5s`), while `export()` and `query()` use
+`backend_timeout_seconds` (default `2.0s`, sized for a full 2048-envelope
+OTLP/gRPC batch over Railway private networking without false-positive
+failures while keeping hangs tightly bounded).
 
 `IndependentEvidenceReader` reads run headers from `OrchestrationStore`,
 finalized bundles/artifacts from `EvidenceStore`, and original bytes from
@@ -194,9 +212,13 @@ false), `unit_api`, `browser`, `load`, and `high_risk`.
   RFC 3339 timestamps with `parse_iso` (never lexicographic string comparison)
   and refresh `expires_at` on promotion so queue wait does not consume active
   TTL. `allow_warm` is persisted on `CapacityLease` and honored on promotion.
-- All managers sharing an `OpsStore` coordinate through a store/engine-shared
-  per-instance `capacity_lock` (`OpsStore.capacity_lock`), eliminating
-  cross-manager check-then-act ceiling races.
+- All managers sharing an `OpsStore` coordinate through a workspace-scoped
+  `capacity_lock()` and `capacity_guard()` (`OpsStore.capacity_guard`), which
+  serializes the workspace-wide active count check + lease write across all
+  instances and managers. On PostgreSQL, `capacity_guard()` also holds a
+  transaction-scoped `pg_advisory_xact_lock` keyed by the workspace/engine for
+  the duration of acquire/release/reclaim, eliminating cross-instance and
+  cross-replica check-then-act ceiling races.
 
 Fresh Railway Sandbox VMs remain the default (`warm_pool_enabled=False`).
 `WarmPoolManager` permits optional warm reuse only for sanitized, versioned,
@@ -255,8 +277,13 @@ labels with matching `BaselineRecord`, cohort, absolute counts, confounders and
 client-owned `ClientAssumption`s (plus rationale for contributed and method for
 estimated claims), and verifies observed counts against underlying records.
 `SqlAlchemyOpsStore.save_outcome_claim` rejects conflicting `claim_id` reuse.
+All scorecard aggregations (`_extract_facts`, `_segment_by`, `_score_segment`,
+and per-dimension conservation sums) use `_safe_fsum`, converting
+`OverflowError` and non-finite totals into `ReconciliationError`.
 `assert_reconciled` independently recomputes the `CostReport` over the exact
 report window and compares every health count, segment count, cost total,
+derived cost scalar (`model_cost_usd`, `uninvoiced_cost_usd`),
+`unattributed_cost_rows`, `model_route_labels`, per-invoice reconciliation,
 ratio numerator/denominator/value/status, segment key set, and per-dimension
 cost conservation (`count_tolerance=0`, `amount_tolerance_usd=$0.01`,
 `ratio_tolerance=1e-6`), raising `ReconciliationError` on any drift.
@@ -314,9 +341,11 @@ at `0004_events`/`0005_knowledge` without conflict.
 
 - `ops_*` schema provisioning uses `create_schema()` until the deferred
   `0006_operations` follow-up lands after PRD-007.
-- Queue and capacity locks are process-local around transactional SQL writes;
-  multi-replica worker deployments rely on row uniqueness constraints and
-  Temporal's single outer owner (`INV-004`) for cross-process serialization.
+- Queue locks are process-local around transactional SQL writes; multi-replica
+  worker deployments rely on row uniqueness constraints and Temporal's single
+  outer owner (`INV-004`) for cross-process serialization. Workspace capacity
+  guards additionally serialize cross-replica acquisitions on PostgreSQL via
+  `pg_advisory_xact_lock`.
 - Live M2 Railway qualification and independent QA/security review remain open
   (`Refs #13`, not `Closes #13`).
 
@@ -328,6 +357,11 @@ at `0004_events`/`0005_knowledge` without conflict.
 - `tests/unit/ops/test_ops_at_012_04_capacity_warm_pool.py` (`AT-012-04`)
 - `tests/unit/ops/test_ops_at_012_05_economics_attribution.py` (`AT-012-05`)
 - `tests/unit/ops/test_ops_unit_components.py` (edge cases and fail-closed paths)
+- `tests/unit/ops/test_ops_r2_telemetry_security.py` (`AT-012-01` scrubbing/outage)
+- `tests/unit/ops/test_ops_r2_capacity_isolation.py` (`AT-012-04` warm/ceiling)
+- `tests/unit/ops/test_ops_r2_runbook_alerting.py` (`AT-012-02`/`AT-012-03`)
+- `tests/unit/ops/test_ops_r2_economics_reconciliation.py` (`AT-012-05`)
+- `tests/unit/ops/test_ops_r3_surgical.py` (`AT-012-01`/`04`/`05` R3 residuals)
 - Machine-readable report: `docs/release/at-012-report.json`
 
 ## References

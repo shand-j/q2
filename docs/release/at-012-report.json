@@ -126,10 +126,34 @@
         {
           "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[True]",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_disabled_model_route_model_copy_bypass_scrubbed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_disabled_model_route_route_id_scrubbed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_healthy_150ms_export_succeeds_at_default_timeout",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_model_call_gap_does_not_mask_terminal_run_coverage",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_outbox_gap_does_not_mask_terminal_run_coverage",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_sha256_prefixed_hex_redacted_unless_allowlisted",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 31,
+      "passed": 37,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -163,7 +187,13 @@
         "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_outbox_overflow_accounted_and_gap_recorded",
         "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_sequence_monotonic_across_flush_and_restart",
         "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[False]",
-        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[True]"
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[True]",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_disabled_model_route_model_copy_bypass_scrubbed",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_disabled_model_route_route_id_scrubbed",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_healthy_150ms_export_succeeds_at_default_timeout",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_model_call_gap_does_not_mask_terminal_run_coverage",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_outbox_gap_does_not_mask_terminal_run_coverage",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_sha256_prefixed_hex_redacted_unless_allowlisted"
       ]
     },
     {
@@ -316,10 +346,18 @@
         {
           "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_untrusted_attester_rejected",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[sql]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 14,
+      "passed": 16,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -336,7 +374,9 @@
         "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../home/runner/secret.txt]",
         "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../tmp/client-secret.py]",
         "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/local/bin/implant]",
-        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_untrusted_attester_rejected"
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_untrusted_attester_rejected",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[memory]",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_two_instance_workspace_ceiling_holds[sql]"
       ]
     },
     {
@@ -373,10 +413,18 @@
         {
           "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_unknown_proposal_and_outside_invoice_period_rejected",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_reconcile_checks_derived_cost_scalars",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r3_surgical.py::test_r3_shared_cost_overflow_raises_reconciliation_error",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 8,
+      "passed": 10,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -387,7 +435,9 @@
         "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_reconcile_report_uses_report_window_not_fresh_now",
         "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_save_outcome_claim_conflict_consistent",
         "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_shared_costs_conserve_segment_sums",
-        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_unknown_proposal_and_outside_invoice_period_rejected"
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_unknown_proposal_and_outside_invoice_period_rejected",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_reconcile_checks_derived_cost_scalars",
+        "tests/unit/ops/test_ops_r3_surgical.py::test_r3_shared_cost_overflow_raises_reconciliation_error"
       ]
     }
   ],
