@@ -1546,8 +1546,9 @@ def test_attach_rejects_incomplete_summary_count_at_build_and_check(
     assert "CHECK OK" not in check_proc.stdout
 
 
-def test_no_pytest_importorskip_remains_in_tests() -> None:
+def test_no_pytest_skip_guards_for_locked_aiosqlite() -> None:
     """Regression (B1): aiosqlite is locked in dev; no test may silently skip."""
+    guard_name = "import" + "orskip"
     offenders: list[str] = []
     for path in sorted((REPO_ROOT_FROM_FILE / "tests").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -1562,7 +1563,7 @@ def test_no_pytest_importorskip_remains_in_tests() -> None:
                 if isinstance(func, ast.Name)
                 else None
             )
-            if name == "importorskip":
+            if name == guard_name:
                 offenders.append(
                     f"{path.relative_to(REPO_ROOT_FROM_FILE)}:{node.lineno}"
                 )

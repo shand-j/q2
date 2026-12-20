@@ -451,8 +451,12 @@ def _resolve_recorded_path(
             f"got {raw_path!r}"
         )
         return None
-    root = repo_root.resolve()
-    resolved = (root / rel).resolve()
+    try:
+        root = repo_root.resolve()
+        resolved = (root / rel).resolve()
+    except (OSError, RuntimeError) as exc:
+        problems.append(f"{label}: unable to resolve recorded path: {exc}")
+        return None
     if resolved == root or not resolved.is_relative_to(root):
         problems.append(f"{label}: path escapes repository root: {raw_path!r}")
         return None
@@ -546,10 +550,17 @@ def _verify_confined_file_digest(
     """Check existence and SHA-256 of a confined evidence file."""
     if path is None:
         return False
-    if not path.is_file():
-        problems.append(f"{label} missing during check: {path}")
+    try:
+        if not path.is_file():
+            problems.append(f"{label} missing during check: {path}")
+            return False
+        actual_sha = sha256_file(path)
+    except OSError as exc:
+        problems.append(
+            f"{label} path error during check ({exc.strerror or type(exc).__name__})"
+        )
         return False
-    if expected_sha != sha256_file(path):
+    if expected_sha != actual_sha:
         problems.append(f"{label} digest mismatch: {path}")
         return False
     return True
@@ -886,9 +897,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Build the manifest, or verify one with --check, and return the exit code."""
     args = parse_args(argv)
-    args.repo_root = args.repo_root.resolve()
+    try:
+        args.repo_root = args.repo_root.resolve()
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"FATAL: unable to resolve --repo-root: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
     if args.check is not None:
-        problems = check_manifest(args.check, args.repo_root)
+        try:
+            problems = check_manifest(args.check, args.repo_root)
+        except (ValueError, RuntimeError, OSError) as exc:
+            problems = [f"unable to verify manifest: {exc}"]
         for problem in problems:
             print(f"[FAIL] {problem}", file=sys.stderr)
         try:
