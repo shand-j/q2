@@ -243,6 +243,9 @@ class KnowledgeLinkRow(KnowledgeBase):
     resolution_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default=ContradictionStatus.OPEN.value
     )
+    steward_endorsed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     resolved_by: Mapped[str | None] = mapped_column(String(256), nullable=True)
     resolved_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)

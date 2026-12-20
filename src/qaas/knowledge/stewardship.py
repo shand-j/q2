@@ -81,6 +81,17 @@ def require_read(caller: CallerContext, instance_id: str) -> None:
         raise KnowledgeAuthorizationError("caller lacks knowledge read role")
 
 
+def require_candidate_writer(
+    caller: CallerContext, instance_id: str, action: str
+) -> None:
+    """Require a candidate/observation writer role, failing closed with 403."""
+    require_instance(caller, instance_id)
+    if not has_any_role(caller, CANDIDATE_WRITER_ROLES):
+        raise KnowledgeAuthorizationError(
+            f"role {primary_role(caller)!r} is not permitted to perform {action!r}"
+        )
+
+
 def require_steward(caller: CallerContext, instance_id: str, action: str) -> None:
     """Require ``knowledge_steward`` or ``client_owner`` for a privileged action."""
     require_instance(caller, instance_id)
@@ -103,6 +114,7 @@ def authorize_record_write(
     *,
     existing: KnowledgeRecord | None,
     instruction_trust: InstructionTrust = InstructionTrust.UNTRUSTED_DATA,
+    is_replay: bool = False,
 ) -> WriteDecision:
     """Authorize a new ``KnowledgeRecord`` version and classify privileged changes.
 
@@ -112,9 +124,15 @@ def authorize_record_write(
     correction of verified rules, confidence elevation, retention changes,
     dispute/expiration, and cross-record supersession require
     ``knowledge_steward`` or ``client_owner`` and otherwise fail closed with 403.
+    RBAC is enforced even on idempotent replays (``is_replay=True``).
     """
     require_instance(caller, record.instance_id)
     role = primary_role(caller)
+    if is_replay:
+        if not is_steward(caller):
+            require_candidate_writer(caller, record.instance_id, "replay_record")
+            _require_candidate_shape(record, instruction_trust)
+        return WriteDecision(action="idempotent_replay", supersede_previous=False)
     if is_steward(caller):
         reasons: list[str] = []
         supersede_previous = False
@@ -168,22 +186,7 @@ def authorize_record_write(
         raise KnowledgeAuthorizationError(
             f"role {role!r} is not permitted to write knowledge records"
         )
-    if record.knowledge_kind != KnowledgeKind.CANDIDATE.value:
-        raise KnowledgeAuthorizationError(
-            "agents and ingestion workers may write only candidate records"
-        )
-    if record.verification_state != VerificationState.UNVERIFIED.value:
-        raise KnowledgeAuthorizationError(
-            "agents and ingestion workers cannot verify, dispute, or expire records"
-        )
-    if record.confidence > AGENT_MAX_CONFIDENCE:
-        raise KnowledgeAuthorizationError(
-            f"candidate confidence exceeds agent ceiling {AGENT_MAX_CONFIDENCE}"
-        )
-    if instruction_trust != InstructionTrust.UNTRUSTED_DATA:
-        raise KnowledgeAuthorizationError(
-            "agents and ingestion workers cannot author trusted instructions"
-        )
+    _require_candidate_shape(record, instruction_trust)
     if record.supersedes is not None:
         raise KnowledgeAuthorizationError(
             "cross-record supersession requires knowledge_steward or client_owner"
@@ -216,6 +219,27 @@ def authorize_record_write(
     return WriteDecision(action=action, supersede_previous=supersede_previous)
 
 
+def _require_candidate_shape(
+    record: KnowledgeRecord, instruction_trust: InstructionTrust
+) -> None:
+    if record.knowledge_kind != KnowledgeKind.CANDIDATE.value:
+        raise KnowledgeAuthorizationError(
+            "agents and ingestion workers may write only candidate records"
+        )
+    if record.verification_state != VerificationState.UNVERIFIED.value:
+        raise KnowledgeAuthorizationError(
+            "agents and ingestion workers cannot verify, dispute, or expire records"
+        )
+    if record.confidence > AGENT_MAX_CONFIDENCE:
+        raise KnowledgeAuthorizationError(
+            f"candidate confidence exceeds agent ceiling {AGENT_MAX_CONFIDENCE}"
+        )
+    if instruction_trust != InstructionTrust.UNTRUSTED_DATA:
+        raise KnowledgeAuthorizationError(
+            "agents and ingestion workers cannot author trusted instructions"
+        )
+
+
 __all__ = [
     "AGENT_MAX_CONFIDENCE",
     "AGENT_WRITER_ROLES",
@@ -229,6 +253,7 @@ __all__ = [
     "has_any_role",
     "is_steward",
     "primary_role",
+    "require_candidate_writer",
     "require_exporter",
     "require_instance",
     "require_read",

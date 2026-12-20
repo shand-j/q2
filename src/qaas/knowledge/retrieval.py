@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, Protocol
 
 from pydantic import Field, model_validator
-from sqlalchemy import func, literal, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 
 from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import (
@@ -75,6 +75,7 @@ class RetrievalFilter(ContractModel):
     task_tags: tuple[str, ...] = ()
     repository: str | None = Field(default=None, min_length=1, max_length=512)
     source_revision: str | None = Field(default=None, min_length=1, max_length=80)
+    repository_revisions: tuple[tuple[str, str], ...] = ()
     environment: str | None = Field(default=None, min_length=1, max_length=64)
     max_classification: DataClassification = DataClassification.INTERNAL
     verification_states: tuple[VerificationState, ...] = (VerificationState.VERIFIED,)
@@ -237,6 +238,112 @@ def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     if na == 0.0 or nb == 0.0:
         return 0.0
     return dot / (na * nb)
+
+
+def escape_like(value: str) -> str:
+    r"""Escape ``\``, ``%``, and ``_`` for SQL ``LIKE ... ESCAPE '\'``."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _repo_sql_clause(repo: str) -> Any:
+    prov_source = KnowledgeRecordRow.provenance[0]["source"].as_string()
+    pattern = f"repo://{escape_like(repo)}/%"
+    return or_(
+        KnowledgeRecordRow.repository == repo,
+        KnowledgeRecordRow.source_object_uri.like(pattern, escape="\\"),
+        prov_source == repo,
+        prov_source.like(pattern, escape="\\"),
+    )
+
+
+def _revision_sql_clause(rev: str) -> Any:
+    prov_version = KnowledgeRecordRow.provenance[0]["source_version"].as_string()
+    return or_(
+        KnowledgeRecordRow.revision == rev,
+        KnowledgeRecordRow.source_object_digest == rev,
+        KnowledgeRecordRow.content_sha256 == rev,
+        prov_version == rev,
+        and_(
+            KnowledgeRecordRow.revision.is_(None),
+            KnowledgeRecordRow.source_object_digest.is_(None),
+            func.coalesce(func.length(prov_version), 0) != 40,
+        ),
+    )
+
+
+def _extract_repo_and_git_rev(
+    stored: StoredKnowledgeRecord,
+) -> tuple[str | None, str | None]:
+    rec = stored.record
+    content = stored.content
+    prov = rec.provenance[0]
+    repo = content.repository
+    if repo is None and prov.source.startswith("repo://"):
+        remainder = prov.source[len("repo://") :]
+        parts = remainder.split("/")
+        if len(parts) >= 2:
+            repo = "/".join(parts[:2])
+    if repo is None and "/" in prov.source and "://" not in prov.source:
+        repo = prov.source
+    git_rev = content.revision
+    if git_rev is None and GIT_REVISION_RE.match(prov.source_version):
+        git_rev = prov.source_version
+    return repo, git_rev
+
+
+def record_matches_filter(
+    stored: StoredKnowledgeRecord,
+    f: RetrievalFilter,
+    *,
+    as_of_ts: float,
+    check_verification: bool = True,
+) -> str | None:
+    """Return ``None`` when ``stored`` passes every metadata filter, else a reason."""
+    rec = stored.record
+    content = stored.content
+    if (
+        CLASSIFICATION_ORDER[rec.classification]
+        > CLASSIFICATION_ORDER[f.max_classification]
+    ):
+        return "classification_exceeds_ceiling"
+    if check_verification and rec.verification_state not in {
+        s.value for s in f.verification_states
+    }:
+        return "verification_state_excluded"
+    if parse_utc_timestamp(rec.valid_from).timestamp() > as_of_ts:
+        return "not_yet_valid"
+    if rec.valid_to and parse_utc_timestamp(rec.valid_to).timestamp() <= as_of_ts:
+        return "outside_validity_window"
+    if f.environment is not None and content.environment not in (None, f.environment):
+        return "environment_mismatch"
+    if f.task_id is not None and content.task_id not in (None, f.task_id):
+        return "task_mismatch"
+    if f.task_tags and not set(f.task_tags).issubset(set(content.task_tags)):
+        return "task_tags_mismatch"
+    repo, git_rev = _extract_repo_and_git_rev(stored)
+    if f.repository is not None and repo not in (None, f.repository):
+        return "repository_mismatch"
+    if (
+        f.source_revision is not None
+        and git_rev is not None
+        and git_rev != f.source_revision
+        and content.source_object_digest != f.source_revision
+        and stored.content_sha256 != f.source_revision
+    ):
+        return "revision_mismatch"
+    if f.repository_revisions:
+        allowed_repos = {r for r, _ in f.repository_revisions}
+        if repo is not None and repo not in allowed_repos:
+            return "repository_mismatch"
+        if git_rev is not None:
+            allowed_revs = {rev for r, rev in f.repository_revisions if r == repo}
+            if (
+                git_rev not in allowed_revs
+                and content.source_object_digest not in allowed_revs
+                and stored.content_sha256 not in allowed_revs
+            ):
+                return "revision_mismatch"
+    return None
 
 
 def classify_trust(
@@ -486,31 +593,36 @@ class KnowledgeRetriever:
             ),
             KnowledgeRecordRow.classification.in_(allowed_classes),
         )
-        prov_source = KnowledgeRecordRow.provenance[0]["source"].as_string()
-        if f.repository is not None:
+        if (
+            VerificationState.VERIFIED in f.verification_states
+            and VerificationState.SUPERSEDED not in f.verification_states
+        ):
+            tbl = KnowledgeRecordRow.__table__
+            newer_verified = (
+                select(tbl.c.version)
+                .where(
+                    tbl.c.instance_id == KnowledgeRecordRow.instance_id,
+                    tbl.c.knowledge_id == KnowledgeRecordRow.knowledge_id,
+                    tbl.c.version > KnowledgeRecordRow.version,
+                    tbl.c.verification_state == VerificationState.VERIFIED.value,
+                )
+                .exists()
+            )
+            stmt = stmt.where(~newer_verified)
+        if f.repository_revisions:
             stmt = stmt.where(
                 or_(
-                    KnowledgeRecordRow.repository == f.repository,
-                    KnowledgeRecordRow.source_object_uri.like(
-                        f"repo://{f.repository}/%"
-                    ),
-                    prov_source == f.repository,
-                    prov_source.like(f"repo://{f.repository}/%"),
+                    *(
+                        and_(_repo_sql_clause(repo), _revision_sql_clause(rev))
+                        for repo, rev in f.repository_revisions
+                    )
                 )
             )
-        if f.source_revision is not None:
-            rev = f.source_revision
-            prov_version = KnowledgeRecordRow.provenance[0][
-                "source_version"
-            ].as_string()
-            stmt = stmt.where(
-                or_(
-                    KnowledgeRecordRow.revision == rev,
-                    KnowledgeRecordRow.source_object_digest == rev,
-                    KnowledgeRecordRow.content_sha256 == rev,
-                    prov_version == rev,
-                )
-            )
+        else:
+            if f.repository is not None:
+                stmt = stmt.where(_repo_sql_clause(f.repository))
+            if f.source_revision is not None:
+                stmt = stmt.where(_revision_sql_clause(f.source_revision))
         if f.environment is not None:
             stmt = stmt.where(
                 or_(
@@ -589,20 +701,15 @@ class KnowledgeRetriever:
     def _like_rank(rows: list[KnowledgeRecordRow], terms: list[str]) -> list[float]:
         scores: list[float] = []
         for row in rows:
-            title = row.title.lower()
-            body = row.content_text.lower()
-            title_tokens = set(tokenize_terms(title))
-            body_tokens = tokenize_terms(body)
+            title_tokens = set(tokenize_terms(row.title))
+            body_tokens = tokenize_terms(row.content_text)
             if not terms:
                 scores.append(0.0)
                 continue
-            title_hits = sum(1 for t in terms if t in title or t in title_tokens)
+            title_hits = sum(1 for t in terms if t in title_tokens)
             body_hits = sum(body_tokens.count(t) for t in terms)
-            like_hits = sum(1 for t in terms if t in title or t in body)
             length_norm = 1.0 + math.log1p(len(body_tokens))
-            scores.append(
-                (3.0 * title_hits + body_hits + 0.5 * like_hits) / length_norm
-            )
+            scores.append((3.0 * title_hits + body_hits) / length_norm)
         return scores
 
     @staticmethod
@@ -649,6 +756,7 @@ class KnowledgeRetriever:
                     KnowledgeLinkRow.relationship == RelationshipType.CONTRADICTS.value,
                     KnowledgeLinkRow.resolution_status
                     == ContradictionStatus.OPEN.value,
+                    KnowledgeLinkRow.steward_endorsed.is_(True),
                 )
             )
         ).all()
@@ -670,5 +778,7 @@ __all__ = [
     "UnconfiguredEmbeddingRoute",
     "classify_trust",
     "cosine_similarity",
+    "escape_like",
+    "record_matches_filter",
     "tokenize_terms",
 ]

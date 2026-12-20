@@ -141,6 +141,25 @@ _PII_KEYS = frozenset(
     }
 )
 _PSEUDONYM_KEYS = frozenset({"user_id", "customer_id", "account_id", "actor_id"})
+_STRIPE_RE = re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{12,}\b")
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
+    r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
+)
+_KV_SECRET_RE = re.compile(
+    r"(\b(?:password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|"
+    r"refresh[_-]?token|auth[_-]?token|token|private[_-]?key)\s*[:=]\s*)"
+    r"[\"']?[^\s,;\"']+[\"']?",
+    re.IGNORECASE,
+)
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+_EMBEDDED_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+")
+
+
+def _is_pseudonym_key(norm: str) -> bool:
+    return norm in _PSEUDONYM_KEYS or any(
+        norm.endswith("_" + key) for key in _PSEUDONYM_KEYS
+    )
 
 
 class MinimizationPolicy(ContractModel):
@@ -216,10 +235,15 @@ def _luhn_valid(digits: str) -> bool:
 
 
 def redact_pii_text(text: str) -> tuple[str, bool]:
-    """Redact email, SSN, phone, IPv4, JWT, and payment-card patterns in text."""
-    changed = False
-    result = _JWT_RE.sub(REDACTED, text)
-    changed = changed or result != text
+    """Redact secrets, tokens, PEM blocks, and personal data patterns in text."""
+    stripped = _ZERO_WIDTH_RE.sub("", text)
+    changed = stripped != text
+    result = stripped
+    for pattern in (_PEM_BLOCK_RE, _STRIPE_RE, _JWT_RE):
+        result, count = pattern.subn(REDACTED, result)
+        changed = changed or count > 0
+    result, kv_count = _KV_SECRET_RE.subn(r"\1" + REDACTED, result)
+    changed = changed or kv_count > 0
     for pattern in (_EMAIL_RE, _SSN_RE, _PHONE_RE, _IPV4_RE):
         result, count = pattern.subn(REDACTED, result)
         changed = changed or count > 0
@@ -250,35 +274,52 @@ def _safe_path(path: str) -> str:
     return ".".join(segments)[:160]
 
 
+def _scrub_query(query: str) -> tuple[str, bool]:
+    if not query:
+        return "", False
+    pairs = parse_qsl(query, keep_blank_values=True)
+    clean: list[tuple[str, str]] = []
+    changed = False
+    for key, val in pairs:
+        if is_sensitive_key(key) or key.lower() in _SENSITIVE_QUERY_KEYS:
+            clean.append((key, REDACTED))
+            changed = True
+        else:
+            cleaned_val, val_changed = redact_pii_text(redact_text(val))
+            clean.append((key, cleaned_val))
+            changed = changed or val_changed
+    return urlencode(clean), changed
+
+
 def _sanitize_link(value: str) -> tuple[str, bool]:
     if value.startswith(("secret://", "vault://", "env-ref://")):
         return value, False
     if "://" not in value:
         cleaned, changed = redact_pii_text(redact_text(value))
         return cleaned, changed
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+        _ = parts.port
+        _ = parts.hostname
+    except ValueError:
+        return REDACTED, True
     netloc = parts.netloc
     changed = False
     if "@" in netloc:
         host_part = netloc.rsplit("@", 1)[1]
         netloc = REDACTED + "@" + host_part
         changed = True
-    query_pairs = parse_qsl(parts.query, keep_blank_values=True)
-    clean_query: list[tuple[str, str]] = []
-    for key, val in query_pairs:
-        if is_sensitive_key(key) or key.lower() in _SENSITIVE_QUERY_KEYS:
-            clean_query.append((key, REDACTED))
-            changed = True
-        else:
-            cleaned_val, val_changed = redact_pii_text(redact_text(val))
-            clean_query.append((key, cleaned_val))
-            changed = changed or val_changed
+    clean_query, query_changed = _scrub_query(parts.query)
+    changed = changed or query_changed
+    if "=" in parts.fragment:
+        clean_fragment, frag_changed = _scrub_query(parts.fragment)
+    else:
+        clean_fragment, frag_changed = redact_pii_text(redact_text(parts.fragment))
+    changed = changed or frag_changed
     cleaned_path, path_changed = redact_pii_text(redact_text(parts.path))
     changed = changed or path_changed
     return (
-        urlunsplit(
-            (parts.scheme, netloc, cleaned_path, urlencode(clean_query), parts.fragment)
-        ),
+        urlunsplit((parts.scheme, netloc, cleaned_path, clean_query, clean_fragment)),
         changed,
     )
 
@@ -367,7 +408,7 @@ class DataMinimizer:
                     dropped.append(safe_key)
                     categories.add("personal_data")
                     continue
-                if norm in _PSEUDONYM_KEYS:
+                if _is_pseudonym_key(norm):
                     if isinstance(value, (str, int)) and not isinstance(value, bool):
                         cleaned[key] = f"pseudonym:{sha256_digest(str(value))[:23]}"
                         redacted.append(safe_key)
@@ -412,6 +453,14 @@ class DataMinimizer:
                     categories.add("credentials")
                     continue
                 if norm in _PII_KEYS:
+                    redacted.append(safe_key)
+                    categories.add("personal_data")
+                    continue
+                if _is_pseudonym_key(norm):
+                    if isinstance(value, (str, int)) and not isinstance(value, bool):
+                        cleaned[key] = f"pseudonym:{sha256_digest(str(value))[:23]}"
+                    else:
+                        cleaned[key] = REDACTED
                     redacted.append(safe_key)
                     categories.add("personal_data")
                     continue
@@ -515,11 +564,15 @@ class DataMinimizer:
         if isinstance(value, str):
             without_secrets = self.redactor.redact(value)
             secret_changed = without_secrets != value
-            without_pii, pii_changed = redact_pii_text(without_secrets)
+            with_urls = _EMBEDDED_URL_RE.sub(
+                lambda m: _sanitize_link(m.group(0))[0], without_secrets
+            )
+            url_changed = with_urls != without_secrets
+            without_pii, pii_changed = redact_pii_text(with_urls)
             truncated = without_pii[: self.policy.max_string_length]
             if not truncated.strip():
                 return _DROP, True
-            return truncated, secret_changed or pii_changed
+            return truncated, secret_changed or url_changed or pii_changed
         if isinstance(value, list):
             is_exemplar_list = key in self.policy.allowed_exemplar_fields
             limit = self.policy.max_exemplars if is_exemplar_list else 16
@@ -542,6 +595,15 @@ class DataMinimizer:
                 sk = str(sub_key)
                 norm = sk.strip().lower().replace("-", "_")
                 if is_sensitive_key(sk) or norm in _PII_KEYS:
+                    changed = True
+                    continue
+                if _is_pseudonym_key(norm):
+                    out[_safe_path(sk)] = (
+                        f"pseudonym:{sha256_digest(str(sub_val))[:23]}"
+                        if isinstance(sub_val, (str, int))
+                        and not isinstance(sub_val, bool)
+                        else REDACTED
+                    )
                     changed = True
                     continue
                 cleaned_sub, sub_changed = self._sanitize_value(
@@ -581,11 +643,13 @@ class DataMinimizer:
             connector_id=connector_id,
             source=_safe_path(source),
             source_version=(
-                redact_text(source_version)[:256] if source_version else None
+                redact_pii_text(redact_text(source_version))[0][:256]
+                if source_version
+                else None
             ),
             record_key_digest=record_key_digest,
             reason_code=reason_code,
-            reason_detail=redact_text(reason_detail),
+            reason_detail=redact_pii_text(redact_text(reason_detail))[0],
             field_paths=field_paths,
             policy_version=self.policy.policy_version,
             payload_sha256=payload_sha256,

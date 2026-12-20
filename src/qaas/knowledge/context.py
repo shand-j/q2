@@ -53,7 +53,12 @@ from qaas.knowledge.models import (
     KnowledgeKind,
     VerificationState,
 )
-from qaas.knowledge.retrieval import KnowledgeRetriever, RetrievalFilter, RetrievalQuery
+from qaas.knowledge.retrieval import (
+    KnowledgeRetriever,
+    RetrievalFilter,
+    RetrievalQuery,
+    record_matches_filter,
+)
 from qaas.knowledge.stewardship import require_read
 from qaas.knowledge.store import (
     KnowledgeRef,
@@ -241,40 +246,12 @@ class ContextAssembler:
                             reason="stale_checkpoint",
                         )
 
-            contradictions, contradicted_ids = await self._collect_contradictions(
-                caller, request.instance_id
-            )
             ordered_candidates: list[ContextEntry] = []
             seen_refs: set[str] = set()
-
-            for raw_ref in sorted(set(request.pinned_refs)):
-                pinned_ref = parse_record_ref(raw_ref)
-                stored = await self.store.get_record(
-                    caller,
-                    request.instance_id,
-                    pinned_ref.knowledge_id,
-                    pinned_ref.version,
-                )
-                if stored is None:
-                    omitted.append(
-                        OmittedContext(
-                            scope=f"knowledge:{raw_ref}",
-                            reason="pinned_record_not_found",
-                        )
-                    )
-                    continue
-                is_contradicted = stored.record.knowledge_id in contradicted_ids
-                trust = self._trust_for(stored.record, as_of, is_contradicted)
-                entry = self._build_entry(
-                    stored,
-                    trust=trust,
-                    score=0.0,
-                    pinned=True,
-                    matched=(),
-                    embedding_index_version=None,
-                )
-                ordered_candidates.append(entry)
-                seen_refs.add(entry.ref)
+            as_of_ts = parse_utc_timestamp(as_of).timestamp()
+            repo_rev_pairs = tuple(
+                (r.repository, r.revision) for r in request.source_revisions
+            )
 
             fetch_limit = max(request.max_records * 4, 64)
             base_filter = RetrievalFilter(
@@ -286,6 +263,7 @@ class ContextAssembler:
                     else None
                 ),
                 source_revision=pinned_revision,
+                repository_revisions=repo_rev_pairs,
                 environment=request.environment,
                 max_classification=request.max_classification,
                 verification_states=(VerificationState.VERIFIED,),
@@ -329,6 +307,71 @@ class ContextAssembler:
                 )
                 for uhit in uncertain_hits:
                     hit_map[uhit.stored.ref] = uhit
+
+            pinned_filter = base_filter.model_copy(
+                update={
+                    "verification_states": (
+                        (
+                            VerificationState.VERIFIED,
+                            VerificationState.UNVERIFIED,
+                            VerificationState.DISPUTED,
+                            VerificationState.SUPERSEDED,
+                        )
+                        if request.include_uncertain
+                        else (VerificationState.VERIFIED,)
+                    )
+                }
+            )
+            pinned_entries: list[tuple[ContextEntry, KnowledgeRecord]] = []
+            for raw_ref in sorted(set(request.pinned_refs)):
+                pinned_ref = parse_record_ref(raw_ref)
+                stored = await self.store.get_record(
+                    caller,
+                    request.instance_id,
+                    pinned_ref.knowledge_id,
+                    pinned_ref.version,
+                )
+                if stored is None:
+                    omitted.append(
+                        OmittedContext(
+                            scope=f"knowledge:{raw_ref}",
+                            reason="pinned_record_not_found",
+                        )
+                    )
+                    continue
+                filter_reason = record_matches_filter(
+                    stored, pinned_filter, as_of_ts=as_of_ts
+                )
+                if filter_reason is not None:
+                    omitted.append(
+                        OmittedContext(
+                            scope=f"knowledge:{raw_ref}",
+                            reason=f"pinned_record_filtered:{filter_reason}",
+                        )
+                    )
+                    continue
+                entry = self._build_entry(
+                    stored,
+                    trust="uncertain",
+                    score=0.0,
+                    pinned=True,
+                    matched=(),
+                    embedding_index_version=None,
+                )
+                pinned_entries.append((entry, stored.record))
+                seen_refs.add(entry.ref)
+
+            candidate_refs = seen_refs | set(hit_map)
+            contradictions, contradicted_ids = await self._collect_contradictions(
+                caller, request.instance_id, base_filter, candidate_refs, as_of_ts
+            )
+
+            for entry, pinned_rec in pinned_entries:
+                is_contradicted = entry.knowledge_id in contradicted_ids
+                trust = self._trust_for(pinned_rec, as_of, is_contradicted)
+                ordered_candidates.append(
+                    entry.model_copy(update={"trust_label": trust})
+                )
 
             ranked_refs = sorted(
                 hit_map,
@@ -497,7 +540,12 @@ class ContextAssembler:
         return [by_id[k] for k in sorted(by_id)]
 
     async def _collect_contradictions(
-        self, caller: CallerContext, instance_id: str
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        base_filter: RetrievalFilter,
+        candidate_refs: set[str],
+        as_of_ts: float,
     ) -> tuple[list[ContextContradiction], set[str]]:
         links = await self.store.list_open_contradictions(instance_id)
         contradictions: list[ContextContradiction] = []
@@ -506,12 +554,42 @@ class ContextAssembler:
             src_ref = f"{link.src.knowledge_id}@{link.src.version}"
             dst_ref = f"{link.dst_knowledge_id}@{link.dst_version or 'latest'}"
             refs = sorted({src_ref, dst_ref})
-            summary = f"Unresolved contradiction between {refs[0]} and {refs[1]}"
+            src_stored = await self.store.get_record(
+                caller, instance_id, link.src.knowledge_id, link.src.version
+            )
+            dst_stored = await self.store.get_record(
+                caller, instance_id, link.dst_knowledge_id, link.dst_version
+            )
+            in_scope = (src_ref in candidate_refs) or (dst_ref in candidate_refs)
+            if not in_scope:
+                for stored in (src_stored, dst_stored):
+                    if stored is not None and (
+                        record_matches_filter(
+                            stored,
+                            base_filter,
+                            as_of_ts=as_of_ts,
+                            check_verification=False,
+                        )
+                        is None
+                    ):
+                        in_scope = True
+                        break
+            if not in_scope:
+                continue
+            if link.steward_endorsed:
+                summary = f"Unresolved contradiction between {refs[0]} and {refs[1]}"
+                involved.add(link.src.knowledge_id)
+                involved.add(link.dst_knowledge_id)
+            else:
+                if src_ref not in candidate_refs and dst_ref not in candidate_refs:
+                    continue
+                summary = (
+                    "Unresolved contradiction proposal (awaiting steward review) "
+                    f"between {refs[0]} and {refs[1]}"
+                )
             contradictions.append(
                 ContextContradiction(record_refs=refs, summary=summary)
             )
-            involved.add(link.src.knowledge_id)
-            involved.add(link.dst_knowledge_id)
         contradictions.sort(key=lambda c: tuple(c.record_refs))
         return contradictions, involved
 
