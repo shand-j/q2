@@ -52,7 +52,11 @@ from qaas.knowledge.errors import (
     KnowledgeExportError,
 )
 from qaas.knowledge.stewardship import require_exporter, require_steward
-from qaas.knowledge.store import KnowledgeExportSnapshot, KnowledgeStore
+from qaas.knowledge.store import (
+    KnowledgeExportSnapshot,
+    KnowledgeStore,
+    validate_snapshot_instances,
+)
 from qaas.knowledge.telemetry import KnowledgeTelemetry
 from qaas.orchestration.api import CallerContext
 from qaas.orchestration.models import Clock, SystemClock, deterministic_id
@@ -70,6 +74,7 @@ _SECTION_FILES = (
     "bundles.json",
     "embeddings.json",
     "audit.json",
+    "source_dedupe.json",
 )
 
 
@@ -215,6 +220,15 @@ class KnowledgeExporter:
                     + "\n"
                 ).encode("utf-8"),
                 "audit.json": _encode_section(list(snapshot.audit)),
+                "source_dedupe.json": (
+                    json.dumps(
+                        list(snapshot.source_dedupe),
+                        indent=2,
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                ).encode("utf-8"),
             }
             counts = snapshot.counts()
             files: dict[str, ExportFileEntry] = {}
@@ -371,8 +385,10 @@ class KnowledgeRestorer:
                     "bundles": decoded["bundles.json"],
                     "embeddings": decoded["embeddings.json"],
                     "audit": decoded["audit.json"],
+                    "source_dedupe": decoded["source_dedupe.json"],
                 }
             )
+            validate_snapshot_instances(snapshot)
             if snapshot.counts() != manifest.counts:
                 raise KnowledgeExportError("snapshot counts do not match manifest")
 

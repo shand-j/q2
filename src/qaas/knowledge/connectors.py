@@ -330,6 +330,16 @@ class BaseConnector:
             self.spec.instance_id, self.spec.connector_id
         )
 
+    async def _save_checkpoint(self, cp: KnowledgeCheckpoint) -> KnowledgeCheckpoint:
+        saved = await self.store.save_checkpoint(cp, expected_version=cp.version)
+        self.telemetry.record_checkpoint(
+            connector_id=self.spec.connector_id,
+            connector_version=self.spec.connector_version,
+            checkpoint_version=saved.version,
+            age_seconds=0.0,
+        )
+        return saved
+
     async def resume(
         self, *, max_pages: int = 20, crash_after: int | None = None
     ) -> IngestionSummary:
@@ -386,19 +396,28 @@ class BaseConnector:
                 )
                 summary.fetched_pages += 1
                 if not page.records:
-                    if page.next_cursor is not None and page.next_cursor != cp.cursor:
-                        cp = await self.store.save_checkpoint(
-                            cp.model_copy(
-                                update={
-                                    "cursor": page.next_cursor,
-                                    "high_watermark": (
-                                        page.high_watermark or cp.high_watermark
-                                    ),
-                                    "in_flight": None,
-                                }
-                            ),
-                            expected_version=cp.version,
+                    now = self.clock.now_iso()
+                    cp = await self._save_checkpoint(
+                        cp.model_copy(
+                            update={
+                                "cursor": (
+                                    page.next_cursor
+                                    if page.next_cursor is not None
+                                    else cp.cursor
+                                ),
+                                "high_watermark": (
+                                    page.high_watermark or cp.high_watermark
+                                ),
+                                "in_flight": None,
+                                "status": IngestionHealthStatus.HEALTHY,
+                                "last_error_code": None,
+                                "last_error_detail": None,
+                                "last_run_rejected": 0,
+                                "last_committed_at": now,
+                                "last_success_at": now,
+                            }
                         )
+                    )
                     break
                 in_flight: dict[str, Any] = {
                     "records": [r.model_dump(mode="json") for r in page.records],
@@ -407,9 +426,8 @@ class BaseConnector:
                     "offset": 0,
                     "rejected": 0,
                 }
-                cp = await self.store.save_checkpoint(
+                cp = await self._save_checkpoint(
                     cp.model_copy(update={"in_flight": in_flight}),
-                    expected_version=cp.version,
                 )
                 cp = await self._drain_in_flight(cp, summary, crash_after=crash_after)
                 if cp.in_flight is not None or not page.has_more:
@@ -454,12 +472,11 @@ class BaseConnector:
                     f"simulated crash after {page_created} durable writes"
                 )
             in_flight = {**in_flight, "offset": index + 1, "rejected": rejected_in_page}
-            cp = await self.store.save_checkpoint(
+            cp = await self._save_checkpoint(
                 cp.model_copy(update={"in_flight": in_flight}),
-                expected_version=cp.version,
             )
         now = self.clock.now_iso()
-        cp = await self.store.save_checkpoint(
+        cp = await self._save_checkpoint(
             cp.model_copy(
                 update={
                     "cursor": in_flight.get("next_cursor") or cp.cursor,
@@ -479,7 +496,6 @@ class BaseConnector:
                     "last_success_at": now,
                 }
             ),
-            expected_version=cp.version,
         )
         return cp
 
@@ -706,6 +722,21 @@ class BaseConnector:
             and GIT_REVISION_RE.match(record.revision) is None
         ):
             return False, "invalid_source_revision"
+        if record.source_object is not None and record.source_object.uri.startswith(
+            "repo://"
+        ):
+            remainder = record.source_object.uri[len("repo://") :]
+            uri_parts = remainder.split("/")
+            if len(uri_parts) < 3 or not uri_parts[0] or not uri_parts[1]:
+                return False, "out_of_scope_path"
+            uri_repo = f"{uri_parts[0]}/{uri_parts[1]}"
+            if (
+                scope.allowed_repositories
+                and uri_repo not in scope.allowed_repositories
+            ):
+                return False, "out_of_scope_repository"
+            if record.repository is not None and uri_repo != record.repository:
+                return False, "out_of_scope_repository"
         if record.source_object is not None and scope.allowed_path_globs:
             path = extract_repo_path(record.source_object.uri, record.repository)
             if path is None or not path_matches_globs(path, scope.allowed_path_globs):
@@ -726,13 +757,21 @@ class BaseConnector:
     async def health(self) -> ConnectorHealth:
         """Evaluate explicit connector health for preflight and ContextBundles."""
         cp = await self.checkpoint()
-        return evaluate_connector_health(
+        health = evaluate_connector_health(
             self.spec.instance_id,
             self.spec.connector_id,
             self.spec.kind,
             cp,
             now_iso=self.clock.now_iso(),
         )
+        if cp is not None:
+            self.telemetry.record_checkpoint(
+                connector_id=self.spec.connector_id,
+                connector_version=self.spec.connector_version,
+                checkpoint_version=cp.version,
+                age_seconds=health.checkpoint_age_seconds,
+            )
+        return health
 
 
 def evaluate_connector_health(
