@@ -23,6 +23,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from qaas.deployment.migrations import MIGRATIONS_DIR, run_db_migrations
 from qaas.events.models import EVENTS_SCHEMA, EventsBase
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
+from qaas.knowledge.models import KNOWLEDGE_SCHEMA, KnowledgeBase
 from qaas.orchestration.db import Base as OrchestrationBase
 
 EXPECTED_EVENTS_TABLES = {
@@ -59,6 +60,12 @@ def _make_attached_engine(
 ) -> Engine:
     escaped_ev = str(evidence_db).replace("'", "''")
     escaped_events = str(events_db).replace("'", "''")
+    knowledge_db = (
+        ":memory:"
+        if str(main_db) == ":memory:"
+        else Path(str(Path(main_db).expanduser().resolve()) + ".knowledge")
+    )
+    escaped_knowledge = str(knowledge_db).replace("'", "''")
     engine = create_engine(
         f"sqlite:///{main_db}",
         poolclass=StaticPool if static else NullPool,
@@ -75,6 +82,8 @@ def _make_attached_engine(
                 cursor.execute(f"ATTACH DATABASE '{escaped_ev}' AS evidence")
             if EVENTS_SCHEMA not in attached:
                 cursor.execute(f"ATTACH DATABASE '{escaped_events}' AS events")
+            if KNOWLEDGE_SCHEMA not in attached:
+                cursor.execute(f"ATTACH DATABASE '{escaped_knowledge}' AS knowledge")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA busy_timeout=15000")
         finally:
@@ -180,10 +189,14 @@ def _assert_full_parity(migrated_engine: Engine, ref_engine: Engine) -> None:
 
     with migrated_engine.connect() as conn:
         ctx = MigrationContext.configure(conn, opts={"include_schemas": True})
-        diffs = compare_metadata(
-            ctx,
-            [OrchestrationBase.metadata, EvidenceBase.metadata, EventsBase.metadata],
-        )
+        metadata = [
+            OrchestrationBase.metadata,
+            EvidenceBase.metadata,
+            EventsBase.metadata,
+        ]
+        if inspect(migrated_engine).get_table_names(schema=KNOWLEDGE_SCHEMA):
+            metadata.append(KnowledgeBase.metadata)
+        diffs = compare_metadata(ctx, metadata)
         remaining = [
             diff
             for diff in diffs
@@ -250,10 +263,12 @@ def _insert_valid_envelope_and_outbox(conn: Connection) -> None:
     )
 
 
-def test_events_revision_follows_0003_evidence_as_single_head() -> None:
+def test_events_revision_follows_0003_evidence() -> None:
     cfg = _alembic_config("sqlite://")
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0004_events"]
+    assert script.get_heads() == ["0005_knowledge"]
+    head = script.get_revision("0005_knowledge")
+    assert head is not None and head.down_revision == "0004_events"
     rev = script.get_revision("0004_events")
     assert rev is not None
     assert rev.down_revision == "0003_evidence"
@@ -280,7 +295,7 @@ def test_online_sqlite_upgrade_parity_fk_enforcement_and_downgrade(
     try:
         _run_alembic(engine, url, "upgrade", "head")
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0004_events"
+        assert _alembic_version(engine) == "0005_knowledge"
         _assert_full_parity(engine, ref_engine)
 
         with engine.connect() as conn:
@@ -320,7 +335,7 @@ def test_online_sqlite_upgrade_parity_fk_enforcement_and_downgrade(
         } == EXPECTED_ORCHESTRATION_TABLES
 
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0004_events"
+        assert _alembic_version(engine) == "0005_knowledge"
         _assert_full_parity(engine, ref_engine)
     finally:
         engine.dispose()
@@ -331,7 +346,7 @@ def test_in_memory_sqlite_attaches_events_and_migrates() -> None:
     engine = _make_attached_engine(":memory:", ":memory:", ":memory:", static=True)
     try:
         _run_alembic(engine, "sqlite://", "upgrade", "head")
-        assert _alembic_version(engine) == "0004_events"
+        assert _alembic_version(engine) == "0005_knowledge"
         assert set(inspect(engine).get_table_names(schema=EVENTS_SCHEMA)) == (
             EXPECTED_EVENTS_TABLES
         )
@@ -351,7 +366,7 @@ def test_async_sqlite_runner_creates_events_sidecar_at_0004(tmp_path: Path) -> N
         main_db, Path(str(main_db.resolve()) + ".evidence"), sidecar
     )
     try:
-        assert _alembic_version(engine) == "0004_events"
+        assert _alembic_version(engine) == "0005_knowledge"
         assert set(inspect(engine).get_table_names(schema=EVENTS_SCHEMA)) == (
             EXPECTED_EVENTS_TABLES
         )
@@ -359,7 +374,7 @@ def test_async_sqlite_runner_creates_events_sidecar_at_0004(tmp_path: Path) -> N
         engine.dispose()
 
 
-def test_env_attaches_both_sidecars_and_records_0004_metadata(tmp_path: Path) -> None:
+def test_env_attaches_all_sidecars_and_records_head_metadata(tmp_path: Path) -> None:
     main_db = tmp_path / "plain_caller.sqlite"
     url = f"sqlite:///{main_db}"
     iid = "11111111-1111-4111-8111-111111111111"
@@ -367,8 +382,10 @@ def test_env_attaches_both_sidecars_and_records_0004_metadata(tmp_path: Path) ->
 
     ev_sidecar = Path(str(main_db.resolve()) + ".evidence")
     events_sidecar = Path(str(main_db.resolve()) + ".events")
+    knowledge_sidecar = Path(str(main_db.resolve()) + ".knowledge")
     assert ev_sidecar.exists()
     assert events_sidecar.exists()
+    assert knowledge_sidecar.exists()
 
     plain_engine = create_engine(
         url,
@@ -383,9 +400,9 @@ def test_env_attaches_both_sidecars_and_records_0004_metadata(tmp_path: Path) ->
         _run_alembic(plain_engine, url, "upgrade", "head")
         with plain_engine.connect() as conn:
             attached = {row[1] for row in conn.exec_driver_sql("PRAGMA database_list")}
-            assert {"evidence", "events"} <= attached
+            assert {"evidence", "events", "knowledge"} <= attached
             assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
-            assert _alembic_version(plain_engine) == "0004_events"
+            assert _alembic_version(plain_engine) == "0005_knowledge"
             assert (
                 conn.execute(
                     text(
@@ -394,10 +411,13 @@ def test_env_attaches_both_sidecars_and_records_0004_metadata(tmp_path: Path) ->
                     ),
                     {"iid": iid},
                 ).scalar_one()
-                == "0004_events"
+                == "0005_knowledge"
             )
             assert conn.exec_driver_sql("PRAGMA evidence.foreign_key_check").all() == []
             assert conn.exec_driver_sql("PRAGMA events.foreign_key_check").all() == []
+            assert (
+                conn.exec_driver_sql("PRAGMA knowledge.foreign_key_check").all() == []
+            )
     finally:
         plain_engine.dispose()
 
@@ -472,7 +492,7 @@ def test_0003_to_0004_upgrade_and_downgrade_preserves_existing_rows(
             assert conn.exec_driver_sql("PRAGMA evidence.foreign_key_check").all() == []
 
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0004_events"
+        assert _alembic_version(engine) == "0005_knowledge"
         assert set(inspect(engine).get_table_names(schema=EVENTS_SCHEMA)) == (
             EXPECTED_EVENTS_TABLES
         )

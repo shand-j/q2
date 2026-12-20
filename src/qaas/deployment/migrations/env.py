@@ -18,6 +18,8 @@ from qaas.deployment.errors import ConfigValidationError
 from qaas.events.db import attach_events_dbapi, events_sidecar_target
 from qaas.events.models import EventsBase
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
+from qaas.knowledge.db import attach_knowledge_dbapi, knowledge_sidecar_target
+from qaas.knowledge.models import KnowledgeBase
 from qaas.orchestration.db import Base as OrchestrationBase
 
 config = context.config
@@ -28,6 +30,7 @@ target_metadata = [
     OrchestrationBase.metadata,
     EvidenceBase.metadata,
     EventsBase.metadata,
+    KnowledgeBase.metadata,
 ]
 
 
@@ -88,11 +91,14 @@ def _attach_sidecars_dbapi(
     dbapi_conn: Any,
     evidence_target: str | None,
     events_target: str | None,
+    knowledge_target: str | None = None,
 ) -> None:
     if evidence_target is not None:
         _attach_evidence_dbapi(dbapi_conn, evidence_target)
     if events_target is not None:
         attach_events_dbapi(dbapi_conn, events_target)
+    if knowledge_target is not None:
+        attach_knowledge_dbapi(dbapi_conn, knowledge_target)
 
 
 def run_migrations_offline() -> None:
@@ -123,13 +129,23 @@ async def _run_async(
     url: URL,
     sqlite_target: str | None,
     sqlite_events_target: str | None = None,
+    sqlite_knowledge_target: str | None = None,
 ) -> None:
     connectable = create_async_engine(url, poolclass=pool.NullPool)
-    if sqlite_target is not None or sqlite_events_target is not None:
+    if (
+        sqlite_target is not None
+        or sqlite_events_target is not None
+        or sqlite_knowledge_target is not None
+    ):
 
         @event.listens_for(connectable.sync_engine, "connect")
         def _on_async_connect(dbapi_conn: Any, _record: Any) -> None:
-            _attach_sidecars_dbapi(dbapi_conn, sqlite_target, sqlite_events_target)
+            _attach_sidecars_dbapi(
+                dbapi_conn,
+                sqlite_target,
+                sqlite_events_target,
+                sqlite_knowledge_target,
+            )
 
     try:
         async with connectable.connect() as connection:
@@ -142,9 +158,14 @@ def _run_async_in_clean_context(
     url: URL,
     sqlite_target: str | None,
     sqlite_events_target: str | None = None,
+    sqlite_knowledge_target: str | None = None,
 ) -> None:
     def _invoke() -> None:
-        asyncio.run(_run_async(url, sqlite_target, sqlite_events_target))
+        asyncio.run(
+            _run_async(
+                url, sqlite_target, sqlite_events_target, sqlite_knowledge_target
+            )
+        )
 
     try:
         asyncio.get_running_loop()
@@ -163,27 +184,44 @@ def run_migrations_online() -> None:
     url = _normalize_online_url(_resolve_url())
     sqlite_target = _sqlite_evidence_target(url)
     sqlite_events_target = events_sidecar_target(url)
+    sqlite_knowledge_target = knowledge_sidecar_target(url)
     supplied = config.attributes.get("connection")
     if supplied is not None:
         if supplied.dialect.name == "sqlite" and (
-            sqlite_target is not None or sqlite_events_target is not None
+            sqlite_target is not None
+            or sqlite_events_target is not None
+            or sqlite_knowledge_target is not None
         ):
             _attach_sidecars_dbapi(
-                supplied.connection, sqlite_target, sqlite_events_target
+                supplied.connection,
+                sqlite_target,
+                sqlite_events_target,
+                sqlite_knowledge_target,
             )
         _run_sync(supplied)
         return
 
     driver = url.drivername
     if "+asyncpg" in driver or "+aiosqlite" in driver:
-        _run_async_in_clean_context(url, sqlite_target, sqlite_events_target)
+        _run_async_in_clean_context(
+            url, sqlite_target, sqlite_events_target, sqlite_knowledge_target
+        )
         return
     connectable = create_engine(url, poolclass=pool.NullPool)
-    if sqlite_target is not None or sqlite_events_target is not None:
+    if (
+        sqlite_target is not None
+        or sqlite_events_target is not None
+        or sqlite_knowledge_target is not None
+    ):
 
         @event.listens_for(connectable, "connect")
         def _on_sync_connect(dbapi_conn: Any, _record: Any) -> None:
-            _attach_sidecars_dbapi(dbapi_conn, sqlite_target, sqlite_events_target)
+            _attach_sidecars_dbapi(
+                dbapi_conn,
+                sqlite_target,
+                sqlite_events_target,
+                sqlite_knowledge_target,
+            )
 
     try:
         with connectable.connect() as connection:

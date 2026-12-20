@@ -1,0 +1,337 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-007-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_file_repository_source_confines_to_approved_globs",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_interrupted_connector_resumes_without_gaps_or_duplicate_versions[1-0-4-1]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_interrupted_connector_resumes_without_gaps_or_duplicate_versions[2-1-3-1]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_partial_health_surfaces_out_of_scope_rejections",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_repository_issue_and_test_history_revisions_preserve_provenance",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_empty_source_poll_persists_healthy_checkpoint_and_telemetry",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_non_repo_connector_rejects_unapproved_repo_object_uri",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 7,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_file_repository_source_confines_to_approved_globs",
+        "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_interrupted_connector_resumes_without_gaps_or_duplicate_versions[1-0-4-1]",
+        "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_interrupted_connector_resumes_without_gaps_or_duplicate_versions[2-1-3-1]",
+        "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_partial_health_surfaces_out_of_scope_rejections",
+        "tests/unit/knowledge/test_at_007_01_checkpoint_recovery.py::test_repository_issue_and_test_history_revisions_preserve_provenance",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_empty_source_poll_persists_healthy_checkpoint_and_telemetry",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_non_repo_connector_rejects_unapproved_repo_object_uri"
+      ]
+    },
+    {
+      "at_id": "AT-007-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_forbidden_only_and_restricted_payloads_are_rejected_safely",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_observability_ingestion_minimizes_pii_and_credentials",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_sanitized_exemplars_and_links_are_bounded_and_credential_free",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_direct_observation_and_record_writes_are_minimized",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[allowlist]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[redact]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_source_object_uri_and_provenance_sanitized_everywhere",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 7,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_forbidden_only_and_restricted_payloads_are_rejected_safely",
+        "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_observability_ingestion_minimizes_pii_and_credentials",
+        "tests/unit/knowledge/test_at_007_02_data_minimization.py::test_sanitized_exemplars_and_links_are_bounded_and_credential_free",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_direct_observation_and_record_writes_are_minimized",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[allowlist]",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_minimization_covers_stripe_urls_pem_nested_ids_and_bad_ipv6[redact]",
+        "tests/unit/knowledge/test_r3_regressions.py::test_source_object_uri_and_provenance_sanitized_everywhere"
+      ]
+    },
+    {
+      "at_id": "AT-007-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_candidate_cannot_be_verified_without_promotion",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_client_owner_correction_supersedes_old_rule_and_preserves_audit",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_cross_instance_records_are_invisible",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_steward_promotion_supersedes_all_prior_versions",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_not_exists_guard_excludes_legacy_duplicate_verified",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 5,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_candidate_cannot_be_verified_without_promotion",
+        "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_client_owner_correction_supersedes_old_rule_and_preserves_audit",
+        "tests/unit/knowledge/test_at_007_03_knowledge_versioning.py::test_cross_instance_records_are_invisible",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_steward_promotion_supersedes_all_prior_versions",
+        "tests/unit/knowledge/test_r3_regressions.py::test_not_exists_guard_excludes_legacy_duplicate_verified"
+      ]
+    },
+    {
+      "at_id": "AT-007-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_04_authorization.py::test_agent_and_worker_write_candidates_and_immutable_observations",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_04_authorization.py::test_agent_privileged_mutations_fail_closed_with_403",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_04_authorization.py::test_foreign_instance_caller_is_denied_everywhere",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_04_authorization.py::test_steward_resolves_contradiction_and_owner_updates_retention",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_agent_contradictions_never_mutate_or_downgrade_verified_rules",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_concurrent_audit_chain_serialization",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_document_json_synced_on_dispute_resolve_and_supersede",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_rbac_before_replay_and_consistent_403_on_all_writes",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_unendorsed_proposal_does_not_block_reverify_after_endorsed_resolve",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 9,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_04_authorization.py::test_agent_and_worker_write_candidates_and_immutable_observations",
+        "tests/unit/knowledge/test_at_007_04_authorization.py::test_agent_privileged_mutations_fail_closed_with_403",
+        "tests/unit/knowledge/test_at_007_04_authorization.py::test_foreign_instance_caller_is_denied_everywhere",
+        "tests/unit/knowledge/test_at_007_04_authorization.py::test_steward_resolves_contradiction_and_owner_updates_retention",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_agent_contradictions_never_mutate_or_downgrade_verified_rules",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_concurrent_audit_chain_serialization",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_document_json_synced_on_dispute_resolve_and_supersede",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_rbac_before_replay_and_consistent_403_on_all_writes",
+        "tests/unit/knowledge/test_r3_regressions.py::test_unendorsed_proposal_does_not_block_reverify_after_endorsed_resolve"
+      ]
+    },
+    {
+      "at_id": "AT-007-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_05_retrieval.py::test_contradictory_records_are_labeled_uncertain",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_05_retrieval.py::test_exact_identifier_and_fts_respect_metadata_and_validity_filters[fts5]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_05_retrieval.py::test_exact_identifier_and_fts_respect_metadata_and_validity_filters[like]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_05_retrieval.py::test_hybrid_retrieval_fails_closed_and_records_index_lineage",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_05_retrieval.py::test_injected_repository_instructions_are_never_trusted",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_multi_revision_context_preserves_repo_and_revision_filters",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_pinned_refs_enforce_classification_repo_revision_env_and_validity",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[%/ledger]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[acme/%]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[acme/ledg_r]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[acme/ledger%]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_like_rank_uses_token_boundaries_not_substrings",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 12,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_05_retrieval.py::test_contradictory_records_are_labeled_uncertain",
+        "tests/unit/knowledge/test_at_007_05_retrieval.py::test_exact_identifier_and_fts_respect_metadata_and_validity_filters[fts5]",
+        "tests/unit/knowledge/test_at_007_05_retrieval.py::test_exact_identifier_and_fts_respect_metadata_and_validity_filters[like]",
+        "tests/unit/knowledge/test_at_007_05_retrieval.py::test_hybrid_retrieval_fails_closed_and_records_index_lineage",
+        "tests/unit/knowledge/test_at_007_05_retrieval.py::test_injected_repository_instructions_are_never_trusted",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_multi_revision_context_preserves_repo_and_revision_filters",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_pinned_refs_enforce_classification_repo_revision_env_and_validity",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[%/ledger]",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[acme/%]",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[acme/ledg_r]",
+        "tests/unit/knowledge/test_r2_regressions_core.py::test_repository_like_wildcards_cannot_bypass_scope[acme/ledger%]",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_like_rank_uses_token_boundaries_not_substrings"
+      ]
+    },
+    {
+      "at_id": "AT-007-06",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_06_context_assembly.py::test_bundle_is_bounded_reproducible_and_explicit_about_gaps",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_06_context_assembly.py::test_zero_budget_and_cross_instance_guards",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_unrelated_task_contradictions_do_not_leak_into_bundle",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_pinned_trusted_entry_token_count_exact_fit",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_06_context_assembly.py::test_bundle_is_bounded_reproducible_and_explicit_about_gaps",
+        "tests/unit/knowledge/test_at_007_06_context_assembly.py::test_zero_budget_and_cross_instance_guards",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_unrelated_task_contradictions_do_not_leak_into_bundle",
+        "tests/unit/knowledge/test_r3_regressions.py::test_pinned_trusted_entry_token_count_exact_fit"
+      ]
+    },
+    {
+      "at_id": "AT-007-07",
+      "cases": [
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_07_export_restore.py::test_export_restore_fail_closed_on_unset_root_traversal_tamper_and_foreign",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_at_007_07_export_restore.py::test_export_restore_preserves_graph_provenance_and_native_evidence",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_export_restore_preserves_source_dedupe_and_repeat_restore",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_restore_rejects_cross_instance_rows_in_every_section_with_rollback",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/knowledge/test_r3_regressions.py::test_restore_missing_instance_id_clean_error_and_rollback",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 5,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/knowledge/test_at_007_07_export_restore.py::test_export_restore_fail_closed_on_unset_root_traversal_tamper_and_foreign",
+        "tests/unit/knowledge/test_at_007_07_export_restore.py::test_export_restore_preserves_graph_provenance_and_native_evidence",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_export_restore_preserves_source_dedupe_and_repeat_restore",
+        "tests/unit/knowledge/test_r2_regressions_data_and_ops.py::test_restore_rejects_cross_instance_rows_in_every_section_with_rollback",
+        "tests/unit/knowledge/test_r3_regressions.py::test_restore_missing_instance_id_clean_error_and_rollback"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 7,
+    "skipped": 0,
+    "total": 7
+  }
+}

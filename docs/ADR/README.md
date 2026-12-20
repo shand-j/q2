@@ -8,6 +8,7 @@
 | [008](008-durable-orchestration.md) | Durable Orchestration and Side-Effect Ownership on Temporal | Accepted (2026-12-17) | Temporal + instance-local PostgreSQL as sole workflow/retry/side-effect owner; transactional ledger, unknown-outcome reconciliation, durable timer waits, TERM/KILL cancellation, and fail-closed M0/M1 agents/inference. |
 | [009](009-sandbox-broker-trust-and-state.md) | Sandbox Broker Trust Boundary, Durable State, and Crash Recovery | Proposed (2026-12-16) | Fail-closed keyring/profile HMAC trust, copy-on-write single-writer state with mount/PID fencing, write-ahead provision intents, deterministic sessions, and PolicyDecision channel-trust boundary. |
 | [010](010-webhook-gateway.md) | Webhook Gateway, Event Routing, Transactional Outbox, and Replay | Accepted (2026-12-19) | Constant-time provider verification, deterministic InstanceConfig policy/RunSpec compilation, `events` schema + `0004_events` migration, two-layer dedupe, transactional outbox, storm/rate-limit bounds, authenticated replay, and checkpointed polling. |
+| [011](011-checkpointed-knowledge.md) | Checkpointed Ingestion, Instance-Local Knowledge, and ContextBundles | Accepted (2026-12-20) | Read-only scoped connectors with crash-safe checkpoints and content dedupe, pre-persistence PII/secret minimization, `knowledge` schema + `0005_knowledge` migration, fail-closed steward RBAC, metadata-first FTS/optional hybrid retrieval, deterministic token-budgeted ContextBundles, and confined export/restore. |
 
 ## Historical Note on Legacy ADRs 001–004
 
