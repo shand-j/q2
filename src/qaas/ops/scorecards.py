@@ -204,7 +204,7 @@ class ScorecardEngine:
         """Validate and persist an outcome claim, checking observed counts."""
         if claim.label.value == "observed":
             projection = await self._load_projection(claim.instance_id)
-            if projection is not None and claim.absolute_denominator is not None:
+            if projection is not None:
                 facts = self._extract_facts(
                     projection,
                     await self.store.list_cost_records(claim.instance_id),
@@ -343,10 +343,21 @@ class ScorecardEngine:
         )
 
     async def assert_reconciled(self, report: ScorecardReport) -> None:
-        """Raise :class:`ReconciliationError` if any NFR-012-02 check fails."""
-        if not report.reconciliation.matched:
+        """Recompute NFR-012-02 checks from raw records and fail on any drift."""
+        projection = await self._load_projection(report.instance_id)
+        facts = self._extract_facts(
+            projection,
+            await self.store.list_cost_records(report.instance_id),
+            await self.store.list_review_decisions(report.instance_id),
+            await self.store.list_identity_links(report.instance_id),
+            await self.store.list_model_calls(report.instance_id),
+            start=report.window_start,
+            end=report.window_end,
+        )
+        reconciliation = self.reconcile(report, facts, report.cost_report)
+        if not reconciliation.matched:
             msg = "scorecard reconciliation failed: " + "; ".join(
-                report.reconciliation.discrepancies
+                reconciliation.discrepancies
             )
             raise ReconciliationError(msg)
 

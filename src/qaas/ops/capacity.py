@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from pydantic import Field, model_validator
 
+from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import ContractModel, Identifier, JsonInt, SemVer
 from qaas.orchestration.models import Clock, SystemClock, shift_iso
 
@@ -316,7 +317,12 @@ class WarmPoolManager:
             target_id=entry.entry_id,
             outcome="succeeded",
             reason=entry.discard_reason or "warm pool reset unproven",
-            request_digest=new_ops_id("warm-discard", entry.entry_id, *violations),
+            request_digest=canonical_sha256(
+                {
+                    "entry_id": entry.entry_id,
+                    "violations": sorted(set(violations)),
+                }
+            ),
             occurred_at=self.clock.now_iso(),
         )
 
@@ -367,8 +373,13 @@ class CapacityManager:
                 lease = await self._activate(request, now, expires)
                 return lease
 
+            queued_leases = await self.store.list_capacity_leases(
+                states=(LeaseState.QUEUED.value,)
+            )
             queued_instance = [
-                lease for lease in active if lease.instance_id == request.instance_id
+                lease
+                for lease in queued_leases
+                if lease.instance_id == request.instance_id
             ]
             queued_source = [
                 lease

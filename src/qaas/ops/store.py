@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy import (
@@ -30,12 +31,20 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.pool import StaticPool
 
 from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import Sha256Digest
+from qaas.events.db import attach_events_dbapi, events_sidecar_target
 from qaas.events.models import (
     EventDeadLetterRow,
     EventEnvelopeRow,
@@ -44,6 +53,7 @@ from qaas.events.models import (
     EventSourceStateRow,
 )
 from qaas.evidence.models import (
+    EVIDENCE_SCHEMA,
     EvidenceArtifactRow,
     EvidenceBundleRow,
     EvidenceProposalRefRow,
@@ -82,6 +92,61 @@ from .records import (
 )
 
 OPS_SCHEMA_REVISION = "0006_operations_deferred"
+
+
+def build_ops_async_engine(url: str | URL, **kwargs: Any) -> AsyncEngine:
+    """Create an async engine with ``evidence`` and ``events`` visible on SQLite.
+
+    PostgreSQL uses native schemas on ``qaas_app``. File-backed SQLite attaches
+    the ``<resolved_main_db>.evidence`` and ``<resolved_main_db>.events``
+    sidecars created by ``run_db_migrations`` and enforces
+    ``PRAGMA foreign_keys=ON`` on every connection.
+    """
+    from sqlalchemy import event
+
+    parsed = make_url(url) if isinstance(url, str) else url
+    if parsed.drivername in ("sqlite", "sqlite+pysqlite"):
+        parsed = parsed.set(drivername="sqlite+aiosqlite")
+    elif parsed.drivername in ("postgres", "postgresql", "postgresql+psycopg2"):
+        parsed = parsed.set(drivername="postgresql+asyncpg")
+    engine_kwargs = dict(kwargs)
+    evidence_target: str | None = None
+    events_target: str | None = None
+    if parsed.drivername.startswith("sqlite"):
+        engine_kwargs.setdefault("pool_size", 2)
+        engine_kwargs.setdefault("max_overflow", 0)
+        engine_kwargs.setdefault(
+            "connect_args", {"check_same_thread": False, "timeout": 15}
+        )
+        database = parsed.database
+        if not database or database == ":memory:" or database.startswith("file:"):
+            evidence_target = ":memory:"
+            events_target = ":memory:"
+            engine_kwargs.pop("pool_size", None)
+            engine_kwargs.pop("max_overflow", None)
+            engine_kwargs.setdefault("poolclass", StaticPool)
+        else:
+            base = str(Path(database).expanduser().resolve())
+            evidence_target = base + ".evidence"
+            events_target = events_sidecar_target(parsed)
+    engine = create_async_engine(parsed, pool_pre_ping=True, **engine_kwargs)
+    if evidence_target is not None:
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _on_connect(dbapi_conn: Any, _record: Any) -> None:
+            cursor = dbapi_conn.cursor()
+            try:
+                cursor.execute("PRAGMA database_list")
+                attached = {row[1] for row in cursor.fetchall()}
+                if EVIDENCE_SCHEMA not in attached:
+                    escaped = evidence_target.replace("'", "''")
+                    cursor.execute(f"ATTACH DATABASE '{escaped}' AS {EVIDENCE_SCHEMA}")
+            finally:
+                cursor.close()
+            if events_target is not None:
+                attach_events_dbapi(dbapi_conn, events_target)
+
+    return engine
 
 
 class OpsBase(DeclarativeBase):
@@ -1995,5 +2060,6 @@ __all__ = [
     "ProjectionSnapshot",
     "SqlAlchemyOpsStore",
     "build_audit_record",
+    "build_ops_async_engine",
     "compute_projection_digest",
 ]

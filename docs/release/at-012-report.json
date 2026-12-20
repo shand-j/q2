@@ -1,0 +1,95 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-012-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/ops/test_ops_at_012_01_correlation_outage.py::test_at_012_01_correlation_chain_and_backend_outage",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/ops/test_ops_at_012_01_correlation_outage.py::test_at_012_01_correlation_chain_and_backend_outage"
+      ]
+    },
+    {
+      "at_id": "AT-012-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/ops/test_ops_at_012_02_actionable_alerting.py::test_at_012_02_qe_work_items_vs_actionable_alerts",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/ops/test_ops_at_012_02_actionable_alerting.py::test_at_012_02_qe_work_items_vs_actionable_alerts"
+      ]
+    },
+    {
+      "at_id": "AT-012-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/ops/test_ops_at_012_03_incident_rehearsal.py::test_at_012_03_incident_rehearsal",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/ops/test_ops_at_012_03_incident_rehearsal.py::test_at_012_03_incident_rehearsal"
+      ]
+    },
+    {
+      "at_id": "AT-012-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/ops/test_ops_at_012_04_capacity_warm_pool.py::test_at_012_04_capacity_ceilings_and_warm_pool_isolation",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/ops/test_ops_at_012_04_capacity_warm_pool.py::test_at_012_04_capacity_ceilings_and_warm_pool_isolation"
+      ]
+    },
+    {
+      "at_id": "AT-012-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/ops/test_ops_at_012_05_economics_attribution.py::test_at_012_05_economics_and_outcome_attribution",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 1,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/ops/test_ops_at_012_05_economics_attribution.py::test_at_012_05_economics_and_outcome_attribution"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 5,
+    "skipped": 0,
+    "total": 5
+  }
+}

@@ -379,7 +379,10 @@ class OperationalMonitor:
             for r in window_runs
         )
 
-        active_sandboxes = len(active.sandbox_vm_ids) or len(leases)
+        live_sandbox_keys = set(active.sandbox_vm_ids) | {
+            lease.sandbox_id or f"lease:{lease.lease_id}" for lease in leases
+        }
+        active_sandboxes = len(live_sandbox_keys)
         saturation = active_sandboxes / float(instance_sandbox_ceiling)
 
         stuck_cancellations: list[str] = []

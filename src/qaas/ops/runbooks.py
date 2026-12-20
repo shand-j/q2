@@ -1352,6 +1352,7 @@ class InstanceOpsController:
             run = await self.orch.save_run(
                 run.model_copy(
                     update={
+                        "state": RunState.CANCELLED,
                         "cancel_requested": True,
                         "cancellation_reason": "incident runbook stuck-run recovery",
                         "cancelled_by": operator,
@@ -1561,6 +1562,26 @@ class InstanceOpsController:
                     reason="orphan TTL reconciliation",
                 )
                 if res.state == "succeeded" and res.result.get("destroyed") is True:
+                    reclaimed.append(resource_id)
+            elif resource_id in active.command_handles:
+                res = await self.provider.terminate_command(
+                    identity=identity,
+                    command_handle=resource_id,
+                    signal="TERM",
+                )
+                stopped = bool(res.result.get("terminated"))
+                if not stopped:
+                    stopped = await self.provider.wait_command_stopped(
+                        command_handle=resource_id, timeout_seconds=1.0
+                    )
+                if not stopped:
+                    res = await self.provider.terminate_command(
+                        identity=identity,
+                        command_handle=resource_id,
+                        signal="KILL",
+                    )
+                    stopped = bool(res.result.get("terminated"))
+                if stopped:
                     reclaimed.append(resource_id)
             elif resource_id in active.credential_ids:
                 res = await self.provider.revoke_credentials(

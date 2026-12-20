@@ -14,6 +14,7 @@ import hashlib
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 from pydantic import Field
 
@@ -133,7 +134,21 @@ _RAW_HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{64}\b")
 _URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)[^@\s]+(@)")
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _SECRET_SCHEME_RE = re.compile(r"^(?:secret|vault|env-ref)://[A-Za-z0-9._/-]+$")
-_ARTIFACT_REF_SCHEME_RE = re.compile(r"^(?:s3|evidence|https?)://[^\s?#]+$")
+
+
+def _is_safe_artifact_ref(value: str) -> bool:
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        _ = parts.port
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in {"s3", "evidence", "http", "https"}:
+        return False
+    if not parts.netloc or parts.username is not None or parts.password is not None:
+        return False
+    return not parts.query and not parts.fragment
 
 
 class TelemetrySanitizer:
@@ -219,7 +234,7 @@ class TelemetrySanitizer:
                 clean[key] = raw_value
                 continue
             if key == "qaas.artifact_uri":
-                if not _ARTIFACT_REF_SCHEME_RE.match(raw_value):
+                if not _is_safe_artifact_ref(raw_value):
                     if strict:
                         msg = "artifact_uri must be a credential-free access reference"
                         raise TelemetryPolicyError(msg)
