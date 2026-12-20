@@ -222,8 +222,7 @@ class OpsTelemetryStateRow(OpsBase):
     __tablename__ = "ops_telemetry_state"
 
     instance_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    next_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    dropped_pending: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
@@ -1349,19 +1348,16 @@ class SqlAlchemyOpsStore:
             if state is None:
                 state = OpsTelemetryStateRow(
                     instance_id=instance_id,
-                    next_sequence=1,
-                    dropped_pending=0,
+                    payload={"next_sequence": 1, "dropped_pending": 0},
                     updated_at=envelopes[0].recorded_at,
                 )
                 session.add(state)
                 await session.flush()
+            next_seq = int(state.payload.get("next_sequence", 1))
+            dropped_pending = int(state.payload.get("dropped_pending", 0))
             for env in envelopes:
-                seq = (
-                    max(state.next_sequence, env.sequence)
-                    if env.sequence > 0
-                    else state.next_sequence
-                )
-                state.next_sequence = seq + 1
+                seq = max(next_seq, env.sequence) if env.sequence > 0 else next_seq
+                next_seq = seq + 1
                 env.sequence = seq
                 existing = await session.get(OpsTelemetryOutboxRow, (instance_id, seq))
                 if existing is None:
@@ -1374,6 +1370,10 @@ class SqlAlchemyOpsStore:
                             recorded_at=env.recorded_at,
                         )
                     )
+            state.payload = {
+                "next_sequence": next_seq,
+                "dropped_pending": dropped_pending,
+            }
             state.updated_at = envelopes[-1].recorded_at
             await session.flush()
             count_stmt = select(func.count(OpsTelemetryOutboxRow.sequence)).where(
@@ -1394,7 +1394,10 @@ class SqlAlchemyOpsStore:
                     if row is not None:
                         await session.delete(row)
                 total -= len(oldest)
-                state.dropped_pending += len(oldest)
+                state.payload = {
+                    "next_sequence": next_seq,
+                    "dropped_pending": dropped_pending + len(oldest),
+                }
             return total, dropped
 
     async def list_telemetry_outbox(
@@ -1430,8 +1433,11 @@ class SqlAlchemyOpsStore:
             state = await session.get(OpsTelemetryStateRow, instance_id)
             if state is None:
                 return 0
-            dropped = int(state.dropped_pending)
-            state.dropped_pending = 0
+            dropped = int(state.payload.get("dropped_pending", 0))
+            state.payload = {
+                "next_sequence": int(state.payload.get("next_sequence", 1)),
+                "dropped_pending": 0,
+            }
             return dropped
 
     async def save_alert(self, alert: OperationalAlert) -> OperationalAlert:
