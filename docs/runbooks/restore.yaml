@@ -1,0 +1,34 @@
+# RB-012-restore@v1.0.0 — Verify Backup and Restore Evidence
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-restore
+version: 1.0.0
+title: Verify Backup and Restore Evidence
+summary: Verify backup artifact digests before restoring evidence into the instance-local
+  store with incident-commander approval.
+allowed_roles:
+- release_manager
+steps:
+- step_id: verify-backup
+  action: verify_backup
+  required_role: release_manager
+  description: Verify backup manifest digests against blob bytes.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: restore-evidence
+  action: restore_evidence
+  required_role: release_manager
+  description: Restore verified evidence bundles and artifacts.
+  destructive: true
+  requires_approval: true
+  params: {}
+recovery_checks:
+- check_id: restore-verified
+  action: restore_evidence
+  description: Verify restored bundles and artifact digests match.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify restore audit chain.
+  params: {}
+preserves_deterministic_execution: true

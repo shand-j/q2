@@ -69,6 +69,7 @@ from .correlation import CorrelationContext, TelemetryGapRecord
 from .records import (
     CapacityLease,
     CostRecord,
+    InstanceControls,
     InvoiceRecord,
     ModelCallRecord,
     OperationalAlert,
@@ -312,6 +313,16 @@ class OpsOutcomeClaimRow(OpsBase):
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
+class OpsInstanceControlRow(OpsBase):
+    """Durable per-instance operational kill switches and lifecycle state."""
+
+    __tablename__ = "ops_instance_controls"
+
+    instance_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
 class OpsAuditRow(OpsBase):
     """Append-only hash-chained operational audit trail."""
 
@@ -512,6 +523,14 @@ class OpsStore(Protocol):
         """List outcome claims for an instance."""
         ...
 
+    async def get_instance_controls(self, instance_id: str) -> InstanceControls | None:
+        """Load durable kill switches and lifecycle state for an instance."""
+        ...
+
+    async def save_instance_controls(self, controls: InstanceControls) -> None:
+        """Persist durable kill switches and lifecycle state."""
+        ...
+
     async def append_audit(
         self,
         *,
@@ -618,6 +637,7 @@ class InMemoryOpsStore:
         self._costs: dict[tuple[str, str], CostRecord] = {}
         self._invoices: dict[tuple[str, str], InvoiceRecord] = {}
         self._claims: dict[tuple[str, str], OutcomeClaim] = {}
+        self._controls: dict[str, InstanceControls] = {}
         self._audits: dict[str, list[AuditRecord]] = {}
 
     async def create_schema(self) -> None:
@@ -946,6 +966,17 @@ class InMemoryOpsStore:
                 for (iid, _), c in sorted(self._claims.items())
                 if iid == instance_id
             ]
+
+    async def get_instance_controls(self, instance_id: str) -> InstanceControls | None:
+        """Load durable kill switches and lifecycle state for an instance."""
+        async with self._lock:
+            controls = self._controls.get(instance_id)
+            return controls.model_copy(deep=True) if controls else None
+
+    async def save_instance_controls(self, controls: InstanceControls) -> None:
+        """Persist durable kill switches and lifecycle state."""
+        async with self._lock:
+            self._controls[controls.instance_id] = controls.model_copy(deep=True)
 
     async def append_audit(
         self,
@@ -1580,6 +1611,27 @@ class SqlAlchemyOpsStore:
         async with self._sessions() as session:
             rows = (await session.execute(stmt)).scalars().all()
             return [OutcomeClaim.model_validate(r.payload) for r in rows]
+
+    async def get_instance_controls(self, instance_id: str) -> InstanceControls | None:
+        """Load durable kill switches and lifecycle state for an instance."""
+        async with self._sessions() as session:
+            row = await session.get(OpsInstanceControlRow, instance_id)
+            return InstanceControls.model_validate(row.payload) if row else None
+
+    async def save_instance_controls(self, controls: InstanceControls) -> None:
+        """Persist durable kill switches and lifecycle state."""
+        async with self.transaction() as session:
+            row = await session.get(OpsInstanceControlRow, controls.instance_id)
+            if row is None:
+                row = OpsInstanceControlRow(
+                    instance_id=controls.instance_id,
+                    payload=controls.model_dump(mode="json"),
+                    updated_at=controls.updated_at,
+                )
+                session.add(row)
+            else:
+                row.payload = controls.model_dump(mode="json")
+                row.updated_at = controls.updated_at
 
     async def append_audit(
         self,

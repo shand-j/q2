@@ -373,6 +373,23 @@ class WarmPoolEntry(ContractModel):
     discard_reason: str | None = None
 
 
+class InstanceControls(ContractModel):
+    """Durable per-instance kill switches, quarantines, and lifecycle state."""
+
+    instance_id: Identifier
+    authoring_disabled: bool = False
+    disabled_model_routes: list[str] = Field(default_factory=list)
+    quarantined_sources: list[str] = Field(default_factory=list)
+    paused_connectors: list[str] = Field(default_factory=list)
+    revoked_consultants: list[str] = Field(default_factory=list)
+    revoked_tokens: list[str] = Field(default_factory=list)
+    isolated_nodes: list[str] = Field(default_factory=list)
+    storage_connected: bool = True
+    active_deployment_id: str | None = None
+    restored_evidence_id: str | None = None
+    updated_at: UtcTimestamp
+
+
 class CostCategory(StrEnum):
     """Engagement cost categories (FR-012-08)."""
 
@@ -583,6 +600,7 @@ __all__ = [
     "CostCategory",
     "CostRecord",
     "CostSource",
+    "InstanceControls",
     "InvoiceRecord",
     "LeaseState",
     "ModelCallRecord",

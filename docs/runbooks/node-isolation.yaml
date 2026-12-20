@@ -1,0 +1,47 @@
+# RB-012-node-isolation@v1.0.0 — Isolate Compromised Node and Destroy Sandbox VM
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-node-isolation
+version: 1.0.0
+title: Isolate Compromised Node and Destroy Sandbox VM
+summary: Isolate a worker or sandbox node after unexpected egress or control-plane attempts,
+  force-destroy the compromised VM with approval, and preserve quarantined evidence under
+  hold.
+allowed_roles:
+- security_responder
+- ops_responder
+steps:
+- step_id: isolate-node
+  action: isolate_node
+  required_role: security_responder
+  description: Block new work scheduling on the affected node.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: destroy-compromised-vm
+  action: destroy_sandbox
+  required_role: security_responder
+  description: Force-destroy the compromised sandbox VM.
+  destructive: true
+  requires_approval: true
+  params: {}
+- step_id: preserve-quarantine-evidence
+  action: export_evidence
+  required_role: ops_responder
+  description: Snapshot quarantined evidence references and digests.
+  destructive: false
+  requires_approval: false
+  params: {}
+recovery_checks:
+- check_id: vm-destroyed
+  action: destroy_sandbox
+  description: Verify provider confirms VM destruction.
+  params: {}
+- check_id: deterministic-preserved
+  action: verify_deterministic_capability
+  description: Verify isolated node does not halt healthy workers.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify isolation and destruction audit chain.
+  params: {}
+preserves_deterministic_execution: true

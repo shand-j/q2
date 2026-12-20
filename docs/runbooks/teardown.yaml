@@ -1,0 +1,41 @@
+# RB-012-teardown@v1.0.0 — Verified Engagement Teardown
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-teardown
+version: 1.0.0
+title: Verified Engagement Teardown
+summary: Export final evidence, revoke instance tokens, reclaim orphan sandboxes, and verify
+  zero unexplained live resources.
+allowed_roles:
+- release_manager
+steps:
+- step_id: export-final-evidence
+  action: export_evidence
+  required_role: release_manager
+  description: Export final signed evidence and audit manifest.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: revoke-instance-tokens
+  action: revoke_instance_tokens
+  required_role: release_manager
+  description: Revoke all instance-scoped tokens and credentials.
+  destructive: true
+  requires_approval: true
+  params: {}
+- step_id: reconcile-final-orphans
+  action: reconcile_orphans
+  required_role: release_manager
+  description: Reclaim remaining blueprint-owned sandboxes.
+  destructive: false
+  requires_approval: false
+  params: {}
+recovery_checks:
+- check_id: zero-orphans
+  action: verify_zero_orphans
+  description: Verify zero live sandboxes, commands, or credentials.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify teardown audit chain.
+  params: {}
+preserves_deterministic_execution: true

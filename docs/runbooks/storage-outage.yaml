@@ -1,0 +1,38 @@
+# RB-012-storage-outage@v1.0.0 — Recover PostgreSQL, Evidence Bucket, or Model Outage
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-storage-outage
+version: 1.0.0
+title: Recover PostgreSQL, Evidence Bucket, or Model Outage
+summary: Fail closed during storage/model outages, reconnect instance PostgreSQL and bucket,
+  and drain the durable telemetry outbox.
+allowed_roles:
+- ops_responder
+steps:
+- step_id: reconnect-storage
+  action: reconnect_storage
+  required_role: ops_responder
+  description: Verify instance PostgreSQL and bucket read/write.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: resume-telemetry-outbox
+  action: resume_telemetry_outbox
+  required_role: ops_responder
+  description: Flush buffered telemetry after backend recovery.
+  destructive: false
+  requires_approval: false
+  params: {}
+recovery_checks:
+- check_id: storage-healthy
+  action: reconnect_storage
+  description: Verify storage backend reads and writes succeed.
+  params: {}
+- check_id: evidence-readable
+  action: verify_deterministic_capability
+  description: Verify original evidence remains readable.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify storage recovery audit chain.
+  params: {}
+preserves_deterministic_execution: true
