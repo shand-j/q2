@@ -59,6 +59,7 @@ from qaas.knowledge.store import (
     KnowledgeRef,
     KnowledgeStore,
     StoredKnowledgeRecord,
+    context_bundle_to_wire,
 )
 from qaas.knowledge.telemetry import KnowledgeTelemetry
 from qaas.orchestration.api import CallerContext
@@ -76,7 +77,7 @@ def compute_context_bundle_sha256(bundle: ContextBundle) -> str:
     """Compute canonical SHA-256 over a ContextBundle excluding ``bundle_sha256``."""
     unsigned = {
         key: value
-        for key, value in bundle.model_dump(mode="json").items()
+        for key, value in context_bundle_to_wire(bundle).items()
         if key != "bundle_sha256"
     }
     return canonical_sha256(unsigned)
@@ -629,11 +630,13 @@ class ContextAssembler:
             "instance_id": request.instance_id,
             "task_id": request.task_id,
             "source_revisions": [
-                r.model_dump(mode="json") for r in request.source_revisions
+                r.model_dump(mode="json", exclude_none=True)
+                for r in request.source_revisions
             ],
             "knowledge_records": [k.model_dump(mode="json") for k in knowledge_refs],
             "source_objects": [
-                objects[k].model_dump(mode="json") for k in sorted(objects)
+                objects[k].model_dump(mode="json", exclude_none=True)
+                for k in sorted(objects)
             ],
             "unresolved_contradictions": [
                 c.model_dump(mode="json") for c in contradictions

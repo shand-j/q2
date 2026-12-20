@@ -11,7 +11,6 @@ Partial, failed, and stale connectors are surfaced explicitly via ``health()``
 
 from __future__ import annotations
 
-import fnmatch
 import re
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
@@ -250,14 +249,7 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 def path_matches_globs(path: str, globs: Sequence[str]) -> bool:
     """Return True when repository-relative ``path`` matches any approved glob."""
-    pure = PurePosixPath(path)
-    for pattern in globs:
-        if "**" in pattern:
-            if glob_to_regex(pattern).match(path):
-                return True
-        elif pure.match(pattern) or fnmatch.fnmatchcase(path, pattern):
-            return True
-    return False
+    return any(glob_to_regex(pattern).match(path) for pattern in globs)
 
 
 def extract_repo_path(uri: str, repository: str | None = None) -> str | None:

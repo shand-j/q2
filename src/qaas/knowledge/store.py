@@ -23,6 +23,7 @@ from qaas.contracts.common import (
 from qaas.contracts.models import ContextBundle, KnowledgeRecord
 from qaas.knowledge.errors import (
     CrossInstanceKnowledgeError,
+    KnowledgeAuthorizationError,
     KnowledgeConflictError,
     KnowledgeImmutableError,
     KnowledgeNotFoundError,
@@ -294,7 +295,7 @@ class KnowledgeStore:
         if content.instruction_trust == InstructionTrust.STEWARD_AUTHORED and (
             primary_role(caller) not in ("knowledge_steward", "client_owner")
         ):
-            raise KnowledgeValidationError(
+            raise KnowledgeAuthorizationError(
                 "only stewards may author trusted instruction content"
             )
         content_sha256 = sha256_digest(content.content_text)
@@ -328,15 +329,15 @@ class KnowledgeStore:
                 msg = f"conflicting write to {record.knowledge_id}@{record.version}"
                 raise KnowledgeConflictError(msg)
 
+            if record.version > 1 and latest_row is None:
+                msg = f"cannot append version to missing record {record.knowledge_id}"
+                raise KnowledgeNotFoundError(msg)
             decision = authorize_record_write(
                 caller,
                 record,
                 existing=existing,
                 instruction_trust=content.instruction_trust,
             )
-            if record.version > 1 and latest_row is None:
-                msg = f"cannot append version to missing record {record.knowledge_id}"
-                raise KnowledgeNotFoundError(msg)
 
             if record.supersedes is not None:
                 target = await self._load_row(
@@ -618,7 +619,9 @@ class KnowledgeStore:
                     src_version=src.version,
                     relationship=relationship.value,
                     dst_knowledge_id=dst_knowledge_id,
-                    dst_version=dst_version,
+                    dst_version=(
+                        dst_version if dst_version is not None else dst_row.version
+                    ),
                     resolution_status=status.value,
                     created_by=caller.subject,
                     created_at=now,
@@ -990,7 +993,7 @@ class KnowledgeStore:
                     context_id=bundle.context_id,
                     task_id=bundle.task_id,
                     bundle_sha256=bundle.bundle_sha256,
-                    document=bundle.model_dump(mode="json"),
+                    document=context_bundle_to_wire(bundle),
                     entries=[dict(e) for e in entries],
                     health_snapshot=[dict(h) for h in health_snapshot],
                     created_at=bundle.created_at,
@@ -1147,43 +1150,62 @@ class KnowledgeStore:
             ).all()
             links = (
                 await session.scalars(
-                    select(KnowledgeLinkRow).where(
-                        KnowledgeLinkRow.instance_id == instance_id
+                    select(KnowledgeLinkRow)
+                    .where(KnowledgeLinkRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeLinkRow.src_knowledge_id,
+                        KnowledgeLinkRow.src_version,
+                        KnowledgeLinkRow.relationship,
+                        KnowledgeLinkRow.dst_knowledge_id,
                     )
                 )
             ).all()
             observations = (
                 await session.scalars(
-                    select(KnowledgeObservationRow).where(
-                        KnowledgeObservationRow.instance_id == instance_id
+                    select(KnowledgeObservationRow)
+                    .where(KnowledgeObservationRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeObservationRow.created_at,
+                        KnowledgeObservationRow.observation_id,
                     )
                 )
             ).all()
             checkpoints = (
                 await session.scalars(
-                    select(KnowledgeCheckpointRow).where(
-                        KnowledgeCheckpointRow.instance_id == instance_id
-                    )
+                    select(KnowledgeCheckpointRow)
+                    .where(KnowledgeCheckpointRow.instance_id == instance_id)
+                    .order_by(KnowledgeCheckpointRow.connector_id)
                 )
             ).all()
             rejections = (
                 await session.scalars(
-                    select(KnowledgeRejectedRecordRow).where(
-                        KnowledgeRejectedRecordRow.instance_id == instance_id
+                    select(KnowledgeRejectedRecordRow)
+                    .where(KnowledgeRejectedRecordRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeRejectedRecordRow.created_at,
+                        KnowledgeRejectedRecordRow.rejection_id,
                     )
                 )
             ).all()
             bundles = (
                 await session.scalars(
-                    select(KnowledgeContextBundleRow).where(
-                        KnowledgeContextBundleRow.instance_id == instance_id
+                    select(KnowledgeContextBundleRow)
+                    .where(KnowledgeContextBundleRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeContextBundleRow.created_at,
+                        KnowledgeContextBundleRow.context_id,
                     )
                 )
             ).all()
             embeddings = (
                 await session.scalars(
-                    select(KnowledgeEmbeddingRow).where(
-                        KnowledgeEmbeddingRow.instance_id == instance_id
+                    select(KnowledgeEmbeddingRow)
+                    .where(KnowledgeEmbeddingRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeEmbeddingRow.knowledge_id,
+                        KnowledgeEmbeddingRow.version,
+                        KnowledgeEmbeddingRow.route_id,
+                        KnowledgeEmbeddingRow.index_version,
                     )
                 )
             ).all()
@@ -1396,7 +1418,7 @@ class KnowledgeStore:
                         context_id=doc.context_id,
                         task_id=doc.task_id,
                         bundle_sha256=doc.bundle_sha256,
-                        document=doc.model_dump(mode="json"),
+                        document=context_bundle_to_wire(doc),
                         entries=[dict(e) for e in bundle.entries],
                         health_snapshot=[dict(h) for h in bundle.health_snapshot],
                         created_at=doc.created_at,
@@ -1430,13 +1452,20 @@ class KnowledgeStore:
                 )
                 inserted["embeddings"] += 1
 
-            max_seq = await session.scalar(
-                select(func.max(KnowledgeStewardshipAuditRow.sequence)).where(
-                    KnowledgeStewardshipAuditRow.instance_id == snapshot.instance_id
-                )
-            )
-            next_seq = int(max_seq or 0) + 1
             for entry in snapshot.audit:
+                existing_audit = await session.scalar(
+                    select(KnowledgeStewardshipAuditRow).where(
+                        KnowledgeStewardshipAuditRow.instance_id
+                        == snapshot.instance_id,
+                        KnowledgeStewardshipAuditRow.sequence == entry.sequence,
+                    )
+                )
+                if existing_audit is not None:
+                    if existing_audit.record_digest != entry.record_digest:
+                        raise KnowledgeConflictError(
+                            f"conflicting audit entry at sequence {entry.sequence}"
+                        )
+                    continue
                 session.add(
                     KnowledgeStewardshipAuditRow(
                         instance_id=snapshot.instance_id,
@@ -1464,7 +1493,7 @@ class KnowledgeStore:
                 target_type="instance",
                 target_id=snapshot.instance_id,
                 target_version=None,
-                reason=f"restored:{next_seq}",
+                reason=f"restored_records:{inserted['records']}",
                 occurred_at=now,
             )
         return inserted
@@ -1561,6 +1590,18 @@ class KnowledgeStore:
 def obs_payload_instance(caller: CallerContext) -> str:
     """Return the caller's bound instance ID for observation writes."""
     return caller.instance_id
+
+
+def context_bundle_to_wire(bundle: ContextBundle) -> dict[str, Any]:
+    """Return the canonical ContextBundle wire mapping without unset optionals."""
+    data = bundle.model_dump(mode="json")
+    for rev in data["source_revisions"]:
+        if rev.get("instance_id") is None:
+            rev.pop("instance_id", None)
+    for obj in data["source_objects"]:
+        if obj.get("media_type") is None:
+            obj.pop("media_type", None)
+    return data
 
 
 def _stored_to_row(stored: StoredKnowledgeRecord, now: str) -> KnowledgeRecordRow:
@@ -1785,4 +1826,6 @@ __all__ = [
     "StoredKnowledgeRecord",
     "StoredObservation",
     "WriteResult",
+    "context_bundle_to_wire",
+    "row_to_stored_record",
 ]

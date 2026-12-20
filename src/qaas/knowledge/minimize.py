@@ -183,6 +183,26 @@ class MinimizationResult(ContractModel):
         return self.disposition in ("accepted", "sanitized")
 
 
+def _json_safe_for_hash(value: Any, *, depth: int = 0) -> Any:
+    if depth > 16:
+        return "[MAX_DEPTH]"
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else "[NON_FINITE]"
+    if isinstance(value, dict):
+        return {
+            str(k): _json_safe_for_hash(v, depth=depth + 1) for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_for_hash(v, depth=depth + 1) for v in value]
+    return f"[TYPE:{type(value).__name__}]"
+
+
+def _safe_payload_digest(payload: Any) -> str:
+    return canonical_sha256(_json_safe_for_hash(payload))
+
+
 def _luhn_valid(digits: str) -> bool:
     total = 0
     for index, ch in enumerate(reversed(digits)):
@@ -290,7 +310,7 @@ class DataMinimizer:
         classification: DataClassification = DataClassification.INTERNAL,
     ) -> MinimizationResult:
         """Minimize ``payload`` and emit a safe rejected-record report if needed."""
-        payload_sha256 = canonical_sha256(payload)
+        payload_sha256 = _safe_payload_digest(payload)
         record_key_digest = sha256_digest(record_key)
         dropped: list[str] = []
         redacted: list[str] = []
@@ -477,7 +497,7 @@ class DataMinimizer:
             source_version=source_version,
             connector_id=connector_id,
             record_key_digest=sha256_digest(record_key),
-            payload_sha256=canonical_sha256(payload),
+            payload_sha256=_safe_payload_digest(payload),
             reason_code=reason_code,
             reason_detail=reason_detail,
             field_paths=tuple(_safe_path(p) for p in field_paths),
