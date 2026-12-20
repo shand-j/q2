@@ -99,7 +99,7 @@ async def ops_rig(tmp_path: Path, fake_clock: FakeClock) -> Any:
         fk = await conn.scalar(text("PRAGMA foreign_keys"))
         assert int(fk or 0) == 1
         version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-        assert version == "0004_events"
+        assert version == "0005_knowledge"
 
     raw_config = json.loads(
         (VALID_FIXTURES / "instance-config.json").read_text(encoding="utf-8")
