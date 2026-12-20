@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any
@@ -65,6 +66,18 @@ COMPLETENESS_DENOMINATOR_DEFINITION = (
 _NON_FLAKE_EXCLUDED = frozenset(
     {ShardStatus.CANCELLED, ShardStatus.INFRASTRUCTURE_FAILED}
 )
+
+
+def _safe_fsum(values: Iterable[float], label: str) -> float:
+    try:
+        total = math.fsum(values)
+    except OverflowError as exc:
+        msg = f"scorecard cost overflow: {label} exceeded finite float range"
+        raise ReconciliationError(msg) from exc
+    if not math.isfinite(total):
+        msg = f"scorecard cost overflow: {label} is not finite"
+        raise ReconciliationError(msg)
+    return total
 
 
 class SegmentDimension(StrEnum):
@@ -308,6 +321,46 @@ class ScorecardEngine:
             > self.tolerance.amount_tolerance_usd
         ):
             discrepancies.append("cost_report totals/counts mismatch")
+        for scalar in ("model_cost_usd", "uninvoiced_cost_usd"):
+            if (
+                abs(getattr(report.cost_report, scalar) - getattr(cost_report, scalar))
+                > self.tolerance.amount_tolerance_usd
+            ):
+                discrepancies.append(f"cost_report.{scalar} mismatch")
+        if (
+            report.cost_report.unattributed_cost_rows
+            != cost_report.unattributed_cost_rows
+        ):
+            discrepancies.append("cost_report.unattributed_cost_rows mismatch")
+        if report.cost_report.model_route_labels != cost_report.model_route_labels:
+            discrepancies.append("cost_report.model_route_labels mismatch")
+        actual_invs = {
+            inv.invoice_id: inv for inv in report.cost_report.invoice_reconciliations
+        }
+        expected_invs = {
+            inv.invoice_id: inv for inv in cost_report.invoice_reconciliations
+        }
+        if set(actual_invs) != set(expected_invs):
+            discrepancies.append("cost_report.invoice_reconciliations keys mismatch")
+        for inv_id in sorted(set(actual_invs) & set(expected_invs)):
+            act_inv = actual_invs[inv_id]
+            exp_inv = expected_invs[inv_id]
+            if (
+                act_inv.category != exp_inv.category
+                or act_inv.within_tolerance != exp_inv.within_tolerance
+                or any(
+                    abs(getattr(act_inv, f) - getattr(exp_inv, f))
+                    > self.tolerance.amount_tolerance_usd
+                    for f in (
+                        "invoice_amount_usd",
+                        "allocated_amount_usd",
+                        "residual_usd",
+                    )
+                )
+            ):
+                discrepancies.append(
+                    f"cost_report.invoice_reconciliations[{inv_id}] mismatch"
+                )
         for field in (
             "by_category",
             "by_task_type",
@@ -387,7 +440,9 @@ class ScorecardEngine:
                     f"by_{dim.value}[{key}]",
                     discrepancies,
                 )
-            segment_sum = math.fsum(c.total_cost_usd for c in actual_cards)
+            segment_sum = _safe_fsum(
+                (c.total_cost_usd for c in actual_cards), f"by_{dim.value} segment sum"
+            )
             if (
                 abs(segment_sum - expected_overall.total_cost_usd)
                 > self.tolerance.amount_tolerance_usd
@@ -544,13 +599,13 @@ class ScorecardEngine:
                 autonomy_by_run.setdefault(cost.run_id, cost.autonomy_level)
             else:
                 shared_costs.append(cost)
-        cost_by_run = {rid: math.fsum(amounts) for rid, amounts in run_amounts.items()}
-        shared_total = math.fsum(c.amount_usd for c in shared_costs)
-        if not math.isfinite(shared_total) or any(
-            not math.isfinite(v) for v in cost_by_run.values()
-        ):
-            msg = "scorecard cost overflow: non-finite cost total"
-            raise ReconciliationError(msg)
+        cost_by_run = {
+            rid: _safe_fsum(amounts, f"run {rid}")
+            for rid, amounts in run_amounts.items()
+        }
+        shared_total = _safe_fsum(
+            (c.amount_usd for c in shared_costs), "shared costs"
+        )
 
         runs = [
             r
@@ -723,8 +778,9 @@ class ScorecardEngine:
             if match is None:
                 match = f"unattributed_shared:{shared.task_type}"
             target = buckets.setdefault(match, _RunFacts())
-            target.extra_cost_usd = math.fsum(
-                [target.extra_cost_usd, shared.amount_usd]
+            target.extra_cost_usd = _safe_fsum(
+                [target.extra_cost_usd, shared.amount_usd],
+                f"shared bucket {match}",
             )
         return [
             self._score_segment(
@@ -788,18 +844,14 @@ class ScorecardEngine:
         reviewed = [p for p in proposals if p.status != "pending"]
         accepted = [p for p in reviewed if p.status in ACCEPTED_PROPOSAL_STATUSES]
         rejected = [p for p in reviewed if p.status == "rejected"]
-        try:
-            cost = math.fsum(
+        cost = round(
+            _safe_fsum(
                 [facts.cost_by_run.get(rid, 0.0) for rid in run_ids]
-                + [facts.extra_cost_usd]
-            )
-        except OverflowError as exc:
-            msg = "segment cost overflow: exceeded finite float range"
-            raise ReconciliationError(msg) from exc
-        if not math.isfinite(cost):
-            msg = "segment cost overflowed to non-finite value"
-            raise ReconciliationError(msg)
-        cost = round(cost, 6)
+                + [facts.extra_cost_usd],
+                f"segment {segment.repository}/{segment.task_type}",
+            ),
+            6,
+        )
 
         return SegmentScorecard(
             segment=segment,
