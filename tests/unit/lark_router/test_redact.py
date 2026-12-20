@@ -42,6 +42,10 @@ def test_redacts_json_secret_fields() -> None:
         "refresh_token={secret}",
         "tenant_access_token={secret}",
         "appSecret={secret}",
+        "aPp_SeCrEt={secret}",
+        "aPpSeCrEt={secret}",
+        "tOkEn={secret}",
+        "sEcReT={secret}",
         "clientSecret={secret}",
         "accessToken={secret}",
         "refreshToken={secret}",
@@ -120,9 +124,7 @@ def test_adversarial_quote_json_and_url_userinfo_redacted(template: str) -> None
 
 
 def test_unclosed_quoted_secret_does_not_consume_next_line() -> None:
-    out = redact_diagnostic(
-        f'app_secret="prefix {CANARY}\nnext: ok', max_length=5000
-    )
+    out = redact_diagnostic(f'app_secret="prefix {CANARY}\nnext: ok', max_length=5000)
     assert CANARY not in out
     assert "next: ok" in out
 
@@ -142,14 +144,14 @@ def test_additional_non_secret_text_preserved(text: str) -> None:
     assert redact_diagnostic(text, max_length=5000) == text
 
 
-class _RedosTimeout(Exception):
+class _RedosTimeoutError(Exception):
     pass
 
 
 @pytest.fixture
 def redos_alarm() -> Iterator[None]:
     def _raise(signum: int, frame: object) -> None:
-        raise _RedosTimeout
+        raise _RedosTimeoutError
 
     previous = signal.signal(signal.SIGALRM, _raise)
     signal.setitimer(signal.ITIMER_REAL, 0.5)
@@ -169,9 +171,26 @@ def redos_alarm() -> Iterator[None]:
         "Error processing "
         + "".join(
             [
-                "get", "User", "Account", "Profile", "Settings", "For", "Current",
-                "Active", "Session", "From", "Remote", "Cache", "With", "Default",
-                "Fallback", "Options", "And", "Retry", "Policy", "Values",
+                "get",
+                "User",
+                "Account",
+                "Profile",
+                "Settings",
+                "For",
+                "Current",
+                "Active",
+                "Session",
+                "From",
+                "Remote",
+                "Cache",
+                "With",
+                "Default",
+                "Fallback",
+                "Options",
+                "And",
+                "Retry",
+                "Policy",
+                "Values",
             ]
             * 3
         )
@@ -182,13 +201,11 @@ def redos_alarm() -> Iterator[None]:
         "getUserAccountProfileSettings" * 120 + " done",
     ],
 )
-def test_redact_diagnostic_runs_in_linear_time(
-    payload: str, redos_alarm: None
-) -> None:
+def test_redact_diagnostic_runs_in_linear_time(payload: str, redos_alarm: None) -> None:
     start = time.perf_counter()
     try:
         out = redact_diagnostic(payload, max_length=5000)
-    except _RedosTimeout:
+    except _RedosTimeoutError:
         pytest.fail("redact_diagnostic exceeded 500 ms ReDoS guard")
     elapsed = time.perf_counter() - start
     assert elapsed < 0.050, f"redact_diagnostic took {elapsed * 1000:.1f} ms (>=50 ms)"
