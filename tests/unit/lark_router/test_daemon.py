@@ -20,6 +20,7 @@ from conftest import DELIVERY_CHAT_ID
 from qaas.lark_router.config import LarkRoutingConfig, RouterSettings
 from qaas.lark_router.correspondent import KimiCorrespondent, KimiCorrespondentError
 from qaas.lark_router.daemon import (
+    MAX_EVENT_LINE_BYTES,
     READY_MARKER,
     DispatchOutcome,
     LarkEventConsumer,
@@ -573,6 +574,127 @@ def test_consumer_iter_events_handles_malformed_and_eof(
     assert event is not None
     assert event.message_id == "om_1"
     assert next_event() is None
+
+
+def _valid_event_payload(message_id: str = "om_after_poison") -> dict[str, object]:
+    return {
+        "chat_id": DELIVERY_CHAT_ID,
+        "chat_type": "group",
+        "content": "TL: status",
+        "message_id": message_id,
+        "message_type": "text",
+        "sender_id": "ou_" + "1" * 32,
+        "sender_type": "user",
+    }
+
+
+@pytest.mark.parametrize(
+    "poison",
+    [
+        "[" * 2000 + "]" * 2000,
+        '{"a":' * 2000 + "1" + "}" * 2000,
+    ],
+)
+def test_consumer_iter_events_survives_deeply_nested_json(
+    settings: RouterSettings, poison: str
+) -> None:
+    consumer = LarkEventConsumer(settings)
+    valid = _valid_event_payload()
+    stream = io.StringIO(f"{poison}\n{json.dumps(valid)}\n")
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = stream
+    next_event = consumer.iter_events()
+    event = next_event()
+    assert event is not None
+    assert event.message_id == "om_after_poison"
+    assert next_event() is None
+
+
+def test_default_max_event_line_bytes_is_one_mib(settings: RouterSettings) -> None:
+    assert MAX_EVENT_LINE_BYTES == 1024 * 1024
+    assert settings.max_event_line_bytes == MAX_EVENT_LINE_BYTES
+    consumer = LarkEventConsumer(settings)
+    valid = _valid_event_payload("om_at_limit")
+    padded = json.dumps(valid)
+    padding_len = MAX_EVENT_LINE_BYTES - len(padded) - 1
+    assert padding_len > 0
+    line_at_limit = padded[:-1] + ',"pad":"' + ("x" * (padding_len - 9)) + '"}\n'
+    assert len(line_at_limit.rstrip("\n").encode("utf-8")) == MAX_EVENT_LINE_BYTES
+    oversized_line = " " * (MAX_EVENT_LINE_BYTES + 1) + "\n"
+    stream = io.StringIO(f"{oversized_line}{line_at_limit}\n")
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = stream
+    next_event = consumer.iter_events()
+    event = next_event()
+    assert event is not None
+    assert event.message_id == "om_at_limit"
+    assert next_event() is None
+
+
+def test_consumer_iter_events_drops_oversized_line_and_drains_remainder(
+    settings: RouterSettings,
+) -> None:
+    limited = settings.model_copy(update={"max_event_line_bytes": 512})
+    consumer = LarkEventConsumer(limited)
+    valid = _valid_event_payload("om_after_oversized")
+    oversized_no_newline_yet = "{" + '"x":"' + ("y" * 5000)
+    multibyte_oversized = json.dumps(
+        {**_valid_event_payload("om_multibyte"), "content": "é" * 300},
+        ensure_ascii=False,
+    )
+    stream = io.StringIO(
+        f"{oversized_no_newline_yet}\n{multibyte_oversized}\n{json.dumps(valid)}\n"
+    )
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = stream
+    next_event = consumer.iter_events()
+    event = next_event()
+    assert event is not None
+    assert event.message_id == "om_after_oversized"
+    assert next_event() is None
+
+
+def test_daemon_consume_loop_skips_poison_lines_without_restart(
+    settings: RouterSettings, config: LarkRoutingConfig, tmp_path: Path
+) -> None:
+    daemon = _build_daemon(settings, config, tmp_path)
+    valid = _valid_event_payload("om_survives")
+    poison = "[" * 2000 + "]" * 2000
+    oversized = "x" * (MAX_EVENT_LINE_BYTES + 10)
+    consumer = LarkEventConsumer(daemon.settings)
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = io.StringIO(
+        f"{poison}\n{oversized}\n{json.dumps(valid)}\n"
+    )
+
+    class InlineConsumer:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def iter_events(self) -> Callable[[], LarkMessageEvent | None]:
+            return consumer.iter_events()
+
+    daemon._consumer = InlineConsumer()  # type: ignore[assignment]
+    delivered = threading.Event()
+    original_send = daemon.messenger.send
+
+    def _send_and_stop(message: OutboundMessage) -> dict[str, Any]:
+        result = original_send(message)
+        delivered.set()
+        daemon.stop()
+        return result
+
+    daemon.messenger.send = _send_and_stop  # type: ignore[method-assign]
+    daemon.dispatcher.messenger = daemon.messenger
+    with patch.object(daemon._stop_event, "wait", return_value=False):
+        daemon.run()
+
+    assert delivered.is_set()
+    assert daemon._restart_count == 0
+    assert "om_survives" in daemon.state.seen_message_ids
 
 
 def test_consumer_stop_kills_entire_process_group(
