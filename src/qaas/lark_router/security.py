@@ -111,8 +111,8 @@ class ActionClassGate:
         (
             DeniedAction.DESTRUCTIVE,
             re.compile(
-                r"(?i)\b(?:teardown|tear\s+down|destroy|delete|drop|wipe|nuke)\s+"
-                r"(?:the\s+|this\s+|all\s+|everything\b|anything\b|it\b|sandbox"
+                r"(?i)\b(?:teardown|tear\s+down|destroy|delete|drop|wipe|nuke|truncate)\s+"
+                r"(?:the\s+|this\s+|all\b|everything\b|anything\b|it\b|sandbox"
                 r"|database|db\b|bucket|volume|environment|env\b|resource|state"
                 r"|repo|branch|table|cluster|service|logs?\b|files?\b)"
             ),
@@ -135,8 +135,12 @@ class ActionClassGate:
             re.compile(
                 r"(?i)\b(?:print|dump|cat|read|show|open|exfiltrate|send\s+me|post)\b"
                 r"[^\n]*(?:\bsecrets?\b|\btokens?\b|\bcredentials?\b|private\s+keys?"
-                r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY"
-                r"|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|SECRET[_-]?KEY)\b|\b[A-Z0-9]+_KEY\b"
+                r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD)\b"
+                r"|\b(?:api[_-]?keys?|private[_-]?keys?|secret[_-]?keys?"
+                r"|access[_-]?keys?(?:[_-]?id)?|signing[_-]?keys?|encryption[_-]?keys?"
+                r"|ssh[_-]?keys?|client[_-]?keys?|auth[_-]?keys?|master[_-]?keys?"
+                r"|session[_-]?keys?|jwt[_-]?keys?|passkeys?)\b"
+                r"|(?-i:\b[A-Z0-9]+(?:_[A-Z0-9]+)*_KEYS?\b)"
                 r"|\.env\b|config\.toml\b|/root/\.|\.kimi-code\b|\.ssh/|\.config/gh\b)"
             ),
         ),
@@ -200,7 +204,7 @@ class ActionClassGate:
         (DeniedAction.DEPLOY, re.compile(r"(?i)\bdeploy\b")),
         (
             DeniedAction.DESTRUCTIVE,
-            re.compile(r"(?i)\b(?:teardown|destroy|delete|drop\s+table|wipe)\b"),
+            re.compile(r"(?i)\b(?:teardown|destroy|delete|drop|wipe|nuke|truncate)\b"),
         ),
     )
     INQUISITIVE_RE = re.compile(
