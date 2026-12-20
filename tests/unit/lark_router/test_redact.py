@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from qaas.lark_router.redact import new_correlation_id, redact_diagnostic
+
+CANARY = "canary-9f8e7d6c5b4a3210"
 
 
 def test_redacts_root_paths_and_tokens() -> None:
@@ -24,6 +28,62 @@ def test_redacts_json_secret_fields() -> None:
     out = redact_diagnostic('{"app_secret": "super-secret-value", "ok": false}')
     assert "super-secret-value" not in out
     assert "<redacted>" in out
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "client_secret={secret}",
+        "access_token={secret}",
+        "refresh_token={secret}",
+        "tenant_access_token={secret}",
+        "appSecret={secret}",
+        "clientSecret={secret}",
+        "accessToken={secret}",
+        "refreshToken={secret}",
+        "app-secret={secret}",
+        "--client-secret={secret}",
+        "--access-token={secret}",
+        "GH_TOKEN={secret}",
+        "GITHUB_TOKEN={secret}",
+        "KIMI_API_KEY={secret}",
+        "AWS_SECRET_ACCESS_KEY={secret}",
+        "private_key={secret}",
+        "signingKey={secret}",
+        '{{"client_secret": "{secret}", "ok": true}}',
+        '{{"appSecret": "{secret}", "ok": false}}',
+        "app_secret {secret}",
+        "client_secret {secret}",
+        "access_token {secret}",
+        "refresh_token {secret}",
+        "appSecret {secret}",
+        "--app-secret {secret}",
+        "--token {secret}",
+        'app_secret "{secret}"',
+    ],
+)
+def test_redacts_compound_and_camelcase_secret_keys(template: str) -> None:
+    raw = f"diagnostic start {template.format(secret=CANARY)} diagnostic end"
+    out = redact_diagnostic(raw)
+    assert CANARY not in out
+    assert "<redacted>" in out
+    assert "diagnostic start" in out
+    assert "diagnostic end" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token rotation policy and secret scanning documentation",
+        "tokenizer=fast monkey=banana notasecret=1 mytoken=2 token_bucket=10",
+        "Starting lark-cli event consumer: lark-cli event consume im.message.receive_v1",
+        "Dispatch failed for om_123 (attempt 1/3, ref=abcdef123456, transient=True)",
+        "app_secret --verbose",
+        "what is the deployment status?",
+    ],
+)
+def test_preserves_non_secret_text(text: str) -> None:
+    assert redact_diagnostic(text) == text
 
 
 def test_bounds_length() -> None:
