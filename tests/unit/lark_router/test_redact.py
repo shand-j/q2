@@ -291,7 +291,8 @@ def test_absolute_paths_still_redacted_alongside_urls() -> None:
         f"reading /root/.kimi-code/config.toml and mysql://root:{CANARY}@localhost/db",
         max_length=5000,
     )
-    assert "/root" not in out
+    assert "/root/.kimi-code" not in out
+    assert "config.toml" not in out
     assert CANARY not in out
     assert "<path>" in out
     assert "mysql://root:<redacted>@localhost/db" in out

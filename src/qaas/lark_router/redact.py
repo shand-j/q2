@@ -6,13 +6,13 @@ import re
 import uuid
 
 _ABSOLUTE_PATH_RE = re.compile(
-    r"(?<![\w.])(?:/(?:root|home|Users|tmp|var|etc|opt|srv|private|run)"
+    r"(?<![\w./])(?:/(?:root|home|Users|tmp|var|etc|opt|srv|private|run)"
     r"|~/.(?:kimi-code|ssh|config|local|cache))(?:/[^\s:\"'`\\]*)?"
 )
 _KEY_TOKEN = r"[A-Za-z0-9_-]{1,128}"
-_ESCAPED_QUOTE = r"\\?[\"']"
-_DOUBLE_QUOTED_VALUE = r'\\?"(?:\\.|[^"\\\r\n])*(?:\\?"|(?=\r?\n|$))'
-_SINGLE_QUOTED_VALUE = r"\\?'(?:\\.|[^'\\\r\n])*(?:\\?'|(?=\r?\n|$))"
+_ESCAPED_QUOTE = r"(?:\\{0,8}[\"'])"
+_DOUBLE_QUOTED_VALUE = r'\\{0,8}"(?:\\.|[^"\\\r\n])*(?:\\{0,8}"|(?=\r?\n|$))'
+_SINGLE_QUOTED_VALUE = r"\\{0,8}'(?:\\.|[^'\\\r\n])*(?:\\{0,8}'|(?=\r?\n|$))"
 _UNQUOTED_VALUE = r"[^\s,\"'}]+"
 _ASSIGN_VALUE = rf"(?:{_DOUBLE_QUOTED_VALUE}|{_SINGLE_QUOTED_VALUE}|{_UNQUOTED_VALUE})"
 _ARG_VALUE = (
@@ -20,15 +20,15 @@ _ARG_VALUE = (
 )
 
 _SECRET_ASSIGNMENT_RE = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_])(?P<lead>{_ESCAPED_QUOTE}?)(?P<key>{_KEY_TOKEN})"
+    rf"(?i)(?<![A-Za-z0-9_-])(?P<lead>{_ESCAPED_QUOTE}?)(?P<key>{_KEY_TOKEN})"
     rf"(?P<trail>{_ESCAPED_QUOTE}?)(?P<sep>\s*[:=]\s*)(?P<val>{_ASSIGN_VALUE})"
 )
 _SECRET_ARG_RE = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_])(?P<lead>{_ESCAPED_QUOTE}?)(?P<key>{_KEY_TOKEN})"
+    rf"(?i)(?<![A-Za-z0-9_-])(?P<lead>{_ESCAPED_QUOTE}?)(?P<key>{_KEY_TOKEN})"
     rf"(?P<trail>{_ESCAPED_QUOTE}?)(?P<sep>[ \t]+)(?P<val>{_ARG_VALUE})"
 )
 _URL_USERINFO_RE = re.compile(
-    r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@\"']+):([^/\s@\"']+)@"
+    r"(?i)(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*://[^/\s:@\"']*):([^/\s@\"']+)@"
 )
 _DELIMITER_SPLIT_RE = re.compile(r"[_-]+")
 _CAMEL_SPLIT_RE = re.compile(r"(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))")
@@ -71,6 +71,7 @@ _JOINED_SECRET_KEYS = frozenset(
         "sshkeys",
     }
 )
+_JOINED_SECRET_SUFFIXES = tuple(sorted(_JOINED_SECRET_KEYS))
 _MIXED_CASE_SECRET_SUFFIXES = (
     "token",
     "tokens",
@@ -103,9 +104,12 @@ def _classify_key(key: str) -> tuple[bool, bool]:
     segments = [seg for seg in _DELIMITER_SPLIT_RE.split(normalized) if seg]
     if len(segments) >= 2:
         lowered_segments = [seg.lower() for seg in segments]
+        last_words = [w.lower() for w in _CAMEL_SPLIT_RE.split(segments[-1]) if w]
+        joined = "".join(lowered_segments)
         is_secret = (
             lowered_segments[-1] in _FINAL_SECRET_WORDS
-            or "".join(lowered_segments) in _JOINED_SECRET_KEYS
+            or (len(last_words) >= 2 and last_words[-1] in _FINAL_SECRET_WORDS)
+            or joined.endswith(_JOINED_SECRET_SUFFIXES)
         )
         return is_secret, True
     words = [w.lower() for w in _CAMEL_SPLIT_RE.split(normalized) if w]
@@ -114,7 +118,9 @@ def _classify_key(key: str) -> tuple[bool, bool]:
         return True, True
     if lowered in _BARE_SECRET_WORDS or lowered in _JOINED_SECRET_KEYS:
         return True, len(words) >= 2 or is_flag
-    if normalized != lowered and lowered.endswith(_MIXED_CASE_SECRET_SUFFIXES):
+    if normalized != lowered and lowered.endswith(
+        _MIXED_CASE_SECRET_SUFFIXES + _JOINED_SECRET_SUFFIXES
+    ):
         return True, True
     return False, is_flag
 
@@ -173,8 +179,8 @@ def redact_diagnostic(text: str, max_length: int = 500) -> str:
     """Redact filesystem paths and credential-like tokens from diagnostic text."""
     if not text:
         return ""
-    redacted = _ABSOLUTE_PATH_RE.sub("<path>", text)
-    redacted = _URL_USERINFO_RE.sub(r"\1:<redacted>@", redacted)
+    redacted = _URL_USERINFO_RE.sub(r"\1:<redacted>@", text)
+    redacted = _ABSOLUTE_PATH_RE.sub("<path>", redacted)
     redacted = _sub_secret_assignments(redacted)
     redacted = _sub_secret_args(redacted)
     redacted = _BEARER_RE.sub(r"\1 <redacted>", redacted)
