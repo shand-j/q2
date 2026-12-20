@@ -9,10 +9,11 @@ invoices within a documented tolerance (NFR-012-02, AT-012-05).
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import timedelta
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from qaas.contracts.common import ContractModel, UtcTimestamp
 from qaas.orchestration.models import (
@@ -45,9 +46,9 @@ class InvoiceReconciliation(ContractModel):
 
     invoice_id: str
     category: CostCategory
-    invoice_amount_usd: float
-    allocated_amount_usd: float
-    residual_usd: float
+    invoice_amount_usd: float = Field(allow_inf_nan=False)
+    allocated_amount_usd: float = Field(allow_inf_nan=False)
+    residual_usd: float = Field(allow_inf_nan=False)
     within_tolerance: bool
 
 
@@ -58,22 +59,52 @@ class CostReport(ContractModel):
     window_start: UtcTimestamp
     window_end: UtcTimestamp
     record_count: int = Field(ge=0)
-    total_cost_usd: float = Field(ge=0)
+    total_cost_usd: float = Field(ge=0, allow_inf_nan=False)
     by_category: dict[str, float] = Field(default_factory=dict)
     by_task_type: dict[str, float] = Field(default_factory=dict)
     by_run: dict[str, float] = Field(default_factory=dict)
     by_proposal: dict[str, float] = Field(default_factory=dict)
     by_source: dict[str, float] = Field(default_factory=dict)
-    model_cost_usd: float = Field(ge=0)
+    model_cost_usd: float = Field(ge=0, allow_inf_nan=False)
     model_route_labels: list[str] = Field(default_factory=list)
     invoice_reconciliations: list[InvoiceReconciliation] = Field(default_factory=list)
-    uninvoiced_cost_usd: float = Field(ge=0)
+    uninvoiced_cost_usd: float = Field(ge=0, allow_inf_nan=False)
     unattributed_cost_rows: list[str] = Field(default_factory=list)
     reconciled: bool
 
+    @field_validator(
+        "by_category",
+        "by_task_type",
+        "by_run",
+        "by_proposal",
+        "by_source",
+    )
+    @classmethod
+    def _check_finite_map(cls, value: dict[str, float]) -> dict[str, float]:
+        for key, item in value.items():
+            if not math.isfinite(item):
+                msg = f"cost report entry {key!r} must be finite"
+                raise ValueError(msg)
+        return value
+
 
 def _round_money(value: float) -> float:
+    if not math.isfinite(value):
+        msg = f"cost amount overflowed to non-finite value {value!r}"
+        raise ReconciliationError(msg)
     return round(value, 6)
+
+
+def _finite_sum(values: list[float], label: str) -> float:
+    try:
+        total = math.fsum(values)
+    except OverflowError as exc:
+        msg = f"cost overflow: {label} exceeded finite float range"
+        raise ReconciliationError(msg) from exc
+    if not math.isfinite(total):
+        msg = f"cost overflow: {label} is not finite"
+        raise ReconciliationError(msg)
+    return _round_money(total)
 
 
 class EconomicsEngine:
@@ -94,14 +125,42 @@ class EconomicsEngine:
     async def record_cost(self, record: CostRecord) -> CostRecord:
         """Validate parent ownership and persist one attributed cost row."""
         projection = await self._load_projection(record.instance_id)
-        if projection is not None and record.run_id is not None:
-            known_runs = {r.run_id for r in projection.runs}
-            if record.run_id not in known_runs:
-                msg = (
-                    f"cost row {record.cost_id} references unknown or foreign "
-                    f"run {record.run_id}"
-                )
-                raise CrossInstanceOpsError(msg)
+        if projection is not None:
+            if record.run_id is not None:
+                known_runs = {r.run_id for r in projection.runs}
+                if record.run_id not in known_runs:
+                    msg = (
+                        f"cost row {record.cost_id} references unknown or foreign "
+                        f"run {record.run_id}"
+                    )
+                    raise CrossInstanceOpsError(msg)
+            if record.proposal_id is not None:
+                refs = [
+                    p
+                    for p in projection.proposal_refs
+                    if p["proposal_id"] == record.proposal_id
+                ]
+                if not refs:
+                    msg = (
+                        f"cost row {record.cost_id} references unknown or "
+                        f"foreign proposal {record.proposal_id}"
+                    )
+                    raise CrossInstanceOpsError(msg)
+                if record.run_id is not None:
+                    bundle = next(
+                        (
+                            b
+                            for b in projection.bundles
+                            if b["evidence_id"] == refs[0]["evidence_id"]
+                        ),
+                        None,
+                    )
+                    if bundle is not None and bundle["run_id"] != record.run_id:
+                        msg = (
+                            f"proposal {record.proposal_id} does not belong "
+                            f"to run {record.run_id}"
+                        )
+                        raise ReconciliationError(msg)
         invoices = await self.store.list_invoices(record.instance_id)
         if record.invoice_id is not None:
             invoice = next(
@@ -119,6 +178,16 @@ class EconomicsEngine:
                     f"invoice category {invoice.category}"
                 )
                 raise ReconciliationError(msg)
+            if not (
+                parse_iso(invoice.period_start)
+                <= parse_iso(record.occurred_at)
+                <= parse_iso(invoice.period_end)
+            ):
+                msg = (
+                    f"cost occurred_at {record.occurred_at} is outside invoice "
+                    f"period [{invoice.period_start}, {invoice.period_end}]"
+                )
+                raise ReconciliationError(msg)
         return await self.store.save_cost_record(record)
 
     async def record_invoice(self, invoice: InvoiceRecord) -> InvoiceRecord:
@@ -129,11 +198,21 @@ class EconomicsEngine:
         return await self.store.save_invoice(invoice)
 
     async def build_report(
-        self, instance_id: str, *, window_hours: float = 720.0
+        self,
+        instance_id: str,
+        *,
+        window_hours: float = 720.0,
+        window_start: str | None = None,
+        window_end: str | None = None,
     ) -> CostReport:
-        """Build the per-instance and per-task-type cost reconciliation report."""
-        now = self.clock.now_iso()
-        start = to_utc_iso(parse_iso(now) - timedelta(hours=window_hours))
+        """Build the cost report anchored to explicit or trailing window bounds."""
+        end = window_end or self.clock.now_iso()
+        start = window_start or to_utc_iso(
+            parse_iso(end) - timedelta(hours=window_hours)
+        )
+        if parse_iso(end) < parse_iso(start):
+            msg = "window_end must be >= window_start"
+            raise ValueError(msg)
         all_costs = await self.store.list_cost_records(instance_id)
         all_invoices = await self.store.list_invoices(instance_id)
         projection = await self._load_projection(instance_id)
@@ -144,28 +223,32 @@ class EconomicsEngine:
         costs = [
             c
             for c in all_costs
-            if parse_iso(start) <= parse_iso(c.occurred_at) <= parse_iso(now)
+            if parse_iso(start) <= parse_iso(c.occurred_at) <= parse_iso(end)
         ]
         invoices = [
             i
             for i in all_invoices
-            if parse_iso(i.period_start) <= parse_iso(now)
+            if parse_iso(i.period_start) <= parse_iso(end)
             and parse_iso(i.period_end) >= parse_iso(start)
         ]
 
-        by_category: dict[str, float] = {c.value: 0.0 for c in CostCategory}
-        by_task: dict[str, float] = defaultdict(float)
-        by_run: dict[str, float] = defaultdict(float)
-        by_proposal: dict[str, float] = defaultdict(float)
-        by_source: dict[str, float] = {s.value: 0.0 for s in CostSource}
-        by_invoice: dict[str, float] = defaultdict(float)
+        cat_amounts: dict[str, list[float]] = {c.value: [] for c in CostCategory}
+        task_amounts: dict[str, list[float]] = defaultdict(list)
+        run_amounts: dict[str, list[float]] = defaultdict(list)
+        proposal_amounts: dict[str, list[float]] = defaultdict(list)
+        source_amounts: dict[str, list[float]] = {s.value: [] for s in CostSource}
+        invoice_amounts: dict[str, list[float]] = defaultdict(list)
         route_labels: set[str] = set()
-        model_cost = 0.0
-        uninvoiced = 0.0
+        model_amounts: list[float] = []
+        uninvoiced_amounts: list[float] = []
         unattributed: list[str] = []
 
         for cost in costs:
-            if cost.instance_id != instance_id or not cost.task_type.strip():
+            if (
+                cost.instance_id != instance_id
+                or not cost.task_type.strip()
+                or not math.isfinite(cost.amount_usd)
+            ):
                 unattributed.append(cost.cost_id)
                 continue
             if (
@@ -175,32 +258,51 @@ class EconomicsEngine:
             ):
                 unattributed.append(cost.cost_id)
                 continue
-            by_category[cost.category.value] += cost.amount_usd
-            by_task[cost.task_type] += cost.amount_usd
-            by_source[cost.source.value] += cost.amount_usd
+            cat_amounts[cost.category.value].append(cost.amount_usd)
+            task_amounts[cost.task_type].append(cost.amount_usd)
+            source_amounts[cost.source.value].append(cost.amount_usd)
             if cost.run_id is not None:
-                by_run[cost.run_id] += cost.amount_usd
+                run_amounts[cost.run_id].append(cost.amount_usd)
             if cost.proposal_id is not None:
-                by_proposal[cost.proposal_id] += cost.amount_usd
+                proposal_amounts[cost.proposal_id].append(cost.amount_usd)
             if cost.invoice_id is not None:
-                by_invoice[cost.invoice_id] += cost.amount_usd
+                invoice_amounts[cost.invoice_id].append(cost.amount_usd)
             else:
-                uninvoiced += cost.amount_usd
+                uninvoiced_amounts.append(cost.amount_usd)
             if cost.category == CostCategory.MODEL:
-                model_cost += cost.amount_usd
+                model_amounts.append(cost.amount_usd)
                 route_labels.add(cost.model_route.label())
+
+        by_category = {
+            k: _finite_sum(v, f"category {k}") for k, v in sorted(cat_amounts.items())
+        }
+        by_task = {
+            k: _finite_sum(v, f"task {k}") for k, v in sorted(task_amounts.items())
+        }
+        by_run = {k: _finite_sum(v, f"run {k}") for k, v in sorted(run_amounts.items())}
+        by_proposal = {
+            k: _finite_sum(v, f"proposal {k}")
+            for k, v in sorted(proposal_amounts.items())
+        }
+        by_source = {
+            k: _finite_sum(v, f"source {k}") for k, v in sorted(source_amounts.items())
+        }
+        by_invoice = {
+            k: _finite_sum(v, f"invoice {k}")
+            for k, v in sorted(invoice_amounts.items())
+        }
 
         invoice_results: list[InvoiceReconciliation] = []
         for invoice in sorted(invoices, key=lambda i: i.invoice_id):
             allocated = by_invoice.get(invoice.invoice_id, 0.0)
-            residual = round(invoice.amount_usd - allocated, 6)
+            residual = _round_money(invoice.amount_usd - allocated)
             invoice_results.append(
                 InvoiceReconciliation(
                     invoice_id=invoice.invoice_id,
                     category=invoice.category,
                     invoice_amount_usd=_round_money(invoice.amount_usd),
                     allocated_amount_usd=_round_money(allocated),
-                    residual_usd=_round_money(residual),
+                    residual_usd=residual,
                     within_tolerance=abs(residual)
                     <= self.tolerance.amount_tolerance_usd,
                 )
@@ -212,42 +314,47 @@ class EconomicsEngine:
         return CostReport(
             instance_id=instance_id,
             window_start=start,
-            window_end=now,
+            window_end=end,
             record_count=len(costs),
-            total_cost_usd=_round_money(sum(by_category.values())),
-            by_category={k: _round_money(v) for k, v in sorted(by_category.items())},
-            by_task_type={k: _round_money(v) for k, v in sorted(by_task.items())},
-            by_run={k: _round_money(v) for k, v in sorted(by_run.items())},
-            by_proposal={k: _round_money(v) for k, v in sorted(by_proposal.items())},
-            by_source={k: _round_money(v) for k, v in sorted(by_source.items())},
-            model_cost_usd=_round_money(model_cost),
+            total_cost_usd=_finite_sum(list(by_category.values()), "total_cost_usd"),
+            by_category=by_category,
+            by_task_type=by_task,
+            by_run=by_run,
+            by_proposal=by_proposal,
+            by_source=by_source,
+            model_cost_usd=_finite_sum(model_amounts, "model_cost_usd"),
             model_route_labels=sorted(route_labels),
             invoice_reconciliations=invoice_results,
-            uninvoiced_cost_usd=_round_money(uninvoiced),
+            uninvoiced_cost_usd=_finite_sum(uninvoiced_amounts, "uninvoiced_cost_usd"),
             unattributed_cost_rows=sorted(unattributed),
             reconciled=reconciled,
         )
 
     async def reconcile_report(self, report: CostReport) -> list[str]:
-        """Recompute a cost report from raw rows and return any discrepancies."""
+        """Recompute a cost report over its exact window and return discrepancies."""
         fresh = await self.build_report(
             report.instance_id,
-            window_hours=max(
-                0.001,
-                (
-                    parse_iso(report.window_end) - parse_iso(report.window_start)
-                ).total_seconds()
-                / 3600.0,
-            ),
+            window_start=report.window_start,
+            window_end=report.window_end,
         )
         discrepancies: list[str] = []
-        if (
-            abs(fresh.total_cost_usd - report.total_cost_usd)
-            > self.tolerance.amount_tolerance_usd
-        ):
+        if report.record_count != fresh.record_count:
             discrepancies.append(
-                f"total_cost_usd {report.total_cost_usd} != {fresh.total_cost_usd}"
+                f"record_count {report.record_count} != {fresh.record_count}"
             )
+        if report.reconciled != fresh.reconciled:
+            discrepancies.append(
+                f"reconciled {report.reconciled} != {fresh.reconciled}"
+            )
+        for scalar in (
+            "total_cost_usd",
+            "model_cost_usd",
+            "uninvoiced_cost_usd",
+        ):
+            left_val = getattr(report, scalar)
+            right_val = getattr(fresh, scalar)
+            if abs(left_val - right_val) > self.tolerance.amount_tolerance_usd:
+                discrepancies.append(f"{scalar} {left_val} != {right_val}")
         for field in (
             "by_category",
             "by_task_type",

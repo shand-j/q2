@@ -1796,7 +1796,12 @@ class SqlAlchemyOpsStore:
                         created_at=claim.created_at,
                     )
                 )
-            return claim
+                return claim
+            existing = OutcomeClaim.model_validate(row.payload)
+            if existing != claim:
+                msg = "claim_id reused with different content"
+                raise ValueError(msg)
+            return existing
 
     async def list_outcome_claims(self, instance_id: str) -> list[OutcomeClaim]:
         """List outcome claims for an instance."""

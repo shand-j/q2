@@ -449,7 +449,11 @@ class CostRecord(ContractModel):
 
     @model_validator(mode="after")
     def _check_cost_consistency(self) -> CostRecord:
-        expected = round(self.quantity * self.unit_price_usd, 6)
+        expected = self.quantity * self.unit_price_usd
+        if not math.isfinite(expected):
+            msg = "quantity * unit_price_usd must be finite"
+            raise ValueError(msg)
+        expected = round(expected, 6)
         if not math.isclose(self.amount_usd, expected, rel_tol=0.0, abs_tol=1e-4):
             msg = "amount_usd must equal quantity * unit_price_usd"
             raise ValueError(msg)
@@ -542,9 +546,14 @@ class OutcomeClaim(ContractModel):
                 msg = "platform_contributed claims require contribution_rationale"
                 raise ValueError(msg)
         if self.label == AttributionLabel.ESTIMATED and (
-            not self.estimation_method or not self.client_assumptions
+            not self.estimation_method
+            or not self.client_assumptions
+            or not self.confounders
         ):
-            msg = "estimated claims require estimation_method and assumptions"
+            msg = (
+                "estimated claims require estimation_method, confounders, "
+                "and client assumptions"
+            )
             raise ValueError(msg)
         lowered = self.statement.lower()
         if ("prevented revenue" in lowered or "caused by the platform" in lowered) and (

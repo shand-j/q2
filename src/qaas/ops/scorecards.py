@@ -15,6 +15,7 @@ Implements FR-012-09, FR-012-10, and NFR-012-02 (AT-012-05):
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import timedelta
 from enum import StrEnum
@@ -34,7 +35,7 @@ from qaas.orchestration.models import (
 from .correlation import ModelRoute
 from .economics import CostReport, CostTolerance, EconomicsEngine
 from .errors import ReconciliationError
-from .records import OutcomeClaim, RatioMetric
+from .records import CostRecord, OutcomeClaim, RatioMetric
 from .store import OpsProjectionSource, OpsStore, ProjectionSnapshot
 
 FLAKE_DENOMINATOR_DEFINITION = (
@@ -113,7 +114,7 @@ class SegmentScorecard(ContractModel):
     accepted_proposals: int = Field(ge=0)
     rejected_proposals: int = Field(ge=0)
     acceptance_rate: RatioMetric
-    total_cost_usd: float = Field(ge=0)
+    total_cost_usd: float = Field(ge=0, allow_inf_nan=False)
     cost_per_accepted_proposal: RatioMetric
 
 
@@ -131,7 +132,7 @@ class HealthSummary(ContractModel):
     reviewed_proposals: int = Field(ge=0)
     accepted_proposals: int = Field(ge=0)
     pending_proposals: int = Field(ge=0)
-    mean_review_latency_seconds: float = Field(ge=0)
+    mean_review_latency_seconds: float = Field(ge=0, allow_inf_nan=False)
 
 
 class ScorecardReconciliation(ContractModel):
@@ -178,7 +179,8 @@ class _RunFacts(ContractModel):
     bundles_by_run: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     proposals: list[_ProposalFact] = Field(default_factory=list)
     cost_by_run: dict[str, float] = Field(default_factory=dict)
-    unassigned_cost_usd: float = 0.0
+    extra_cost_usd: float = 0.0
+    shared_costs: list[Any] = Field(default_factory=list)
 
 
 class ScorecardEngine:
@@ -255,7 +257,7 @@ class ScorecardEngine:
             facts,
         )
         cost_report = await self.economics.build_report(
-            instance_id, window_hours=window_hours
+            instance_id, window_start=start, window_end=now
         )
         health = self._health_summary(facts)
         report = ScorecardReport(
@@ -294,53 +296,178 @@ class ScorecardEngine:
         facts: _RunFacts,
         cost_report: CostReport,
     ) -> ScorecardReconciliation:
-        """Reconcile scorecard totals against raw run/artifact/review/cost rows."""
+        """Reconcile every scorecard total, ratio, and segment to raw rows."""
         discrepancies: list[str] = []
-        recomputed = self._score_segment(report.overall.segment, facts)
+        expected_overall = self._score_segment(report.overall.segment, facts)
+        expected_health = self._health_summary(facts)
+
         if (
-            abs(
-                report.health.terminal_runs
-                - len([r for r in facts.runs if r.state.value in _TERMINAL_VALUES])
-            )
-            > self.tolerance.count_tolerance
-        ):
-            discrepancies.append("health.terminal_runs mismatch")
-        if report.health.total_runs != len(facts.runs):
-            discrepancies.append(
-                f"health.total_runs {report.health.total_runs} != {len(facts.runs)}"
-            )
-        if report.health.shard_executions != recomputed.shard_executions:
-            discrepancies.append("health.shard_executions mismatch")
-        if report.health.flaky_shard_executions != recomputed.flaky_shard_executions:
-            discrepancies.append("health.flaky_shard_executions mismatch")
-        if report.health.reviewed_proposals != recomputed.reviewed_proposals:
-            discrepancies.append("health.reviewed_proposals mismatch")
-        if report.health.accepted_proposals != recomputed.accepted_proposals:
-            discrepancies.append("health.accepted_proposals mismatch")
-        if (
-            abs(report.cost_report.total_cost_usd - cost_report.total_cost_usd)
+            report.cost_report.record_count != cost_report.record_count
+            or report.cost_report.reconciled != cost_report.reconciled
+            or abs(report.cost_report.total_cost_usd - cost_report.total_cost_usd)
             > self.tolerance.amount_tolerance_usd
         ):
-            discrepancies.append("cost_report.total_cost_usd mismatch")
+            discrepancies.append("cost_report totals/counts mismatch")
+        for field in (
+            "by_category",
+            "by_task_type",
+            "by_run",
+            "by_proposal",
+            "by_source",
+        ):
+            actual_map = getattr(report.cost_report, field)
+            expected_map = getattr(cost_report, field)
+            for key in sorted(set(actual_map) | set(expected_map)):
+                if (
+                    abs(actual_map.get(key, 0.0) - expected_map.get(key, 0.0))
+                    > self.tolerance.amount_tolerance_usd
+                ):
+                    discrepancies.append(f"cost_report.{field}[{key}] mismatch")
         if not cost_report.reconciled:
             discrepancies.append(
                 "cost_report failed invoice/attribution reconciliation"
             )
-        for segment_card in self._all_cards(report):
-            self._check_ratio(segment_card.flake_rate, discrepancies, "flake_rate")
-            self._check_ratio(
-                segment_card.acceptance_rate, discrepancies, "acceptance_rate"
+
+        self._compare_card(report.overall, expected_overall, "overall", discrepancies)
+
+        health_pairs = (
+            "total_runs",
+            "terminal_runs",
+            "total_bundles",
+            "complete_bundles",
+            "shard_executions",
+            "flaky_shard_executions",
+            "reviewed_proposals",
+            "accepted_proposals",
+            "pending_proposals",
+        )
+        for field in health_pairs:
+            if abs(getattr(report.health, field) - getattr(expected_health, field)) > (
+                self.tolerance.count_tolerance
+            ):
+                discrepancies.append(f"health.{field} mismatch")
+        if (
+            abs(
+                report.health.mean_review_latency_seconds
+                - expected_health.mean_review_latency_seconds
             )
-            self._check_ratio(
-                segment_card.cost_per_accepted_proposal,
-                discrepancies,
-                "cost_per_accepted_proposal",
-            )
+            > self.tolerance.ratio_tolerance
+        ):
+            discrepancies.append("health.mean_review_latency_seconds mismatch")
+        self._compare_ratio(
+            report.health.terminal_state_rate,
+            expected_health.terminal_state_rate,
+            "health.terminal_state_rate",
+            discrepancies,
+        )
+        self._compare_ratio(
+            report.health.artifact_completeness_rate,
+            expected_health.artifact_completeness_rate,
+            "health.artifact_completeness_rate",
+            discrepancies,
+        )
+
+        for dim, actual_cards in (
+            (SegmentDimension.REPOSITORY, report.by_repository),
+            (SegmentDimension.TASK, report.by_task),
+            (SegmentDimension.PROFILE, report.by_profile),
+            (SegmentDimension.MODEL, report.by_model),
+            (SegmentDimension.AUTONOMY, report.by_autonomy),
+        ):
+            expected_cards = {
+                c.segment.dimension_value(dim): c for c in self._segment_by(facts, dim)
+            }
+            actual_by_key = {c.segment.dimension_value(dim): c for c in actual_cards}
+            if set(actual_by_key) != set(expected_cards):
+                discrepancies.append(f"by_{dim.value} segment keys mismatch")
+            for key in sorted(set(actual_by_key) & set(expected_cards)):
+                self._compare_card(
+                    actual_by_key[key],
+                    expected_cards[key],
+                    f"by_{dim.value}[{key}]",
+                    discrepancies,
+                )
+            segment_sum = math.fsum(c.total_cost_usd for c in actual_cards)
+            if (
+                abs(segment_sum - expected_overall.total_cost_usd)
+                > self.tolerance.amount_tolerance_usd
+            ):
+                discrepancies.append(
+                    f"by_{dim.value} cost sum {segment_sum} != overall "
+                    f"{expected_overall.total_cost_usd}"
+                )
+
         return ScorecardReconciliation(
             matched=not discrepancies,
             discrepancies=discrepancies,
             tolerance=self.tolerance,
         )
+
+    def _compare_card(
+        self,
+        actual: SegmentScorecard,
+        expected: SegmentScorecard,
+        label: str,
+        discrepancies: list[str],
+    ) -> None:
+        for field in (
+            "total_runs",
+            "terminal_runs",
+            "complete_bundles",
+            "total_bundles",
+            "shard_executions",
+            "flaky_shard_executions",
+            "reviewed_proposals",
+            "accepted_proposals",
+            "rejected_proposals",
+        ):
+            if abs(getattr(actual, field) - getattr(expected, field)) > (
+                self.tolerance.count_tolerance
+            ):
+                discrepancies.append(f"{label}.{field} mismatch")
+        if (
+            abs(actual.total_cost_usd - expected.total_cost_usd)
+            > self.tolerance.amount_tolerance_usd
+        ):
+            discrepancies.append(f"{label}.total_cost_usd mismatch")
+        for field in (
+            "terminal_state_rate",
+            "artifact_completeness_rate",
+            "flake_rate",
+            "acceptance_rate",
+            "cost_per_accepted_proposal",
+        ):
+            self._compare_ratio(
+                getattr(actual, field),
+                getattr(expected, field),
+                f"{label}.{field}",
+                discrepancies,
+            )
+
+    def _compare_ratio(
+        self,
+        actual: RatioMetric,
+        expected: RatioMetric,
+        label: str,
+        discrepancies: list[str],
+    ) -> None:
+        if (
+            abs(actual.numerator - expected.numerator)
+            > max(self.tolerance.count_tolerance, self.tolerance.amount_tolerance_usd)
+            or abs(actual.denominator - expected.denominator)
+            > self.tolerance.count_tolerance
+            or actual.status != expected.status
+        ):
+            discrepancies.append(f"{label} numerator/denominator mismatch")
+        if (actual.value is None) != (expected.value is None):
+            discrepancies.append(f"{label} null status mismatch")
+        elif (
+            actual.value is not None
+            and expected.value is not None
+            and abs(actual.value - expected.value) > self.tolerance.ratio_tolerance
+        ):
+            discrepancies.append(f"{label} value mismatch")
+        self._check_ratio(actual, discrepancies, label)
 
     async def assert_reconciled(self, report: ScorecardReport) -> None:
         """Recompute NFR-012-02 checks from raw records and fail on any drift."""
@@ -354,7 +481,12 @@ class ScorecardEngine:
             start=report.window_start,
             end=report.window_end,
         )
-        reconciliation = self.reconcile(report, facts, report.cost_report)
+        expected_cost = await self.economics.build_report(
+            report.instance_id,
+            window_start=report.window_start,
+            window_end=report.window_end,
+        )
+        reconciliation = self.reconcile(report, facts, expected_cost)
         if not reconciliation.matched:
             msg = "scorecard reconciliation failed: " + "; ".join(
                 reconciliation.discrepancies
@@ -395,8 +527,8 @@ class ScorecardEngine:
 
         task_by_run: dict[str, str] = {}
         autonomy_by_run: dict[str, str] = {}
-        cost_by_run: dict[str, float] = defaultdict(float)
-        unassigned_cost = 0.0
+        run_amounts: dict[str, list[float]] = defaultdict(list)
+        shared_costs: list[Any] = []
         for cost in costs:
             if (
                 start
@@ -407,11 +539,18 @@ class ScorecardEngine:
             ):
                 continue
             if cost.run_id:
-                cost_by_run[cost.run_id] += cost.amount_usd
+                run_amounts[cost.run_id].append(cost.amount_usd)
                 task_by_run.setdefault(cost.run_id, cost.task_type)
                 autonomy_by_run.setdefault(cost.run_id, cost.autonomy_level)
             else:
-                unassigned_cost += cost.amount_usd
+                shared_costs.append(cost)
+        cost_by_run = {rid: math.fsum(amounts) for rid, amounts in run_amounts.items()}
+        shared_total = math.fsum(c.amount_usd for c in shared_costs)
+        if not math.isfinite(shared_total) or any(
+            not math.isfinite(v) for v in cost_by_run.values()
+        ):
+            msg = "scorecard cost overflow: non-finite cost total"
+            raise ReconciliationError(msg)
 
         runs = [
             r
@@ -521,7 +660,8 @@ class ScorecardEngine:
             bundles_by_run=dict(bundles_by_run),
             proposals=proposals,
             cost_by_run=dict(cost_by_run),
-            unassigned_cost_usd=unassigned_cost,
+            extra_cost_usd=shared_total,
+            shared_costs=shared_costs,
         )
 
     def _health_summary(self, facts: _RunFacts) -> HealthSummary:
@@ -576,6 +716,16 @@ class ScorecardEngine:
             value = proposal.segment.dimension_value(dimension)
             bucket = buckets.setdefault(value, _RunFacts())
             bucket.proposals.append(proposal)
+        for shared in facts.shared_costs:
+            if not isinstance(shared, CostRecord):
+                continue
+            match = self._match_shared_bucket(shared, dimension, buckets)
+            if match is None:
+                match = f"unattributed_shared:{shared.task_type}"
+            target = buckets.setdefault(match, _RunFacts())
+            target.extra_cost_usd = math.fsum(
+                [target.extra_cost_usd, shared.amount_usd]
+            )
         return [
             self._score_segment(
                 SegmentTuple(
@@ -593,6 +743,28 @@ class ScorecardEngine:
             )
             for value in sorted(buckets)
         ]
+
+    @staticmethod
+    def _match_shared_bucket(
+        cost: CostRecord,
+        dimension: SegmentDimension,
+        buckets: dict[str, _RunFacts],
+    ) -> str | None:
+        if dimension == SegmentDimension.REPOSITORY:
+            return cost.repository if cost.repository in buckets else None
+        if dimension == SegmentDimension.TASK:
+            return cost.task_type if cost.task_type in buckets else None
+        if dimension == SegmentDimension.MODEL:
+            label = cost.model_route.label()
+            return label if label in buckets else None
+        if dimension == SegmentDimension.AUTONOMY:
+            return cost.autonomy_level if cost.autonomy_level in buckets else None
+        matches = [
+            key
+            for key in buckets
+            if key == cost.profile or key.startswith(cost.profile + "@")
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _score_segment(
         self, segment: SegmentTuple, facts: _RunFacts
@@ -616,9 +788,18 @@ class ScorecardEngine:
         reviewed = [p for p in proposals if p.status != "pending"]
         accepted = [p for p in reviewed if p.status in ACCEPTED_PROPOSAL_STATUSES]
         rejected = [p for p in reviewed if p.status == "rejected"]
-        cost = sum(facts.cost_by_run.get(rid, 0.0) for rid in run_ids)
-        if segment.repository == "*":
-            cost += facts.unassigned_cost_usd
+        try:
+            cost = math.fsum(
+                [facts.cost_by_run.get(rid, 0.0) for rid in run_ids]
+                + [facts.extra_cost_usd]
+            )
+        except OverflowError as exc:
+            msg = "segment cost overflow: exceeded finite float range"
+            raise ReconciliationError(msg) from exc
+        if not math.isfinite(cost):
+            msg = "segment cost overflowed to non-finite value"
+            raise ReconciliationError(msg)
+        cost = round(cost, 6)
 
         return SegmentScorecard(
             segment=segment,
@@ -651,9 +832,9 @@ class ScorecardEngine:
                 denominator=len(reviewed),
                 denominator_definition=ACCEPTANCE_DENOMINATOR_DEFINITION,
             ),
-            total_cost_usd=round(cost, 6),
+            total_cost_usd=cost,
             cost_per_accepted_proposal=RatioMetric.compute(
-                numerator=round(cost, 6),
+                numerator=cost,
                 denominator=len(accepted),
                 denominator_definition=COST_PER_ACCEPTED_DENOMINATOR_DEFINITION,
             ),
