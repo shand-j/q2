@@ -76,6 +76,7 @@ async def sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
         poolclass=StaticPool,
         connect_args={"check_same_thread": False, "timeout": 15},
     )
+
     @event.listens_for(engine.sync_engine, "connect")
     def _attach_with_fk(dbapi_conn: Any, _record: Any) -> None:
         cursor = dbapi_conn.cursor()
