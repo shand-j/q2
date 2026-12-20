@@ -120,9 +120,7 @@ async def test_r2_preflight_step_authz_no_partial_side_effects(
         )
     controls = await ops_rig.ops_store.get_instance_controls(ops_rig.instance_id)
     assert controls is None or controls.authoring_disabled is False
-    executions = await ops_rig.ops_store.list_runbook_executions(
-        ops_rig.instance_id
-    )
+    executions = await ops_rig.ops_store.list_runbook_executions(ops_rig.instance_id)
     assert len(executions) == 1
     assert executions[0].status == "denied"
     assert executions[0].step_results == []
@@ -146,16 +144,12 @@ async def test_r2_verify_exception_marks_failed_and_audits(ops_rig: OpsRig) -> N
             operator="ops@example.invalid",
             operator_roles=OPS,
         )
-    ex = (
-        await ops_rig.ops_store.list_runbook_executions(ops_rig.instance_id)
-    )[-1]
+    ex = (await ops_rig.ops_store.list_runbook_executions(ops_rig.instance_id))[-1]
     assert ex.status == "failed"
     assert ex.recovery_verified is False
     audits = await ops_rig.ops_store.list_audits(ops_rig.instance_id)
     assert verify_audit_chain(audits) is True
-    assert any(
-        a.outcome == "failed" and a.target_id == ex.execution_id for a in audits
-    )
+    assert any(a.outcome == "failed" and a.target_id == ex.execution_id for a in audits)
 
 
 @pytest.mark.at("AT-012-03")
@@ -239,9 +233,7 @@ async def test_r2_destructive_params_bound_in_audit_digest(ops_rig: OpsRig) -> N
         approver_roles=IC,
         params={"token_refs": ["secret://railway/custom-prod-token"]},
     )
-    audits = await ops_rig.ops_store.list_audits(
-        ops_rig.instance_id, ex.execution_id
-    )
+    audits = await ops_rig.ops_store.list_audits(ops_rig.instance_id, ex.execution_id)
     step_audits = [
         a for a in audits if a.action == "runbook.step.revoke_instance_tokens"
     ]

@@ -232,6 +232,8 @@ class OperationalAlerter:
         resolved: list[OperationalAlert] = []
 
         for condition, dedupe_key, value, threshold, detail, run_id in candidates:
+            if condition not in self.rules:
+                continue
             touched.add((condition, dedupe_key))
             alert = await self._fire(
                 instance_id,
@@ -522,6 +524,37 @@ class OperationalAlerter:
             else None
         )
         if existing is not None:
+            if existing.status == AlertStatus.RESOLVED:
+                reopened = existing.model_copy(
+                    update={
+                        "status": AlertStatus.FIRING,
+                        "resolved_at": None,
+                        "acknowledged_by": None,
+                        "metric_value": metric_value,
+                        "threshold": threshold,
+                        "detail": clean_detail,
+                        "opened_at": now,
+                        "updated_at": now,
+                    }
+                )
+                await self.store.save_alert(reopened)
+                await self.store.append_audit(
+                    instance_id=instance_id,
+                    actor="ops_monitor",
+                    roles=["ops_monitor"],
+                    action="alert.opened",
+                    target_id=reopened.alert_id,
+                    outcome="succeeded",
+                    reason=(
+                        f"{condition.value} recurred after resolution -> "
+                        f"{rule.versioned_runbook_id}"
+                    ),
+                    request_digest=_request_digest(
+                        reopened.alert_id, "reopened", metric_value, now
+                    ),
+                    occurred_at=now,
+                )
+                return reopened
             updated = existing.model_copy(
                 update={
                     "metric_value": metric_value,

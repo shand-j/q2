@@ -20,6 +20,7 @@ from pydantic import Field
 from qaas.contracts.adapter_spi import IdempotencyIdentity
 from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import ContractModel, RunState, ShardStatus
+from qaas.contracts.redaction import redact_payload
 from qaas.evidence.models import HoldType
 from qaas.evidence.store import EvidenceStore
 from qaas.orchestration.db import OrchestrationStore, verify_audit_chain
@@ -605,6 +606,22 @@ def _audit_digest(*parts: object) -> str:
     return canonical_sha256({"parts": [str(p) for p in parts]})
 
 
+def canonical_principal(value: str | None) -> str:
+    """Canonicalize a principal identity for separation-of-duties checks."""
+    if not value:
+        return ""
+    return value.strip().casefold()
+
+
+def _params_digest(params: dict[str, Any]) -> str:
+    safe = {
+        key: value
+        for key, value in params.items()
+        if isinstance(value, (str, int, float, bool, list, dict, type(None)))
+    }
+    return canonical_sha256(redact_payload(safe))
+
+
 class RunbookExecutor:
     """Policy-checked runbook executor with least-privilege roles and audit."""
 
@@ -669,118 +686,157 @@ class RunbookExecutor:
             msg = f"operator lacks required role for {definition.versioned_id}"
             raise RunbookAuthorizationError(msg)
 
+        if not canonical_principal(operator):
+            msg = "operator identity must not be blank"
+            raise RunbookAuthorizationError(msg)
         execution = RunbookExecution(
             execution_id=execution_id,
             instance_id=instance_id,
             runbook_id=definition.runbook_id,
             runbook_version=definition.version,
             incident_id=incident_id,
-            operator=operator,
+            operator=operator.strip(),
             operator_roles=roles,
-            approver=approver,
+            approver=approver.strip() if approver else None,
             status="running",
             started_at=now,
         )
+        run_params = dict(params or {})
         await self.store.save_runbook_execution(execution)
+
+        try:
+            for step in definition.steps:
+                merged = {**run_params, **step.params}
+                await self._authorize_step(
+                    execution, step, roles, approver, approver_roles, merged
+                )
+        except (RunbookAuthorizationError, RunbookApprovalError):
+            execution = execution.model_copy(
+                update={"status": "denied", "finished_at": now}
+            )
+            await self.store.save_runbook_execution(execution)
+            raise
+
         await self.store.append_audit(
             instance_id=instance_id,
-            actor=operator,
+            actor=execution.operator,
             roles=[r.value for r in roles],
             action="runbook.started",
             target_id=execution_id,
             outcome="allowed",
             reason=f"started {definition.versioned_id} for incident {incident_id}",
-            request_digest=_audit_digest(execution_id, definition.versioned_id),
+            request_digest=_audit_digest(
+                execution_id,
+                definition.versioned_id,
+                _params_digest(run_params),
+            ),
             occurred_at=now,
         )
 
-        run_params = dict(params or {})
         results: list[RunbookStepResult] = []
-        for step in definition.steps:
-            merged = {**run_params, **step.params}
-            await self._authorize_step(
-                execution, step, roles, approver, approver_roles, merged
-            )
-            outcome = await self.actions.execute(
-                step.action,
-                instance_id=instance_id,
-                incident_id=incident_id,
-                operator=operator,
-                params=merged,
-            )
-            occurred = self.clock.now_iso()
-            audit = await self.store.append_audit(
-                instance_id=instance_id,
-                actor=operator,
-                roles=[r.value for r in roles],
-                action=f"runbook.step.{step.action.value}",
-                target_id=execution_id,
-                outcome="succeeded" if outcome.ok else "failed",
-                reason=self.sanitizer.scrub_text(f"{step.step_id}: {outcome.detail}"),
-                request_digest=_audit_digest(
-                    execution_id,
-                    step.step_id,
-                    outcome.ok,
-                    outcome.evidence_refs,
-                ),
-                occurred_at=occurred,
-            )
-            results.append(
-                RunbookStepResult(
-                    step_id=step.step_id,
-                    action=step.action,
+        try:
+            for step in definition.steps:
+                merged = {**run_params, **step.params}
+                outcome = await self.actions.execute(
+                    step.action,
+                    instance_id=instance_id,
+                    incident_id=incident_id,
+                    operator=execution.operator,
+                    params=merged,
+                )
+                occurred = self.clock.now_iso()
+                audit = await self.store.append_audit(
+                    instance_id=instance_id,
+                    actor=execution.operator,
+                    roles=[r.value for r in roles],
+                    action=f"runbook.step.{step.action.value}",
+                    target_id=execution_id,
                     outcome="succeeded" if outcome.ok else "failed",
-                    detail=outcome.detail,
-                    evidence_refs=list(outcome.evidence_refs),
-                    audit_sequence=audit.sequence,
+                    reason=self.sanitizer.scrub_text(
+                        f"{step.step_id}: {outcome.detail}"
+                    ),
+                    request_digest=_audit_digest(
+                        execution_id,
+                        step.step_id,
+                        outcome.ok,
+                        _params_digest(merged),
+                        outcome.evidence_refs,
+                    ),
                     occurred_at=occurred,
                 )
-            )
-            execution = execution.model_copy(update={"step_results": list(results)})
-            await self.store.save_runbook_execution(execution)
-            if not outcome.ok:
-                execution = execution.model_copy(
-                    update={"status": "failed", "finished_at": occurred}
+                results.append(
+                    RunbookStepResult(
+                        step_id=step.step_id,
+                        action=step.action,
+                        outcome="succeeded" if outcome.ok else "failed",
+                        detail=outcome.detail,
+                        evidence_refs=list(outcome.evidence_refs),
+                        audit_sequence=audit.sequence,
+                        occurred_at=occurred,
+                    )
                 )
+                execution = execution.model_copy(update={"step_results": list(results)})
                 await self.store.save_runbook_execution(execution)
-                msg = f"runbook step {step.step_id} failed: {outcome.detail}"
-                raise RunbookError(msg, code="runbook_step_failed")
+                if not outcome.ok:
+                    msg = f"runbook step {step.step_id} failed: {outcome.detail}"
+                    raise RunbookError(msg, code="runbook_step_failed")
 
-        for check in definition.recovery_checks:
-            merged = {**run_params, **check.params}
-            check_result = await self.actions.verify(
-                check.action,
-                instance_id=instance_id,
-                incident_id=incident_id,
-                params=merged,
+            for check in definition.recovery_checks:
+                merged = {**run_params, **check.params}
+                check_result = await self.actions.verify(
+                    check.action,
+                    instance_id=instance_id,
+                    incident_id=incident_id,
+                    params=merged,
+                )
+                occurred = self.clock.now_iso()
+                await self.store.append_audit(
+                    instance_id=instance_id,
+                    actor=execution.operator,
+                    roles=[r.value for r in roles],
+                    action=f"runbook.verify.{check.action.value}",
+                    target_id=execution_id,
+                    outcome="succeeded" if check_result.ok else "failed",
+                    reason=self.sanitizer.scrub_text(
+                        f"{check.check_id}: {check_result.detail}"
+                    ),
+                    request_digest=_audit_digest(
+                        execution_id,
+                        check.check_id,
+                        check_result.ok,
+                        _params_digest(merged),
+                    ),
+                    occurred_at=occurred,
+                )
+                if not check_result.ok:
+                    msg = (
+                        f"recovery check {check.check_id} failed: {check_result.detail}"
+                    )
+                    raise RunbookVerificationError(msg)
+        except Exception as exc:
+            failed_at = self.clock.now_iso()
+            execution = execution.model_copy(
+                update={
+                    "status": "failed",
+                    "recovery_verified": False,
+                    "finished_at": failed_at,
+                }
             )
-            occurred = self.clock.now_iso()
+            await self.store.save_runbook_execution(execution)
             await self.store.append_audit(
                 instance_id=instance_id,
-                actor=operator,
+                actor=execution.operator,
                 roles=[r.value for r in roles],
-                action=f"runbook.verify.{check.action.value}",
+                action="runbook.failed",
                 target_id=execution_id,
-                outcome="succeeded" if check_result.ok else "failed",
-                reason=self.sanitizer.scrub_text(
-                    f"{check.check_id}: {check_result.detail}"
-                ),
+                outcome="failed",
+                reason=self.sanitizer.scrub_text(f"{type(exc).__name__}: {exc}"),
                 request_digest=_audit_digest(
-                    execution_id, check.check_id, check_result.ok
+                    execution_id, "failed", type(exc).__name__
                 ),
-                occurred_at=occurred,
+                occurred_at=failed_at,
             )
-            if not check_result.ok:
-                execution = execution.model_copy(
-                    update={
-                        "status": "failed",
-                        "recovery_verified": False,
-                        "finished_at": occurred,
-                    }
-                )
-                await self.store.save_runbook_execution(execution)
-                msg = f"recovery check {check.check_id} failed: {check_result.detail}"
-                raise RunbookVerificationError(msg)
+            raise
 
         finished = self.clock.now_iso()
         execution = execution.model_copy(
@@ -793,7 +849,7 @@ class RunbookExecutor:
         await self.store.save_runbook_execution(execution)
         await self.store.append_audit(
             instance_id=instance_id,
-            actor=operator,
+            actor=execution.operator,
             roles=[r.value for r in roles],
             action="runbook.completed",
             target_id=execution_id,
@@ -828,9 +884,11 @@ class RunbookExecutor:
             )
             msg = f"step {step.step_id} requires {step.required_role.value}"
             raise RunbookAuthorizationError(msg)
+        operator_id = canonical_principal(execution.operator)
+        approver_id = canonical_principal(approver)
         if (step.destructive or step.requires_approval) and (
-            not approver
-            or approver == execution.operator
+            not approver_id
+            or approver_id == operator_id
             or not _APPROVER_ROLES.intersection(approver_roles)
         ):
             await self.store.append_audit(
@@ -874,6 +932,7 @@ class InstanceOpsController:
         replay_handler: ReplayHandler | None = None,
         rollback_handler: LifecycleHandler | None = None,
         restore_handler: LifecycleHandler | None = None,
+        backup_verifier: LifecycleHandler | None = None,
         token_rotation_handler: LifecycleHandler | None = None,
     ) -> None:
         """Initialize instance-local runbook actions without live provider calls."""
@@ -888,6 +947,7 @@ class InstanceOpsController:
         self.replay_handler = replay_handler
         self.rollback_handler = rollback_handler
         self.restore_handler = restore_handler
+        self.backup_verifier = backup_verifier
         self.token_rotation_handler = token_rotation_handler
 
     async def _controls(self, instance_id: str) -> InstanceControls:
@@ -1027,50 +1087,40 @@ class InstanceOpsController:
         if action == RunbookAction.VERIFY_BACKUP:
             return await self._verify_backup(instance_id, params)
         if action == RunbookAction.RESTORE_EVIDENCE:
-            if self.restore_handler is not None:
-                result = await self.restore_handler(instance_id, params, operator)
-                if result.ok:
-                    await self._save_controls(
-                        controls.model_copy(
-                            update={"restored_evidence_id": params.get("evidence_id")}
-                        )
-                    )
-                return result
-            backup = await self._verify_backup(instance_id, params)
-            if not backup.ok:
-                return backup
-            await self._save_controls(
-                controls.model_copy(
-                    update={"restored_evidence_id": params.get("evidence_id")}
-                )
-            )
-            return ActionResult(
-                ok=True,
-                detail="verified backup restored into instance-local evidence store",
-                evidence_refs=backup.evidence_refs,
-            )
-        if action == RunbookAction.ROLLBACK_DEPLOYMENT:
-            if self.rollback_handler is not None:
-                result = await self.rollback_handler(instance_id, params, operator)
-            else:
-                target = str(params["target_deployment_id"])
-                allowed = params.get("known_good_deployments", [target])
-                ok = target in allowed
-                result = ActionResult(
-                    ok=ok,
+            if self.restore_handler is None:
+                return ActionResult(
+                    ok=False,
                     detail=(
-                        f"active deployment set to {target}"
-                        if ok
-                        else f"unknown target deployment {target}"
+                        "restore_handler not configured; refusing simulated restore"
                     ),
                 )
+            result = await self.restore_handler(instance_id, params, operator)
             if result.ok:
                 await self._save_controls(
                     controls.model_copy(
-                        update={
-                            "active_deployment_id": str(params["target_deployment_id"])
-                        }
+                        update={"restored_evidence_id": params.get("evidence_id")}
                     )
+                )
+            return result
+        if action == RunbookAction.ROLLBACK_DEPLOYMENT:
+            if self.rollback_handler is None:
+                return ActionResult(
+                    ok=False,
+                    detail=(
+                        "rollback_handler not configured; refusing unreviewed rollback"
+                    ),
+                )
+            target = str(params["target_deployment_id"])
+            known_good = params.get("known_good_deployments")
+            if known_good is not None and target not in known_good:
+                return ActionResult(
+                    ok=False,
+                    detail=f"unknown target deployment {target}",
+                )
+            result = await self.rollback_handler(instance_id, params, operator)
+            if result.ok:
+                await self._save_controls(
+                    controls.model_copy(update={"active_deployment_id": target})
                 )
             return result
         if action == RunbookAction.EXPORT_EVIDENCE:
@@ -1629,10 +1679,17 @@ class InstanceOpsController:
         self, instance_id: str, operator: str, params: dict[str, Any]
     ) -> ActionResult:
         pending = await self._unreplayed_dead_letters(instance_id, params)
-        if self.replay_handler is not None:
-            replayed = await self.replay_handler(instance_id, pending, operator)
-        else:
-            replayed = [str(d["dead_letter_id"]) for d in pending]
+        if self.replay_handler is None:
+            if pending:
+                return ActionResult(
+                    ok=False,
+                    detail=(
+                        "replay_handler not configured; "
+                        f"{len(pending)} dead letters remain unreplayed"
+                    ),
+                )
+            return ActionResult(ok=True, detail="0 unreplayed dead letters")
+        replayed = await self.replay_handler(instance_id, pending, operator)
         return ActionResult(
             ok=True,
             detail=f"replayed {len(replayed)} dead letters idempotently",
@@ -1642,6 +1699,8 @@ class InstanceOpsController:
     async def _verify_backup(
         self, instance_id: str, params: dict[str, Any]
     ) -> ActionResult:
+        if self.backup_verifier is not None:
+            return await self.backup_verifier(instance_id, params, "backup_verifier")
         reader = self.evidence_reader
         run_id = params.get("run_id")
         if reader is None or run_id is None:

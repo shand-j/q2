@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from qaas.contracts.adapter_spi import IdempotencyIdentity
@@ -245,6 +247,66 @@ async def test_at_012_03_incident_rehearsal(ops_rig: OpsRig) -> None:
         replayed_calls.append(ids)
         return ids
 
+    # Simulate bucket data loss: back up healthy artifact bytes, then delete one.
+    import hashlib
+
+    from qaas.ops.runbooks import ActionResult
+
+    healthy_artifacts = await rig.evidence_store.list_artifacts(
+        rig.instance_id, run_id=healthy_run.run_id
+    )
+    backup_bytes = {
+        a.storage_key: await rig.blobs.read_bytes(a.storage_key)
+        for a in healthy_artifacts
+    }
+    lost_key = healthy_artifacts[0].storage_key
+    await rig.blobs.delete(lost_key)
+
+    async def _verify_backup_copy(
+        iid: str, params: dict[str, Any], actor: str
+    ) -> ActionResult:
+        for artifact in await rig.evidence_store.list_artifacts(
+            iid, run_id=str(params["run_id"])
+        ):
+            expected = backup_bytes.get(artifact.storage_key)
+            if (
+                expected is None
+                or "sha256:" + hashlib.sha256(expected).hexdigest() != artifact.digest
+            ):
+                return ActionResult(ok=False, detail="backup copy digest mismatch")
+        return ActionResult(
+            ok=True,
+            detail=f"verified {len(backup_bytes)} backup artifacts by SHA-256",
+        )
+
+    async def _restore(iid: str, params: dict[str, Any], actor: str) -> ActionResult:
+        restored = 0
+        for artifact in await rig.evidence_store.list_artifacts(
+            iid, run_id=str(params["run_id"])
+        ):
+            expected = backup_bytes.get(artifact.storage_key)
+            if expected is None:
+                return ActionResult(ok=False, detail="backup missing artifact")
+            if "sha256:" + hashlib.sha256(expected).hexdigest() != artifact.digest:
+                return ActionResult(ok=False, detail="backup digest mismatch")
+            if not await rig.blobs.exists(artifact.storage_key):
+                await rig.blobs.put_bytes(artifact.storage_key, expected)
+                restored += 1
+        return ActionResult(
+            ok=True, detail=f"restored {restored} missing artifact(s) from backup"
+        )
+
+    async def _rollback(iid: str, params: dict[str, Any], actor: str) -> ActionResult:
+        target = str(params["target_deployment_id"])
+        reviewed_success = {"dep-000"}
+        if target not in reviewed_success:
+            return ActionResult(
+                ok=False, detail=f"target {target} is not a reviewed SUCCESS deployment"
+            )
+        return ActionResult(
+            ok=True, detail=f"rolled back service to reviewed deployment {target}"
+        )
+
     controller = InstanceOpsController(
         rig.ops_store,
         rig.orch_store,
@@ -255,6 +317,9 @@ async def test_at_012_03_incident_rehearsal(ops_rig: OpsRig) -> None:
         evidence_reader=reader,
         deterministic_execution_enabled=True,
         replay_handler=_replay,
+        restore_handler=_restore,
+        backup_verifier=_verify_backup_copy,
+        rollback_handler=_rollback,
     )
     registry = RunbookRegistry.default()
     assert len(registry.all()) == len(builtin_runbooks()) == 10
