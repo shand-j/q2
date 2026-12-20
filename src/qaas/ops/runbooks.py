@@ -1114,10 +1114,7 @@ class InstanceOpsController:
                 ok = ok and run is not None
             return ActionResult(
                 ok=ok,
-                detail=(
-                    "deterministic execution enabled; agent_authoring="
-                    f"{not controls.authoring_disabled and False}"
-                ),
+                detail="deterministic execution enabled; agent_authoring=False",
             )
         if action == RunbookAction.VERIFY_ZERO_ORPHANS:
             active = await self.provider.list_active_resources(instance_id=instance_id)
