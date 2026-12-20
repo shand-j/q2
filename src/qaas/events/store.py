@@ -17,7 +17,6 @@ from qaas.contracts.adapter_spi import StartRequest
 from qaas.contracts.canonical import canonical_sha256, sha256_digest
 from qaas.contracts.common import ContractModel
 from qaas.contracts.models import EventEnvelope, EventSubject
-from qaas.contracts.redaction import redact_text
 from qaas.events.config import StormPolicy
 from qaas.events.errors import EventConflictError, EventNotFoundError
 from qaas.events.models import (
@@ -35,6 +34,7 @@ from qaas.events.models import (
 from qaas.events.policy import EventPolicyEngine, SubjectRevisionState
 from qaas.events.providers import EventSourceConnection
 from qaas.events.ratelimit import compute_storm_group_key, consume_rate_limit
+from qaas.events.redaction import DEFAULT_REDACTOR, GatewayRedactor
 from qaas.orchestration.models import (
     Clock,
     SystemClock,
@@ -257,6 +257,7 @@ class EventsStore:
         self._sessions = session_factory
         self.policy_engine = policy_engine
         self.clock = clock or SystemClock()
+        self.redactor: GatewayRedactor = DEFAULT_REDACTOR
         self._write_lock = _shared_write_lock(session_factory)
 
     @asynccontextmanager
@@ -328,7 +329,7 @@ class EventsStore:
         audit_id = deterministic_id(
             "event-audit", instance_id, str(sequence), action, target_id
         )
-        clean_reason = redact_text(reason)[:1024]
+        clean_reason = self.redactor.redact(reason)[:1024]
         record_digest = compute_event_audit_digest(
             audit_id=audit_id,
             instance_id=instance_id,
@@ -407,8 +408,8 @@ class EventsStore:
             updated_at=now,
         )
 
-    @staticmethod
     def _build_dead_letter(
+        self,
         envelope: EventEnvelope,
         *,
         reason_code: str,
@@ -433,7 +434,7 @@ class EventsStore:
             event_id=envelope.event_id,
             source_connection=envelope.source.connection_id,
             reason_code=reason_code,
-            reason_detail=redact_text(reason_detail)[:1024],
+            reason_detail=self.redactor.redact(reason_detail)[:1024],
             safe_payload_ref=f"event://{envelope.event_id}",
             payload_sha256=envelope.payload_sha256,
             policy_version=policy_version,
@@ -937,7 +938,7 @@ class EventsStore:
             disposition="dead_lettered",
             envelope=envelope,
             reason_code=reason_code,
-            reason_detail=redact_text(reason_detail)[:512],
+            reason_detail=self.redactor.redact(reason_detail)[:512],
             retryable=retryable,
         )
 
@@ -1315,7 +1316,7 @@ class EventsStore:
     ) -> bool:
         """Record a failed outbox attempt, scheduling retry or dead-lettering."""
         now = self.clock.now_iso()
-        clean_message = redact_text(error_message)[:1024]
+        clean_message = self.redactor.redact(error_message)[:1024]
 
         async def _op(session: AsyncSession) -> bool:
             row = await session.get(EventOutboxRow, (instance_id, outbox_id))
@@ -1752,14 +1753,14 @@ class EventsStore:
                     instance_id=instance_id,
                     connection_id=connection.connection_id,
                     enabled=enabled,
-                    reason=redact_text(reason)[:1024],
+                    reason=self.redactor.redact(reason)[:1024],
                     updated_by=actor,
                     updated_at=now,
                 )
                 session.add(row)
             else:
                 row.enabled = enabled
-                row.reason = redact_text(reason)[:1024]
+                row.reason = self.redactor.redact(reason)[:1024]
                 row.updated_by = actor
                 row.updated_at = now
             await self._append_audit(
@@ -1781,7 +1782,7 @@ class EventsStore:
                 instance_id=instance_id,
                 connection_id=connection.connection_id,
                 enabled=enabled,
-                reason=redact_text(reason)[:1024],
+                reason=self.redactor.redact(reason)[:1024],
                 updated_by=actor,
                 updated_at=now,
             )

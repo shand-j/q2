@@ -15,6 +15,7 @@ from qaas.contracts.adapter_spi import (
     StatusRequest,
 )
 from qaas.contracts.common import CONTRACT_VERSION, ContractModel
+from qaas.events.redaction import DEFAULT_REDACTOR, GatewayRedactor
 from qaas.events.store import EventsStore, OutboxEntry
 from qaas.events.telemetry import EventsTelemetry
 from qaas.orchestration.errors import (
@@ -100,6 +101,7 @@ class OutboxDispatcher:
         self.store = store
         self.orchestrator = orchestrator
         self.telemetry = telemetry or EventsTelemetry.noop()
+        self.redactor: GatewayRedactor = DEFAULT_REDACTOR
         self.clock = clock or SystemClock()
         self.worker_id = worker_id
         self.max_concurrent = max(1, max_concurrent)
@@ -194,7 +196,7 @@ class OutboxDispatcher:
                     iid,
                     entry.outbox_id,
                     error_code=code,
-                    error_message=str(exc),
+                    error_message=self.redactor.redact(str(exc)),
                     retryable=retryable,
                     retry_delay_seconds=delay,
                 )

@@ -14,6 +14,7 @@ from qaas.contracts.canonical import canonical_sha256, sha256_hex
 from qaas.contracts.common import DataClassification
 from qaas.contracts.models import EventEnvelope, InstanceConfig
 from qaas.events.config import (
+    DETERMINISTIC_M2_ACTIONS,
     EventPolicyBundle,
     ScheduleSpec,
     build_default_policy_bundle,
@@ -24,6 +25,7 @@ from qaas.events.errors import (
     EventPayloadValidationError,
     EventRateLimitedError,
     EventScopeDeniedError,
+    EventsError,
     ReplayUnauthorizedError,
     SourceDisabledError,
 )
@@ -51,6 +53,7 @@ from qaas.events.providers import (
     extract_github_delivery,
     is_valid_connection_id,
 )
+from qaas.events.redaction import GatewayRedactor
 from qaas.events.replay import ReplayResult, ReplayService, authorize_replay
 from qaas.events.store import (
     AcceptResult,
@@ -104,6 +107,7 @@ class EventGatewayService:
         self.orchestrator = orchestrator
         self.clock = clock or SystemClock()
         self.telemetry = telemetry or EventsTelemetry.noop()
+        self.redactor = GatewayRedactor()
         self.secret_resolver = secret_resolver or EnvSecretResolver()
         self.connections: dict[str, EventSourceConnection] = dict(
             connections
@@ -129,6 +133,7 @@ class EventGatewayService:
         else:
             store.policy_engine = self.policy_engine
         self.store = store
+        self.store.redactor = self.redactor
         self.dispatcher = OutboxDispatcher(
             store,
             orchestrator,
@@ -136,6 +141,7 @@ class EventGatewayService:
             clock=self.clock,
             max_concurrent=self.policy_bundle.outbox_concurrency,
         )
+        self.dispatcher.redactor = self.redactor
         self.replay_service = ReplayService(
             store,
             self.policy_engine,
@@ -213,18 +219,33 @@ class EventGatewayService:
             raise SourceDisabledError(msg)
 
     def _raise_for_disposition(self, result: AcceptResult) -> None:
+        exc: EventsError | None = None
         if result.disposition == "rejected":
             if result.reason_code == "source_disabled":
-                raise SourceDisabledError(result.reason_detail)
-            if "cross_instance" in result.reason_code:
-                raise CrossInstanceEventError(result.reason_detail)
-            raise EventScopeDeniedError(result.reason_detail)
-        if result.disposition == "rate_limited":
-            raise EventRateLimitedError(
+                exc = SourceDisabledError(result.reason_detail)
+            elif "cross_instance" in result.reason_code:
+                exc = CrossInstanceEventError(result.reason_detail)
+            else:
+                exc = EventScopeDeniedError(result.reason_detail)
+        elif result.disposition == "rate_limited":
+            exc = EventRateLimitedError(
                 result.reason_detail,
                 retry_after_seconds=result.retry_after_seconds,
                 retryable=True,
             )
+        if exc is not None:
+            exc.audited = True  # type: ignore[attr-defined]
+            raise exc
+
+    def _enforce_action_allowlist(
+        self, connection: EventSourceConnection, requested_action: str
+    ) -> None:
+        if requested_action not in DETERMINISTIC_M2_ACTIONS or (
+            bool(connection.allowed_actions)
+            and requested_action not in connection.allowed_actions
+        ):
+            msg = "requested_action is not allowlisted for deterministic M2 activation"
+            raise EventScopeDeniedError(msg, code="action_not_allowed")
 
     async def _verify_webhook(
         self, connection: EventSourceConnection, request: Request
@@ -245,6 +266,7 @@ class EventGatewayService:
             if connection.secret_ref
             else ""
         )
+        self.redactor.add_secret(secret)
         if provider == ProviderKind.BEARER:
             verify_bearer_token(secret, delivery.bearer_token)
             method = "bearer_token"
@@ -378,14 +400,19 @@ class EventGatewayService:
                     reason_code=result.reason_code,
                 )
             return result
+        except EventRateLimitedError:
+            outcome = "rate_limited"
+            self.telemetry.record_rate_limited(
+                instance_id=self.instance_id, connection_id=connection_id
+            )
+            raise
         except Exception as exc:
             code = getattr(exc, "code", "verification_failed")
-            if isinstance(exc, (EventScopeDeniedError, SourceDisabledError)):
-                await self._audit_ingress_exception(connection_id, exc)
-            else:
-                self.telemetry.record_verification_failure(
-                    connection_id=connection_id, reason=code
-                )
+            if not getattr(exc, "audited", False):
+                if not isinstance(exc, (EventScopeDeniedError, SourceDisabledError)):
+                    self.telemetry.record_verification_failure(
+                        connection_id=connection_id, reason=code
+                    )
                 await self._audit_ingress_exception(connection_id, exc)
             raise
         finally:
@@ -405,7 +432,7 @@ class EventGatewayService:
             action="event.ingress",
             target_id=f"conn:{connection_id}",
             reason_code=code,
-            reason=str(exc),
+            reason=self.redactor.redact(str(exc)),
             request_digest=canonical_sha256(
                 {"connection_id": connection_id, "code": code}
             ),
@@ -460,6 +487,11 @@ class EventGatewayService:
         if connection.repository_or_project != request.repository_or_project:
             msg = "manual request repository is not allowlisted on this connection"
             raise EventScopeDeniedError(msg)
+        try:
+            self._enforce_action_allowlist(connection, request.requested_action)
+        except EventScopeDeniedError as exc:
+            await self._audit_ingress_exception(connection.connection_id, exc)
+            raise
         envelope = self._build_manual_envelope(
             connection, request, actor=caller.subject
         )
@@ -491,6 +523,11 @@ class EventGatewayService:
         schedule = self._schedule_or_raise(schedule_id)
         connection = self._connection_or_raise(schedule.connection_id)
         await self._assert_source_enabled(connection)
+        try:
+            self._enforce_action_allowlist(connection, schedule.requested_action)
+        except EventScopeDeniedError as exc:
+            await self._audit_ingress_exception(connection.connection_id, exc)
+            raise
         received_at = self.clock.now_iso()
         observed_at = request.observed_at or received_at
         trigger_id = request.trigger_id or (

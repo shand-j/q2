@@ -285,7 +285,7 @@ def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj: dict[str, Any] = {}
     for key, value in pairs:
         if key in obj:
-            msg = f"duplicate JSON object key is forbidden: {key[:64]}"
+            msg = "duplicate JSON object key is forbidden"
             raise ValueError(msg)
         obj[key] = value
     return obj
@@ -325,13 +325,41 @@ def parse_strict_json(body: bytes, *, max_depth: int = 32) -> dict[str, Any]:
     return parsed
 
 
+def _safe_schema_detail(error: Any) -> str:
+    """Describe a schema violation using only schema keywords, never instance data."""
+    keyword = str(error.validator)
+    value = error.validator_value
+    if keyword == "maxLength" and isinstance(value, int):
+        return f"string exceeds maxLength {value}"
+    if keyword == "minLength" and isinstance(value, int):
+        return f"string shorter than minLength {value}"
+    if keyword == "maxItems" and isinstance(value, int):
+        return f"array exceeds maxItems {value}"
+    if keyword == "minimum" and isinstance(value, (int, float)):
+        return f"number below minimum {value}"
+    if keyword == "maximum" and isinstance(value, (int, float)):
+        return f"number above maximum {value}"
+    if keyword == "pattern":
+        return "string does not match required pattern"
+    if keyword in ("enum", "const"):
+        return f"value is not an allowed {keyword} value"
+    if keyword == "required":
+        return "missing required property"
+    if keyword == "additionalProperties":
+        return "unexpected additional property"
+    if keyword == "type":
+        return "value has an unexpected JSON type"
+    return f"{keyword} constraint failed"
+
+
 def validate_provider_payload(provider_event: str, payload: dict[str, Any]) -> None:
-    """Validate a parsed payload against its provider JSON Schema."""
+    """Validate payload against its provider JSON Schema without echoing values."""
     validator = get_provider_validator(provider_event)
     errors = sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path))
     if errors:
-        path = ".".join(str(p) for p in errors[0].absolute_path) or "$"
-        msg = f"payload schema violation at {path}: {errors[0].message[:200]}"
+        error = errors[0]
+        path = ".".join(str(p) for p in error.absolute_path) or "$"
+        msg = f"payload schema violation at {path}: {_safe_schema_detail(error)}"
         raise EventPayloadValidationError(msg)
 
 

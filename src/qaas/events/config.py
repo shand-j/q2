@@ -18,6 +18,8 @@ from qaas.contracts.models import InstanceConfig
 from qaas.events.errors import EventScopeDeniedError
 from qaas.events.providers import EventSourceConnection
 
+DETERMINISTIC_M2_ACTIONS = frozenset({"run_deterministic_tests"})
+
 DEFAULT_RUNNER_BY_WORKLOAD: dict[str, tuple[str, ...]] = {
     "unit": ("unit-pytest", "unit-python", "unit"),
     "integration": ("integration", "unit-pytest", "unit-python"),

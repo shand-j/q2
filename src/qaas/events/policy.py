@@ -32,7 +32,11 @@ from qaas.contracts.models import (
     RunSpec,
     WriteScope,
 )
-from qaas.events.config import ActionMapping, EventPolicyBundle
+from qaas.events.config import (
+    DETERMINISTIC_M2_ACTIONS,
+    ActionMapping,
+    EventPolicyBundle,
+)
 from qaas.events.errors import EventMappingError
 from qaas.events.normalize import subject_identity_key
 from qaas.events.providers import EventSourceConnection
@@ -188,15 +192,27 @@ class EventPolicyEngine:
                     ),
                     retryable=False,
                 )
+        requested_action = envelope.normalized_intent.requested_action
         if (
-            connection.allowed_actions
-            and mapping.requested_action not in connection.allowed_actions
+            requested_action != mapping.requested_action
+            or requested_action not in DETERMINISTIC_M2_ACTIONS
+            or (
+                bool(connection.allowed_actions)
+                and (
+                    mapping.requested_action not in connection.allowed_actions
+                    or requested_action not in connection.allowed_actions
+                )
+            )
         ):
+            is_direct_api = envelope.event_type in (
+                "manual.requested",
+                "schedule.triggered",
+            )
             return PolicyEvaluation(
-                disposition="dead_letter",
+                disposition="reject" if is_direct_api else "dead_letter",
                 reason_code="action_not_allowed",
                 reason_detail="normalized action is not allowlisted for this source",
-                retryable=True,
+                retryable=not is_direct_api,
             )
         environment = self._resolve_environment(envelope, mapping)
         if environment not in self.bundle.allowed_environments:

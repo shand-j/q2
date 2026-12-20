@@ -19,6 +19,7 @@ from qaas.events.errors import (
 )
 from qaas.events.models import EventStatus
 from qaas.events.normalize import ManualEventInput, ScheduleTriggerInput
+from qaas.events.redaction import DEFAULT_REDACTOR, GatewayRedactor
 from qaas.events.service import EventGatewayService
 from qaas.events.store import AcceptResult, EventStatusView
 from qaas.orchestration.api import (
@@ -69,11 +70,13 @@ async def _caller_from_state(request: Request) -> CallerContext:
 CallerDep = Annotated[CallerContext, Depends(_caller_from_state)]
 
 
-def _error_response(exc: Exception) -> JSONResponse:
+def _error_response(
+    exc: Exception, *, redactor: GatewayRedactor = DEFAULT_REDACTOR
+) -> JSONResponse:
     if isinstance(exc, EventsError):
         code = exc.code
         status_code = exc.status_code
-        message = str(exc)
+        message = redactor.redact(str(exc))
     else:
         code = "internal_error"
         status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -97,10 +100,12 @@ class EventsRoute(APIRoute):
         endpoint: Callable[..., Any],
         *,
         authenticate: AuthenticateDep,
+        redactor: GatewayRedactor = DEFAULT_REDACTOR,
         **kwargs: Any,
     ) -> None:
         """Bind the injected authenticator to each route."""
         self._authenticate = authenticate
+        self._redactor = redactor
         super().__init__(path, endpoint, **kwargs)
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
@@ -114,9 +119,11 @@ class EventsRoute(APIRoute):
                     request.state.events_caller = await self._authenticate(request)
                 return await original(request)
             except UnauthenticatedError as exc:
-                return _error_response(EventAuthenticationError(str(exc)))
+                return _error_response(
+                    EventAuthenticationError(str(exc)), redactor=self._redactor
+                )
             except EventsError as exc:
-                return _error_response(exc)
+                return _error_response(exc, redactor=self._redactor)
 
         return _handler
 
@@ -140,7 +147,7 @@ def create_events_router(
     router = APIRouter(
         prefix="/v1/events",
         tags=["events"],
-        route_class=_route_class_for(authenticate),
+        route_class=_route_class_for(authenticate, service.redactor),
     )
 
     @router.post(
@@ -235,12 +242,20 @@ def create_events_router(
     return router
 
 
-def _route_class_for(authenticate: AuthenticateDep) -> type[APIRoute]:
+def _route_class_for(
+    authenticate: AuthenticateDep, redactor: GatewayRedactor
+) -> type[APIRoute]:
     class _BoundEventsRoute(EventsRoute):
         def __init__(
             self, path: str, endpoint: Callable[..., Any], **kwargs: Any
         ) -> None:
-            super().__init__(path, endpoint, authenticate=authenticate, **kwargs)
+            super().__init__(
+                path,
+                endpoint,
+                authenticate=authenticate,
+                redactor=redactor,
+                **kwargs,
+            )
 
     return _BoundEventsRoute
 
