@@ -1,0 +1,39 @@
+# RB-012-source-quarantine@v1.0.0 — Quarantine Compromised Event Source
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-source-quarantine
+version: 1.0.0
+title: Quarantine Compromised Event Source
+summary: Disable a compromised webhook or polling source without deleting historical events,
+  dead letters, or audit records.
+allowed_roles:
+- security_responder
+steps:
+- step_id: disable-source
+  action: quarantine_source
+  required_role: security_responder
+  description: Activate the per-source kill switch.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: pause-polling
+  action: pause_connector
+  required_role: security_responder
+  description: Pause connector polling for the quarantined source.
+  destructive: false
+  requires_approval: false
+  params:
+    paused: true
+recovery_checks:
+- check_id: source-blocked
+  action: quarantine_source
+  description: Verify the source kill switch rejects new ingress.
+  params: {}
+- check_id: deterministic-preserved
+  action: verify_deterministic_capability
+  description: Verify other sources and deterministic runs continue.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify source quarantine audit chain.
+  params: {}
+preserves_deterministic_execution: true

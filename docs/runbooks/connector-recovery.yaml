@@ -1,0 +1,35 @@
+# RB-012-connector-recovery@v1.0.0 — Recover Connector Checkpoint and Replay Dead Letters
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-connector-recovery
+version: 1.0.0
+title: Recover Connector Checkpoint and Replay Dead Letters
+summary: Resume a paused connector from its durable checkpoint and replay dead-lettered events
+  idempotently under current policy.
+allowed_roles:
+- ops_responder
+steps:
+- step_id: resume-connector
+  action: pause_connector
+  required_role: ops_responder
+  description: Resume polling from the persisted checkpoint.
+  destructive: false
+  requires_approval: false
+  params:
+    paused: false
+- step_id: replay-dead-letters
+  action: replay_dead_letters
+  required_role: ops_responder
+  description: Replay unreplayed dead letters without duplicates.
+  destructive: false
+  requires_approval: false
+  params: {}
+recovery_checks:
+- check_id: dlq-drained
+  action: replay_dead_letters
+  description: Verify target dead letters are replayed.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify connector recovery audit chain.
+  params: {}
+preserves_deterministic_execution: true

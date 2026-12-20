@@ -1,0 +1,32 @@
+# RB-012-rollback@v1.0.0 — Roll Back Misconfigured or Failed Deployment
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-rollback
+version: 1.0.0
+title: Roll Back Misconfigured or Failed Deployment
+summary: Roll back the affected service to a prior SUCCESS deployment via reviewed plan, preserving
+  databases, buckets, and disabled agent flags.
+allowed_roles:
+- release_manager
+- ops_responder
+steps:
+- step_id: rollback-service
+  action: rollback_deployment
+  required_role: release_manager
+  description: Apply reviewed rollback to the target deployment.
+  destructive: false
+  requires_approval: true
+  params: {}
+recovery_checks:
+- check_id: rollback-active
+  action: rollback_deployment
+  description: Verify target deployment is active and healthy.
+  params: {}
+- check_id: deterministic-preserved
+  action: verify_deterministic_capability
+  description: Verify rollback preserved deterministic capability.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify rollback audit chain.
+  params: {}
+preserves_deterministic_execution: true

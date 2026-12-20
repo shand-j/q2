@@ -1,0 +1,43 @@
+# RB-012-authoring-disablement@v1.0.0 — Disable Agent Authoring and Undeclared Model Routes
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-authoring-disablement
+version: 1.0.0
+title: Disable Agent Authoring and Undeclared Model Routes
+summary: Contain runaway spend or route fallback by disabling agent authoring and non-approved
+  model routes while preserving the deterministic execution path.
+allowed_roles:
+- security_responder
+- ops_responder
+steps:
+- step_id: disable-authoring
+  action: disable_authoring
+  required_role: security_responder
+  description: Set authoring kill switch off for the instance.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: block-route-fallback
+  action: disable_model_route
+  required_role: security_responder
+  description: Block undeclared consultancy/public fallback routes.
+  destructive: false
+  requires_approval: false
+  params:
+    route: disabled:none:none
+- step_id: reclaim-authoring-resources
+  action: reconcile_orphans
+  required_role: ops_responder
+  description: Reclaim orphaned authoring sandboxes and credentials.
+  destructive: false
+  requires_approval: false
+  params: {}
+recovery_checks:
+- check_id: deterministic-preserved
+  action: verify_deterministic_capability
+  description: Verify deterministic execution remains enabled and inference fails closed.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify immutable operational audit chain.
+  params: {}
+preserves_deterministic_execution: true

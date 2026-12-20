@@ -1,0 +1,38 @@
+# RB-012-stuck-runs@v1.0.0 — Recover Stuck Runs, Cancellations, and Orphans
+# Generated from qaas.ops.runbooks.builtin_runbooks(); keep in sync.
+runbook_id: RB-012-stuck-runs
+version: 1.0.0
+title: Recover Stuck Runs, Cancellations, and Orphans
+summary: Drive stuck runs and unconfirmed cancellations to terminal state via TERM/KILL cleanup,
+  credential revocation, and idempotent orphan reconciliation.
+allowed_roles:
+- ops_responder
+steps:
+- step_id: cancel-stuck-run
+  action: cancel_stuck_run
+  required_role: ops_responder
+  description: Persist cancellation and run TERM/KILL cleanup.
+  destructive: false
+  requires_approval: false
+  params: {}
+- step_id: reconcile-orphans
+  action: reconcile_orphans
+  required_role: ops_responder
+  description: Reconcile unknown effects and reclaim orphans.
+  destructive: false
+  requires_approval: false
+  params: {}
+recovery_checks:
+- check_id: run-settled
+  action: cancel_stuck_run
+  description: Verify target run is terminal with confirmed cleanup.
+  params: {}
+- check_id: zero-orphans
+  action: verify_zero_orphans
+  description: Verify no orphaned sandboxes or credentials remain.
+  params: {}
+- check_id: audit-chain-intact
+  action: verify_audit_chain
+  description: Verify stuck-run recovery audit chain.
+  params: {}
+preserves_deterministic_execution: true
