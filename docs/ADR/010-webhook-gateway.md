@@ -152,11 +152,15 @@ redacted diagnostics.
   audited.
 - **Storm grouping:** events group by configured dimensions (`incident`,
   `deployment`, `revision`, `failure_signature`, `repository`, or opt-in
-  `pull_request`) within a time window, capped by `max_runs_per_group`.
-  Revision/repository dimensions include `event_type` so distinct event types on
-  the same commit are not collapsed, and new PR commits are never suppressed by
-  an earlier commit's group. Excess events remain inspectable via
-  `GET /v1/events` and `GET /v1/events/{event_id}`.
+  `pull_request`) within a time window, capped by `max_runs_per_group` accepted
+  runs in one active group row. Revision/repository dimensions include
+  `event_type` so distinct event types on the same commit are not collapsed, and
+  new PR commits are never suppressed by an earlier commit's group. Same-intent
+  mutations dedupe by `intent_identity` before storm-cap accounting. Up to
+  `max_grouped_events` additional events are retained as `grouped`; further
+  events are retained as `queued` (`storm_group_capacity_exceeded`). Retained
+  events remain inspectable and replayable via `GET /v1/events` and
+  `GET /v1/events/{event_id}` without automatic promotion after window expiry.
 - **Authenticated replay:** `POST /v1/events/{event_id}/replay` requires an
   authenticated `consultant_launcher` / `human_reviewer` (or `events:replay`
   scope) matching the instance ID; cross-instance callers and unprivileged roles
@@ -167,7 +171,11 @@ redacted diagnostics.
   `in_flight` before ingesting records, advances the offset after each durable
   accept, and commits `cursor = next_cursor` only when the page is drained. A
   crash resumes the uncommitted suffix before fetching further pages, while
-  delivery/content dedupe suppresses already-seen records.
+  delivery/content dedupe suppresses already-seen records. Under
+  `rate_limit.on_exceed="reject"`, a `rate_limited` record pauses draining
+  without advancing its offset or committing `next_cursor`; the next poll
+  resumes that suffix after capacity refills, so rejected records are never
+  skipped.
 
 ## Consequences
 

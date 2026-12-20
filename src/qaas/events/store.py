@@ -467,6 +467,11 @@ class EventsStore:
     ) -> None:
         if envelope.subject.pull_request is None or not envelope.subject.revision:
             return
+        if (
+            envelope.normalized_intent.parameters.get("observed_at_authoritative", True)
+            is False
+        ):
+            return
         subject_key = f"pr:{envelope.subject.pull_request}"
         row = await session.get(
             EventSubjectRevisionRow,
@@ -485,7 +490,7 @@ class EventsStore:
                     updated_at=now,
                 )
             )
-        else:
+        elif parse_iso(envelope.observed_at) >= parse_iso(row.observed_at):
             row.revision = envelope.subject.revision.lower()
             row.observed_at = envelope.observed_at
             row.event_id = envelope.event_id
@@ -766,6 +771,22 @@ class EventsStore:
                             actor=actor,
                         )
 
+                    spec = start_request.payload["run_spec"]
+                    existing_outbox = await self._outbox_by_intent(
+                        session,
+                        envelope.instance_id,
+                        str(spec["intent_id"]),
+                        str(spec["idempotency_key"]),
+                    )
+                    if existing_outbox is not None:
+                        return await self._record_intent_duplicate_in_tx(
+                            session,
+                            envelope,
+                            existing_outbox,
+                            now=now,
+                            actor=actor,
+                        )
+
                     group_key = compute_storm_group_key(
                         instance_id=envelope.instance_id,
                         connection_id=connection.connection_id,
@@ -782,6 +803,7 @@ class EventsStore:
                             group_key=group_key,
                             start_request=start_request,
                             storm=bundle.storm,
+                            max_attempts=bundle.max_outbox_attempts,
                             now=now,
                             now_epoch=now_epoch,
                             actor=actor,
@@ -942,6 +964,47 @@ class EventsStore:
             retryable=retryable,
         )
 
+    async def _record_intent_duplicate_in_tx(
+        self,
+        session: AsyncSession,
+        envelope: EventEnvelope,
+        existing_outbox: OutboxEntry,
+        *,
+        now: str,
+        actor: str,
+    ) -> AcceptResult:
+        session.add(
+            self._envelope_row(
+                envelope,
+                status=EventStatus.GROUPED,
+                policy_version=self.policy_engine.bundle.policy_version,
+                now=now,
+            )
+        )
+        await self._append_audit(
+            session,
+            instance_id=envelope.instance_id,
+            actor=actor,
+            connection_id=envelope.source.connection_id,
+            action="event.dedupe",
+            target_id=envelope.event_id,
+            outcome="duplicate",
+            reason_code="intent_already_queued",
+            reason="deterministic intent already has an outbox entry",
+            request_digest=envelope.payload_sha256,
+            occurred_at=now,
+        )
+        return AcceptResult(
+            disposition="duplicate",
+            envelope=envelope,
+            outbox_id=existing_outbox.outbox_id,
+            intent_id=existing_outbox.intent_id,
+            run_id=existing_outbox.run_id,
+            reason_code="intent_already_queued",
+            reason_detail="deterministic intent already queued",
+            dedupe_basis="intent_identity",
+        )
+
     async def _try_group_in_tx(
         self,
         session: AsyncSession,
@@ -950,6 +1013,7 @@ class EventsStore:
         group_key: str,
         start_request: StartRequest,
         storm: StormPolicy,
+        max_attempts: int,
         now: str,
         now_epoch: float,
         actor: str,
@@ -969,52 +1033,42 @@ class EventsStore:
         ).scalar_one_or_none()
         if active is None:
             return None
-        spec = start_request.payload["run_spec"]
-        intent_id = str(spec["intent_id"])
-        if active.event_count >= storm.max_runs_per_group:
-            active.event_count += 1
-            active.updated_at = now
-            session.add(
-                self._envelope_row(
-                    envelope,
-                    status=EventStatus.GROUPED,
-                    policy_version=self.policy_engine.bundle.policy_version,
-                    now=now,
-                    group_id=active.group_id,
+        run_count = (
+            await session.scalar(
+                select(func.count(EventEnvelopeRow.event_id)).where(
+                    EventEnvelopeRow.instance_id == envelope.instance_id,
+                    EventEnvelopeRow.group_id == active.group_id,
+                    EventEnvelopeRow.status.in_(
+                        (
+                            EventStatus.ACCEPTED.value,
+                            EventStatus.DISPATCHED.value,
+                            EventStatus.DEAD_LETTERED.value,
+                        )
+                    ),
                 )
             )
-            await self._append_audit(
-                session,
-                instance_id=envelope.instance_id,
-                actor=actor,
-                connection_id=envelope.source.connection_id,
-                action="event.group",
-                target_id=envelope.event_id,
-                outcome="grouped",
-                reason_code="storm_grouped",
-                reason=f"grouped under primary event {active.primary_event_id}",
-                request_digest=envelope.payload_sha256,
-                occurred_at=now,
-            )
-            return AcceptResult(
-                disposition="grouped",
-                envelope=envelope,
-                intent_id=active.intent_id,
-                run_id=active.run_id,
-                group_id=active.group_id,
-                reason_code="storm_grouped",
-                reason_detail="event grouped under existing storm group",
-            )
-        existing_outbox = await self._outbox_by_intent(
-            session, envelope.instance_id, intent_id, str(spec["idempotency_key"])
+            or 0
         )
-        if existing_outbox is not None:
+        if run_count < storm.max_runs_per_group:
             active.event_count += 1
             active.updated_at = now
+            return await self._insert_accepted_in_tx(
+                session,
+                envelope,
+                start_request=start_request,
+                group_key=group_key,
+                storm=storm,
+                max_attempts=max_attempts,
+                now=now,
+                now_epoch=now_epoch,
+                actor=actor,
+                existing_group=active,
+            )
+        if active.event_count - run_count >= storm.max_grouped_events:
             session.add(
                 self._envelope_row(
                     envelope,
-                    status=EventStatus.GROUPED,
+                    status=EventStatus.QUEUED,
                     policy_version=self.policy_engine.bundle.policy_version,
                     now=now,
                     group_id=active.group_id,
@@ -1027,23 +1081,59 @@ class EventsStore:
                 connection_id=envelope.source.connection_id,
                 action="event.group",
                 target_id=envelope.event_id,
-                outcome="grouped",
-                reason_code="intent_already_queued",
-                reason="identical deterministic intent already has an outbox entry",
+                outcome="queued",
+                reason_code="storm_group_capacity_exceeded",
+                reason=(
+                    f"storm group {active.group_id} reached "
+                    f"max_grouped_events={storm.max_grouped_events}"
+                ),
                 request_digest=envelope.payload_sha256,
                 occurred_at=now,
             )
             return AcceptResult(
-                disposition="grouped",
+                disposition="queued",
                 envelope=envelope,
-                outbox_id=existing_outbox.outbox_id,
-                intent_id=existing_outbox.intent_id,
-                run_id=existing_outbox.run_id,
                 group_id=active.group_id,
-                reason_code="intent_already_queued",
-                reason_detail="deterministic intent already queued for dispatch",
+                reason_code="storm_group_capacity_exceeded",
+                reason_detail=(
+                    "storm group reached max_grouped_events ceiling; "
+                    "event retained for inspection"
+                ),
+                retryable=True,
             )
-        return None
+        active.event_count += 1
+        active.updated_at = now
+        session.add(
+            self._envelope_row(
+                envelope,
+                status=EventStatus.GROUPED,
+                policy_version=self.policy_engine.bundle.policy_version,
+                now=now,
+                group_id=active.group_id,
+            )
+        )
+        await self._append_audit(
+            session,
+            instance_id=envelope.instance_id,
+            actor=actor,
+            connection_id=envelope.source.connection_id,
+            action="event.group",
+            target_id=envelope.event_id,
+            outcome="grouped",
+            reason_code="storm_grouped",
+            reason=f"grouped under primary event {active.primary_event_id}",
+            request_digest=envelope.payload_sha256,
+            occurred_at=now,
+        )
+        return AcceptResult(
+            disposition="grouped",
+            envelope=envelope,
+            intent_id=active.intent_id,
+            run_id=active.run_id,
+            group_id=active.group_id,
+            reason_code="storm_grouped",
+            reason_detail="event grouped under existing storm group",
+        )
 
     async def _insert_accepted_in_tx(
         self,
@@ -1057,45 +1147,19 @@ class EventsStore:
         now: str,
         now_epoch: float,
         actor: str,
+        existing_group: EventStormGroupRow | None = None,
     ) -> AcceptResult:
         spec = start_request.payload["run_spec"]
         intent_id = str(spec["intent_id"])
         run_id = str(spec["run_id"])
-        existing_outbox = await self._outbox_by_intent(
-            session, envelope.instance_id, intent_id, str(spec["idempotency_key"])
-        )
-        if existing_outbox is not None:
-            session.add(
-                self._envelope_row(
-                    envelope,
-                    status=EventStatus.GROUPED,
-                    policy_version=self.policy_engine.bundle.policy_version,
-                    now=now,
-                )
-            )
-            await self._append_audit(
-                session,
-                instance_id=envelope.instance_id,
-                actor=actor,
-                connection_id=envelope.source.connection_id,
-                action="event.dedupe",
-                target_id=envelope.event_id,
-                outcome="duplicate",
-                reason_code="intent_already_queued",
-                reason="deterministic intent already has an outbox entry",
-                request_digest=envelope.payload_sha256,
-                occurred_at=now,
-            )
-            return AcceptResult(
-                disposition="duplicate",
-                envelope=envelope,
-                outbox_id=existing_outbox.outbox_id,
-                intent_id=existing_outbox.intent_id,
-                run_id=existing_outbox.run_id,
-                reason_code="intent_already_queued",
-                reason_detail="deterministic intent already queued",
-                dedupe_basis="intent_identity",
-            )
+        new_group_id: str | None = None
+        if existing_group is not None:
+            group_id = existing_group.group_id
+        elif group_key is not None and storm.enabled:
+            group_id = deterministic_id("storm", envelope.instance_id, group_key, now)
+            new_group_id = group_id
+        else:
+            group_id = None
 
         session.add(
             self._envelope_row(
@@ -1103,6 +1167,7 @@ class EventsStore:
                 status=EventStatus.ACCEPTED,
                 policy_version=self.policy_engine.bundle.policy_version,
                 now=now,
+                group_id=group_id,
             )
         )
         outbox_id = deterministic_id(
@@ -1126,16 +1191,14 @@ class EventsStore:
             )
         )
         await self._upsert_subject_revision(session, envelope, now=now)
-        if group_key is not None and storm.enabled:
+        if new_group_id is not None and group_key is not None:
             expires = to_utc_iso(
                 parse_iso(now) + timedelta(seconds=storm.window_seconds)
             )
             session.add(
                 EventStormGroupRow(
                     instance_id=envelope.instance_id,
-                    group_id=deterministic_id(
-                        "storm", envelope.instance_id, group_key, now
-                    ),
+                    group_id=new_group_id,
                     group_key=group_key,
                     source_connection=envelope.source.connection_id,
                     primary_event_id=envelope.event_id,
@@ -1167,6 +1230,7 @@ class EventsStore:
             outbox_id=outbox_id,
             intent_id=intent_id,
             run_id=run_id,
+            group_id=group_id,
             reason_code="accepted",
             reason_detail="event and outbox persisted transactionally",
         )

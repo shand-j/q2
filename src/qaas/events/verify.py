@@ -200,10 +200,41 @@ _CLOUDEVENTS_SCHEMA: dict[str, Any] = {
     },
 }
 
+_CHECK_RUN_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["action", "repository", "check_run"],
+    "properties": {
+        "action": {"type": "string", "minLength": 1, "maxLength": 64},
+        "repository": {
+            "type": "object",
+            "required": ["full_name"],
+            "properties": {
+                "full_name": {"type": "string", "minLength": 1, "maxLength": 512}
+            },
+        },
+        "check_run": {
+            "type": "object",
+            "required": ["id", "head_sha", "updated_at"],
+            "properties": {
+                "id": {"type": ["integer", "string"]},
+                "name": {"type": "string"},
+                "status": {"type": "string"},
+                "conclusion": {"type": ["string", "null"]},
+                "head_sha": {"type": "string", "pattern": "^[0-9a-fA-F]{7,64}$"},
+                "head_branch": {"type": "string"},
+                "pull_requests": {"type": "array"},
+                "created_at": {"type": "string"},
+                "updated_at": {"type": "string"},
+            },
+        },
+    },
+}
+
 _PROVIDER_SCHEMAS: dict[str, dict[str, Any]] = {
     "pull_request": _PULL_REQUEST_SCHEMA,
     "workflow_run": _WORKFLOW_RUN_SCHEMA,
-    "check_run": _WORKFLOW_RUN_SCHEMA,
+    "check_run": _CHECK_RUN_SCHEMA,
     "deployment": _DEPLOYMENT_SCHEMA,
     "deployment_status": _DEPLOYMENT_SCHEMA,
     "push": _PUSH_SCHEMA,

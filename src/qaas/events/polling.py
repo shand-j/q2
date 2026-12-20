@@ -79,6 +79,9 @@ class CheckpointedPoller:
     A crash at any point resumes the uncommitted ``in_flight`` suffix first;
     any record already persisted before the crash is suppressed by the store's
     delivery/content dedupe, so resumption has neither gaps nor duplicate runs.
+    If ingress rejects a record as ``rate_limited`` (``on_exceed="reject"``),
+    draining pauses before that record without advancing its offset or committing
+    ``next_cursor``; the next poll resumes the suffix once capacity refills.
     """
 
     def __init__(
@@ -122,6 +125,10 @@ class CheckpointedPoller:
                 checkpoint, _ = await self._drain_in_flight(
                     connection, checkpoint, summary
                 )
+                if checkpoint.in_flight is not None:
+                    summary.checkpoint_version = checkpoint.version
+                    summary.cursor = checkpoint.cursor
+                    return summary
 
             while summary.fetched_pages < max_pages:
                 page = await client.fetch_page(
@@ -160,7 +167,7 @@ class CheckpointedPoller:
                 checkpoint, _ = await self._drain_in_flight(
                     connection, checkpoint, summary
                 )
-                if not page.has_more:
+                if checkpoint.in_flight is not None or not page.has_more:
                     break
 
         summary.checkpoint_version = checkpoint.version
@@ -182,6 +189,8 @@ class CheckpointedPoller:
         for index in range(offset, len(raw_records)):
             record = PolledRecord.model_validate(raw_records[index])
             result = await self.ingest(connection, record)
+            if result.disposition == "rate_limited":
+                return checkpoint, drained
             summary.processed += 1
             drained += 1
             if result.disposition in ("accepted", "dispatched"):

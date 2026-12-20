@@ -299,7 +299,12 @@ class EventPolicyEngine:
         latest_rev = latest.revision.lower()
         if incoming_rev == latest_rev:
             return False
-        return parse_iso(envelope.observed_at) < parse_iso(latest.observed_at)
+        authoritative = envelope.normalized_intent.parameters.get(
+            "observed_at_authoritative", True
+        )
+        if authoritative is False:
+            return True
+        return parse_iso(envelope.observed_at) <= parse_iso(latest.observed_at)
 
     def _resolve_environment(
         self, envelope: EventEnvelope, mapping: ActionMapping

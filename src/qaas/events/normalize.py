@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from qaas.contracts.canonical import canonical_sha256, sha256_hex
 from qaas.contracts.common import (
@@ -21,8 +21,13 @@ from qaas.contracts.models import (
     EventVerification,
     NormalizedIntent,
 )
-from qaas.events.errors import EventMappingError
+from qaas.events.errors import (
+    EventAuthenticationError,
+    EventMappingError,
+    EventPayloadValidationError,
+)
 from qaas.events.providers import EventSourceConnection, ExtractedDelivery, ProviderKind
+from qaas.events.redaction import DEFAULT_REDACTOR
 from qaas.events.verify import parse_event_timestamp
 from qaas.orchestration.models import deterministic_id, to_utc_iso
 
@@ -36,6 +41,8 @@ class NormalizedEventData(ContractModel):
     repository_or_project: str = Field(min_length=1, max_length=512)
     subject: EventSubject = Field(default_factory=EventSubject)
     observed_at: UtcTimestamp
+    observed_at_authoritative: bool = True
+    clock_skew_clamped: bool = False
     failure_signature: str | None = Field(default=None, max_length=256)
     attributes: dict[str, str | int | float | bool | list[str] | None] = Field(
         default_factory=dict
@@ -87,11 +94,36 @@ def _optional_str(value: Any) -> str | None:
     return None
 
 
-def _observed_iso(value: Any, fallback: str) -> str:
+MAX_CLOCK_SKEW_SECONDS = 30.0
+
+
+def _observed_iso(value: Any, fallback: str) -> tuple[str, bool, bool]:
+    """Return ``(observed_at, authoritative, skew_clamped)`` with bounded skew."""
     raw = _optional_str(value)
     if raw is None:
-        return fallback
-    return to_utc_iso(parse_event_timestamp(raw))
+        return fallback, False, False
+    try:
+        observed_dt = parse_event_timestamp(raw)
+    except EventAuthenticationError as exc:
+        msg = "embedded event timestamp is malformed"
+        raise EventPayloadValidationError(msg) from exc
+    received_dt = parse_event_timestamp(fallback)
+    skew = (observed_dt - received_dt).total_seconds()
+    if skew > MAX_CLOCK_SKEW_SECONDS:
+        msg = "event observed_at exceeds permitted clock-skew tolerance"
+        raise EventPayloadValidationError(msg)
+    if skew > 0:
+        return fallback, True, True
+    return to_utc_iso(observed_dt), True, False
+
+
+def _observed_fields(value: Any, fallback: str) -> dict[str, Any]:
+    iso, authoritative, clamped = _observed_iso(value, fallback)
+    return {
+        "observed_at": iso,
+        "observed_at_authoritative": authoritative,
+        "clock_skew_clamped": clamped,
+    }
 
 
 def _pr_number_from_workflow_run(run: dict[str, Any]) -> int | None:
@@ -130,7 +162,9 @@ def normalize_github_event(
             event_type=f"pull_request.{action}",
             repository_or_project=repository,
             subject=EventSubject(revision=revision, pull_request=number),
-            observed_at=_observed_iso(pr.get("updated_at"), received_at),
+            **_observed_fields(
+                pr.get("updated_at") or pr.get("created_at"), received_at
+            ),
             attributes={"pull_request": number, "revision": revision},
         )
     if provider_event in ("workflow_run", "check_run"):
@@ -157,7 +191,7 @@ def normalize_github_event(
                 pipeline=pipeline,
                 pull_request=_pr_number_from_workflow_run(run),
             ),
-            observed_at=_observed_iso(run.get("updated_at"), received_at),
+            **_observed_fields(run.get("updated_at"), received_at),
             failure_signature=failure_signature,
             attributes={"pipeline": pipeline, "conclusion": conclusion},
         )
@@ -191,8 +225,11 @@ def normalize_github_event(
                 deployment=deployment_id,
                 environment=environment,
             ),
-            observed_at=_observed_iso(
-                status.get("updated_at") or dep.get("updated_at"), received_at
+            **_observed_fields(
+                status.get("updated_at")
+                or dep.get("updated_at")
+                or dep.get("created_at"),
+                received_at,
             ),
             failure_signature=failure_signature,
             attributes={"deployment": deployment_id, "environment": environment},
@@ -207,7 +244,7 @@ def normalize_github_event(
             event_type="push",
             repository_or_project=repository,
             subject=EventSubject(revision=revision),
-            observed_at=_observed_iso(head_commit.get("timestamp"), received_at),
+            **_observed_fields(head_commit.get("timestamp"), received_at),
             attributes={"revision": revision},
         )
     msg = f"unsupported GitHub event: {provider_event}"
@@ -223,7 +260,7 @@ def normalize_cdevents_event(
     cde_type = _require_str(payload.get("type"), "type")
     data = _require_mapping(payload.get("data"), "data")
     source = _require_str(payload.get("source"), "source")
-    observed_at = _observed_iso(
+    observed_fields = _observed_fields(
         payload.get("time") or data.get("timestamp"), received_at
     )
     repo = (
@@ -262,7 +299,7 @@ def normalize_cdevents_event(
             event_type="pull_request.opened",
             repository_or_project=repo,
             subject=subject,
-            observed_at=observed_at,
+            **observed_fields,
         )
     if cde_type == "dev.cdevents.scm.pull-request.updated.v1":
         return NormalizedEventData(
@@ -271,7 +308,7 @@ def normalize_cdevents_event(
             event_type="pull_request.synchronize",
             repository_or_project=repo,
             subject=subject,
-            observed_at=observed_at,
+            **observed_fields,
         )
     if cde_type == "dev.cdevents.scm.commit.pushed.v1":
         return NormalizedEventData(
@@ -280,7 +317,7 @@ def normalize_cdevents_event(
             event_type="push",
             repository_or_project=repo,
             subject=subject,
-            observed_at=observed_at,
+            **observed_fields,
         )
     if cde_type == "dev.cdevents.ci.pipeline-run.finished.v1":
         status = _optional_str(data.get("status")) or "success"
@@ -299,7 +336,7 @@ def normalize_cdevents_event(
             subject=EventSubject(
                 revision=revision, pipeline=pipeline, pull_request=pr_number
             ),
-            observed_at=observed_at,
+            **observed_fields,
             failure_signature=failure,
             attributes={"pipeline": pipeline, "status": status},
         )
@@ -329,7 +366,7 @@ def normalize_cdevents_event(
                 deployment=deployment_id,
                 environment=environment,
             ),
-            observed_at=observed_at,
+            **observed_fields,
             failure_signature=failure,
             attributes={"deployment": deployment_id, "environment": environment},
         )
@@ -350,7 +387,7 @@ def normalize_cdevents_event(
             event_type=f"incident.{state}",
             repository_or_project=repo,
             subject=EventSubject(revision=revision, incident=incident_id),
-            observed_at=observed_at,
+            **observed_fields,
             failure_signature=(
                 f"incident:{incident_id}" if state == "opened" else None
             ),
@@ -415,7 +452,7 @@ def normalize_generic_event(
         event_type=event_type,
         repository_or_project=repo,
         subject=subject,
-        observed_at=_observed_iso(
+        **_observed_fields(
             payload.get("observed_at") or payload.get("timestamp"), received_at
         ),
         failure_signature=failure_signature,
@@ -578,6 +615,9 @@ def build_event_envelope(
     derived from the dedupe key and normalized subject identity so retries,
     replays, and outbox reconciliation converge on the same factory identities.
     """
+    if provider_delivery_id is not None and len(provider_delivery_id) > 256:
+        msg = "provider_delivery_id exceeds maximum length of 256 characters"
+        raise EventPayloadValidationError(msg)
     dedupe_key = compute_content_dedupe_key(
         instance_id=connection.instance_id,
         connection_id=connection.connection_id,
@@ -597,13 +637,6 @@ def build_event_envelope(
         }
     )
     intent_id = deterministic_id("intent", connection.instance_id, action_identity)
-    verification = EventVerification(
-        status="verified",
-        method=verification_method,  # type: ignore[arg-type]
-        policy_version=policy_version,
-        signature=signature,
-        signed_at=signed_at,
-    )
     parameters: dict[str, str | int | float | bool | list[str] | None] = {
         "connection_id": connection.connection_id,
         "event_type": data.event_type,
@@ -611,35 +644,49 @@ def build_event_envelope(
         "provider_action": (
             provider_action if provider_action is not None else data.provider_action
         ),
+        "observed_at_authoritative": data.observed_at_authoritative,
+        "clock_skew_clamped": data.clock_skew_clamped,
         **(intent_parameters or {}),
     }
-    return EventEnvelope(
-        schema_version=CONTRACT_VERSION,
-        event_id=event_id,
-        instance_id=connection.instance_id,
-        source=EventSource(
-            kind=connection.kind,
-            connection_id=connection.connection_id,
-            repository_or_project=data.repository_or_project,
+    try:
+        verification = EventVerification(
+            status="verified",
+            method=verification_method,  # type: ignore[arg-type]
+            policy_version=policy_version,
+            signature=signature,
+            signed_at=signed_at,
+        )
+        return EventEnvelope(
+            schema_version=CONTRACT_VERSION,
+            event_id=event_id,
             instance_id=connection.instance_id,
-        ),
-        event_type=data.event_type,
-        provider_delivery_id=provider_delivery_id,
-        payload_sha256=payload_sha256,
-        observed_at=data.observed_at,
-        received_at=received_at,
-        subject=data.subject,
-        verification=verification,
-        payload_classification=payload_classification,
-        normalized_intent=NormalizedIntent(
-            intent_id=intent_id,
-            type=intent_type,
-            parameters=parameters,
-            requested_action=requested_action,
-        ),
-        dedupe_key=dedupe_key,
-        raw_payload_ref=None,
-    )
+            source=EventSource(
+                kind=connection.kind,
+                connection_id=connection.connection_id,
+                repository_or_project=data.repository_or_project,
+                instance_id=connection.instance_id,
+            ),
+            event_type=data.event_type,
+            provider_delivery_id=provider_delivery_id,
+            payload_sha256=payload_sha256,
+            observed_at=data.observed_at,
+            received_at=received_at,
+            subject=data.subject,
+            verification=verification,
+            payload_classification=payload_classification,
+            normalized_intent=NormalizedIntent(
+                intent_id=intent_id,
+                type=intent_type,
+                parameters=parameters,
+                requested_action=requested_action,
+            ),
+            dedupe_key=dedupe_key,
+            raw_payload_ref=None,
+        )
+    except ValidationError as exc:
+        detail = DEFAULT_REDACTOR.redact(str(exc))[:256]
+        msg = f"event envelope contract validation failed: {detail}"
+        raise EventPayloadValidationError(msg) from exc
 
 
 def canonical_payload_digest(payload: dict[str, Any]) -> str:

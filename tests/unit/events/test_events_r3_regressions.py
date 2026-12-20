@@ -35,9 +35,7 @@ class _FailOnceAfterStart:
         self.inner = inner
         self.calls = 0
 
-    async def start(
-        self, request: StartRequest, **kwargs: Any
-    ) -> OperationResult:
+    async def start(self, request: StartRequest, **kwargs: Any) -> OperationResult:
         self.calls += 1
         result = await self.inner.start(request, **kwargs)
         if self.calls == 1:
@@ -58,9 +56,7 @@ class _FlakyOrchestrator:
         self.message = message
         self.calls = 0
 
-    async def start(
-        self, request: StartRequest, **kwargs: Any
-    ) -> OperationResult:
+    async def start(self, request: StartRequest, **kwargs: Any) -> OperationResult:
         self.calls += 1
         if self.calls <= self.fail_times:
             raise RuntimeError(self.message)
@@ -128,7 +124,9 @@ def rig_caller() -> Any:
 
 @pytest.mark.at("AT-006-01")
 @pytest.mark.at("AT-006-05")
-async def test_secret_hygiene_schema_errors_audit_outbox_and_dlq(rig: GatewayRig) -> None:
+async def test_secret_hygiene_schema_errors_audit_outbox_and_dlq(
+    rig: GatewayRig,
+) -> None:
     db_password = "QaDbPassw0rd99"
     db_url = f"postgresql://qaas:{db_password}@postgres.internal:5432/qaas_app"
     leaky_action = f"{db_url} {GITHUB_SECRET} " + "x" * 80
@@ -167,7 +165,9 @@ async def test_secret_hygiene_schema_errors_audit_outbox_and_dlq(rig: GatewayRig
     from qaas.events.models import EventOutboxRow
 
     async with rig.session_factory() as session:
-        ob_row = await session.get(EventOutboxRow, (rig.instance_id, view.outbox.outbox_id))
+        ob_row = await session.get(
+            EventOutboxRow, (rig.instance_id, view.outbox.outbox_id)
+        )
         raw_error = ob_row.last_error_message or ""
 
     for secret in (db_password, GITHUB_SECRET, db_url):
@@ -226,9 +226,7 @@ async def test_clock_skew_and_malformed_embedded_timestamp_status(
     rig: GatewayRig,
 ) -> None:
     skewed = canonical_bytes(
-        pr_payload(
-            number=603, revision=REVISION_1, updated_at="2026-12-19T12:00:02Z"
-        )
+        pr_payload(number=603, revision=REVISION_1, updated_at="2026-12-19T12:00:02Z")
     )
     async with rig.client.__class__(
         transport=rig.client._transport,
@@ -253,9 +251,7 @@ async def test_clock_skew_and_malformed_embedded_timestamp_status(
     assert bad.json()["error"]["code"] == "event_payload_invalid"
 
     far_future = canonical_bytes(
-        pr_payload(
-            number=604, revision=REVISION_1, updated_at="2026-12-19T13:00:00Z"
-        )
+        pr_payload(number=604, revision=REVISION_1, updated_at="2026-12-19T13:00:00Z")
     )
     future = await rig.client.post(
         "/v1/events/webhooks/src-repo-alpha",
@@ -365,7 +361,7 @@ async def test_storm_max_runs_gt_one_same_tick_and_max_grouped_events(
     disps: list[str] = []
     for idx in range(7):
         body = canonical_bytes(
-            pr_payload(action="opened", number=500 + idx, revision=f"{idx+1:040x}")
+            pr_payload(action="opened", number=500 + idx, revision=f"{idx + 1:040x}")
         )
         resp = await rig.client.post(
             "/v1/events/webhooks/src-repo-alpha",
@@ -397,7 +393,9 @@ async def test_storm_max_runs_gt_one_same_tick_and_max_grouped_events(
 async def test_same_intent_mutation_dedupes_without_inflating_storm_count(
     rig: GatewayRig,
 ) -> None:
-    payload = pr_payload(number=604, revision=REVISION_1, updated_at="2026-12-19T11:50:00Z")
+    payload = pr_payload(
+        number=604, revision=REVISION_1, updated_at="2026-12-19T11:50:00Z"
+    )
     b1 = canonical_bytes(payload)
     r1 = await rig.client.post(
         "/v1/events/webhooks/src-repo-alpha",
@@ -406,7 +404,10 @@ async def test_same_intent_mutation_dedupes_without_inflating_storm_count(
     )
     assert r1.json()["disposition"] == "accepted"
     mutated = pr_payload(
-        number=604, revision=REVISION_1, updated_at="2026-12-19T11:51:00Z", title="edited"
+        number=604,
+        revision=REVISION_1,
+        updated_at="2026-12-19T11:51:00Z",
+        title="edited",
     )
     b2 = canonical_bytes(mutated)
     r2 = await rig.client.post(
@@ -447,7 +448,9 @@ class _TwoRecordClient:
 
 @pytest.mark.at("AT-006-06")
 @pytest.mark.parametrize("mode", ["reject", "queue", "group"])
-async def test_polling_rate_limit_modes_have_no_gaps(rig: GatewayRig, mode: str) -> None:
+async def test_polling_rate_limit_modes_have_no_gaps(
+    rig: GatewayRig, mode: str
+) -> None:
     rig.gateway.update_policy(
         rig.policy_bundle.model_copy(
             update={
@@ -558,16 +561,14 @@ async def test_concurrent_multistore_ingress_dispatch_replay_audit_serialized(
         clock=rig.clock,
     )
     bodies = [
-        canonical_bytes(pr_payload(number=700 + i, revision=f"{i+100:040x}"))
+        canonical_bytes(pr_payload(number=700 + i, revision=f"{i + 100:040x}"))
         for i in range(6)
     ]
 
     async def _send(svc: EventGatewayService, idx: int, body: bytes) -> Any:
         headers = [
             (k.lower().encode(), v.encode())
-            for k, v in github_headers(
-                "pull_request", f"r3-audit-{idx}", body
-            ).items()
+            for k, v in github_headers("pull_request", f"r3-audit-{idx}", body).items()
         ]
         received = False
 
@@ -611,21 +612,24 @@ async def test_concurrent_multistore_ingress_dispatch_replay_audit_serialized(
     for entry in audits:
         assert entry.previous_digest == previous
         previous = entry.record_digest
-        assert compute_event_audit_digest(
-            audit_id=entry.audit_id,
-            instance_id=entry.instance_id,
-            sequence=entry.sequence,
-            actor=entry.actor,
-            connection_id=entry.connection_id,
-            action=entry.action,
-            target_id=entry.target_id,
-            outcome=entry.outcome,
-            reason_code=entry.reason_code,
-            reason=entry.reason,
-            request_digest=entry.request_digest,
-            previous_digest=entry.previous_digest,
-            occurred_at=entry.occurred_at,
-        ) == entry.record_digest
+        assert (
+            compute_event_audit_digest(
+                audit_id=entry.audit_id,
+                instance_id=entry.instance_id,
+                sequence=entry.sequence,
+                actor=entry.actor,
+                connection_id=entry.connection_id,
+                action=entry.action,
+                target_id=entry.target_id,
+                outcome=entry.outcome,
+                reason_code=entry.reason_code,
+                reason=entry.reason,
+                request_digest=entry.request_digest,
+                previous_digest=entry.previous_digest,
+                occurred_at=entry.occurred_at,
+            )
+            == entry.record_digest
+        )
 
 
 @pytest.mark.at("AT-006-01")

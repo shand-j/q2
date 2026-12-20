@@ -135,9 +135,16 @@ Tables: `events_event_envelopes`, `events_outbox`, `events_dead_letters`,
   `failure_signature`, `repository` (default order), or opt-in `pull_request`.
   Revision and repository keys include `event_type` so distinct event types on
   one commit remain independent, and a new commit on an active PR is never
-  suppressed by an older commit's group. At most `max_runs_per_group` runs are
-  created per window; additional events reference `group_id` and remain readable
-  via `GET /v1/events?status=grouped` and `GET /v1/events/{event_id}`.
+  suppressed by an older commit's group. Up to `max_runs_per_group` distinct
+  intents are accepted as runs in the single active group row per window;
+  subsequent events are retained as `grouped` up to `max_grouped_events`, after
+  which further events are retained as `queued`
+  (`reason_code="storm_group_capacity_exceeded"`). Same-intent payload mutations
+  (same subject, revision, environment, and action) are deduplicated by intent
+  identity (`duplicate` / `intent_already_queued`) before storm-cap accounting
+  and never inflate `event_count`. Retained `grouped`/`queued` events reference
+  `group_id` and remain readable and replayable via `GET /v1/events` and
+  `GET /v1/events/{event_id}`; they are not auto-promoted after window expiry.
 - Outbox claiming is capped by `outbox_concurrency` and active lease count, and
   PRD-003 caps per-run shard concurrency at
   `execution_policy.quotas.max_concurrent_sandboxes`.
@@ -169,7 +176,12 @@ Tables: `events_event_envelopes`, `events_outbox`, `events_dead_letters`,
    before ingesting any record.
 4. Ingest each record via `EventGatewayService.ingest_polled_record` (ordinary
    `EventEnvelope` path with `provider_delivery_id = "poll:<conn>:<record_id>"`),
-   advancing `offset` after each durable commit.
+   advancing `offset` after each durable commit. If ingress returns
+   `rate_limited` (`on_exceed="reject"`, nothing persisted), draining pauses
+   before that record without advancing `offset` or committing `next_cursor`,
+   and the next `poll_once` resumes the in-flight suffix once capacity refills.
+   Under `on_exceed="queue"`/`"group"` the retained envelope is durable, so the
+   offset and cursor advance without gaps.
 5. Commit `cursor = next_cursor` and clear `in_flight` when the page completes.
 
 ## 8. Telemetry
