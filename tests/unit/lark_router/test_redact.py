@@ -197,6 +197,8 @@ def redos_alarm() -> Iterator[None]:
         + " in handler",
         "a_" * 1000 + "=",
         "a-" * 1000 + "=",
+        "a-" * 2000 + "=",
+        "\\" * 10000 + "x",
         "a" * 4000 + "=",
         "getUserAccountProfileSettings" * 120 + " done",
     ],
@@ -204,7 +206,7 @@ def redos_alarm() -> Iterator[None]:
 def test_redact_diagnostic_runs_in_linear_time(payload: str, redos_alarm: None) -> None:
     start = time.perf_counter()
     try:
-        out = redact_diagnostic(payload, max_length=5000)
+        out = redact_diagnostic(payload, max_length=len(payload) + 100)
     except _RedosTimeoutError:
         pytest.fail("redact_diagnostic exceeded 500 ms ReDoS guard")
     elapsed = time.perf_counter() - start
@@ -215,6 +217,84 @@ def test_redact_diagnostic_runs_in_linear_time(payload: str, redos_alarm: None) 
 @pytest.mark.parametrize("text", ["--=value", "___=value", "---=value", "-- --verbose"])
 def test_degenerate_non_secret_keys_preserved(text: str) -> None:
     assert redact_diagnostic(text, max_length=5000) == text
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["", "app_", "my-", "tenant_", "AWS_", "aws_", "client_", "user_", "v2_", "GH_"],
+)
+@pytest.mark.parametrize(
+    "noun",
+    [
+        "accessToken",
+        "clientSecret",
+        "privateKey",
+        "secretKey",
+        "signingKey",
+        "encryptionKey",
+        "accessKey",
+        "accessKeyId",
+        "access_key_id",
+        "secretAccessKey",
+        "sshKey",
+    ],
+)
+@pytest.mark.parametrize("fmt", ["{k}={c}", "{k} {c}"])
+def test_prefixed_camel_and_access_key_id_variants_redacted(
+    prefix: str, noun: str, fmt: str
+) -> None:
+    raw = "ctx " + fmt.format(k=prefix + noun, c=CANARY) + " end"
+    out = redact_diagnostic(raw, max_length=5000)
+    assert CANARY not in out, f"canary leaked for {prefix + noun!r} ({fmt!r})"
+    assert "<redacted>" in out
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "mysql://root:{c}@127.0.0.1:3306/q2",
+        "postgres://root:{c}@localhost:5432/db",
+        "https://root:{c}@example.com/path",
+        "mongodb://root:{c}@mongo:27017/admin",
+        "redis://:{c}@127.0.0.1:6379/0",
+        "rediss://:{c}@cache.internal:6380/0",
+        "https://:{c}@example.com/path",
+        '{{\\\\\\"app_secret\\\\\\": \\\\\\"{c}\\\\\\"}}',
+        '{{\\"outer\\": \\"{{\\\\\\"app_secret\\\\\\": \\\\\\"{c}\\\\\\"}}\\"}}',
+        '{{"app_secret": "prefix\\\\\\"{c}"}}',
+        '{{{{\\\\\\\\"app_secret\\\\\\\\": \\\\\\\\"{c}\\\\\\\\}}}}',
+    ],
+)
+def test_r3_url_userinfo_and_multi_escape_json_redacted(template: str) -> None:
+    raw = f"LOG {template.format(c=CANARY)} END"
+    out = redact_diagnostic(raw, max_length=5000)
+    assert CANARY not in out, f"canary leaked for {template!r}: {out!r}"
+    assert "<redacted>" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "well-known=1 my_monkey=1 my_hockey=1 my_turnkey=1 state-of-the-art=fast",
+        "postgres://db.internal:5432/q2",
+        "redis://127.0.0.1:6379/0",
+        "mysql://root@127.0.0.1:3306/q2",
+        "https://example.com/path",
+    ],
+)
+def test_r3_non_secret_neighbors_and_passwordless_urls_preserved(text: str) -> None:
+    assert redact_diagnostic(text, max_length=5000) == text
+
+
+def test_absolute_paths_still_redacted_alongside_urls() -> None:
+    out = redact_diagnostic(
+        f"reading /root/.kimi-code/config.toml and mysql://root:{CANARY}@localhost/db",
+        max_length=5000,
+    )
+    assert "/root" not in out
+    assert CANARY not in out
+    assert "<path>" in out
+    assert "mysql://root:<redacted>@localhost/db" in out
 
 
 def test_bounds_length() -> None:
