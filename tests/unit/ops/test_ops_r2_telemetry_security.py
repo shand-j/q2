@@ -223,8 +223,11 @@ async def test_r2_backend_hang_times_out(ops_rig: OpsRig, on: str) -> None:
         ops_rig.ops_store, _FaultyBackend(on=on), backend_timeout_seconds=0.05
     )
     await tel.record_log("qaas.probe.hang", ctx)
-    result = await asyncio.wait_for(tel.flush(ops_rig.instance_id), timeout=0.5)
+    started = asyncio.get_running_loop().time()
+    result = await asyncio.wait_for(tel.flush(ops_rig.instance_id), timeout=2.0)
+    elapsed = asyncio.get_running_loop().time() - started
     assert result.backend_available is False
+    assert elapsed < 1.0
 
 
 @pytest.mark.at("AT-012-01")

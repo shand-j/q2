@@ -99,7 +99,7 @@ zero uncovered terminal runs or model calls.
    assigned, durable per-instance sequences (`ops_telemetry_state`), so clean
    flush + restart never reuses exported sequence numbers.
 2. `flush()` and `inspect_run()` bound every backend call (`health`, `export`,
-   `query`) with `asyncio.wait_for` (default `0.25s`) and contain all
+   `query`) with `asyncio.wait_for` (default `0.1s`) and contain all
    `Exception`s, returning `backend_available=False` and retaining envelopes
    without raising into run, runbook, or evidence paths.
 3. Bounded outbox evictions increment durable `dropped_pending` (reported in

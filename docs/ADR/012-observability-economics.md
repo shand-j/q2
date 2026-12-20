@@ -95,7 +95,7 @@ eviction increments durable `dropped_pending` (reported by `flush().dropped`)
 and emits a `TelemetryGapRecord` (`subject_kind="telemetry_outbox"`).
 
 `flush()` and `inspect_run()` wrap **all** backend calls (`health()`, `export()`,
-`query()`) in `asyncio.wait_for` (`backend_timeout_seconds`, default `0.25s`)
+`query()`) in `asyncio.wait_for` (`backend_timeout_seconds`, default `0.1s`)
 and broad `except Exception` containment (preserving `CancelledError`), so SDK
 errors (`httpx`, gRPC, `RuntimeError`) and hung backends never escape into run,
 runbook, or evidence paths.
