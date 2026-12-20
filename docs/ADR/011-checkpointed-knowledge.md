@@ -111,18 +111,29 @@ verified until a steward reviews the new candidate (`INV-012`).
 `evaluate_connector_health` / `collect_ingestion_health` classify every
 configured connector as `healthy`, `partial` (interrupted in-flight page or
 rejected records), `failed`, `stale` (checkpoint age exceeds
-`stale_after_seconds`), or `never_run`.
+`stale_after_seconds`), or `never_run`. A successful empty-source poll also
+persists `last_success_at` and transitions the connector to `healthy`, and
+`repo://` object URIs are checked against `allowed_repositories` for every
+connector kind (even when `allowed_path_globs` is empty).
 
 ### 3. Pre-persistence data minimization (`FR-007-02`)
 
-`DataMinimizer` runs before persistence and context assembly:
+`DataMinimizer` runs before persistence and context assembly, including direct
+`KnowledgeStore.write_record` and `KnowledgeStore.write_observation` calls:
 
 - Allowlist mode retains only approved aggregate fields, sanitized exemplars
   (bounded by `max_exemplars`), and credential-free source links; redact mode
   strips sensitive keys recursively while preserving non-sensitive fields.
 - Reuses centralized secret detection/redaction (`qaas.contracts.redaction`,
-  `GatewayRedactor`) plus PII patterns (email, SSN, phone, IPv4, JWT, Luhn-valid
-  payment cards), URL userinfo/query-token scrubbing, and pseudonymized user IDs.
+  `GatewayRedactor`) plus Stripe `sk_live_`/`sk_test_`/`rk_live_` keys, JWTs,
+  `key=value` credentials, complete or truncated/unterminated PEM blocks,
+  zero-width-normalized emails, SSNs, phones, IPv4s, and Luhn-valid cards.
+- Scrubs URL userinfo (including `@` in passwords), sensitive query parameters,
+  and `#access_token=...`/`#token=...` fragments on approved links and embedded
+  URLs in free text, nested dicts, and lists; malformed URLs (e.g. invalid IPv6
+  brackets) are redacted safely rather than raising `ValueError`.
+- Pseudonymizes `user_id`/`customer_id`/`account_id`/`actor_id` (including
+  `*_user_id` suffixes) in both modes and inside nested structures.
 - Handles non-finite floats and deep nesting without crashing digest computation.
 - Emits `RejectedRecordReport` entries containing only `record_key_digest`,
   `payload_sha256`, redacted field paths (`[SENSITIVE_KEY]` for credential
@@ -145,18 +156,36 @@ rejected records), `failed`, `stale` (checkpoint age exceeds
   prior version `superseded` and `is_current=False`), elevate confidence, change
   retention, mark disputed/expired, and resolve contradictions.
 
-Because at most one `verified` version exists per `(instance_id, knowledge_id)`
-after any steward write, current trusted retrieval resolves the latest verified
-rule while `explain_historical_bundle` resolves every pinned version of an old
-ContextBundle (including its original text, provenance, and `superseded_by`).
+Every steward verification/promotion/correction supersedes **all** prior
+versions of that `(instance_id, knowledge_id)` (worker revisions supersede only
+prior unverified candidates, keeping the last verified rule active until steward
+review), and retrieval additionally filters out any verified version that has a
+newer verified version. Current trusted retrieval therefore resolves exactly one
+latest verified rule, while `explain_historical_bundle` resolves every pinned
+version of an old ContextBundle (including its original text, provenance, and
+`superseded_by`).
+
+Unprivileged callers cannot mutate verified rules via relationships: direct
+`add_link(contradicts)` on a verified rule fails closed with `403`, and inline
+candidate `contradicts` links are recorded as unendorsed proposals
+(`steward_endorsed=False`) that neither mutate nor downgrade verified rules until
+a steward reviews them. RBAC is enforced before idempotent replay lookup,
+`viewer` receives `403` on all write endpoints, `row.document` is synchronized
+with `verification_state` on every transition, and audit `MAX(sequence)+1`
+allocation is serialized via an in-process write lock plus PostgreSQL
+`pg_advisory_xact_lock(hashtext(:iid))`.
 
 ### 5. Metadata-first retrieval and optional hybrid route (`FR-007-06..08`)
 
 `KnowledgeRetriever.retrieve` applies all metadata filters in SQL *before*
 ranking: instance, verification states, `valid_from <= as_of < valid_to`
 (numeric epoch columns), classification ceiling, repository (column, object URI,
-or provenance), source revision (revision, object/content digest, or provenance
-`source_version`), environment, task, and task tags.
+or provenance), single or multi `(repository, revision)` sets, environment, task,
+and task tags. User-supplied `LIKE` patterns escape `%`, `_`, and `\` with
+`ESCAPE '\'`, and the SQLite `LIKE` fallback scores whole tokens rather than
+substrings. `ContextAssembler` applies the exact same filter predicate
+(`record_matches_filter`) to `pinned_refs`, excluding out-of-scope pins with
+explicit `pinned_record_filtered:<reason>` omissions.
 
 - **PostgreSQL:** `to_tsvector('english', title || ' ' || content_text) @@
   plainto_tsquery('english', query)` ranked by `ts_rank_cd`.
@@ -182,9 +211,11 @@ or provenance), source revision (revision, object/content digest, or provenance
    (supplied by the caller for reproducible runs, else from the injected clock).
 2. Retrieves verified records first, then explicitly requested uncertain
    candidates/disputed records (`include_uncertain=True`).
-3. Downgrades any record involved in an unresolved `contradicts` edge to
-   `uncertain` and emits `ContextContradiction` entries with exact
-   `<knowledge_id>@<version>` refs.
+3. Scopes open contradictions to records relevant to the task/repository/selected
+   context, downgrades records involved in steward-endorsed unresolved
+   contradictions to `uncertain`, and emits `ContextContradiction` entries with
+   exact `<knowledge_id>@<version>` refs (labeling unendorsed candidate proposals
+   as awaiting steward review without downgrading verified rules).
 4. Labels trusted facts strictly: `verified` + `curated`/`episodic` + valid at
    `as_of` + not contradicted (`NFR-007-02`). `consultancy_heuristic` and
    unverified/disputed records are always `uncertain`. Repository-ingested text
@@ -206,12 +237,14 @@ or provenance), source revision (revision, object/content digest, or provenance
 
 `KnowledgeExporter` / `KnowledgeRestorer` implement `q2-knowledge-export/1`
 directory exports confined under `QAAS_EXPORT_ROOT` (reusing PRD-005's confined
-path resolver; fail-closed if unset, on traversal, or on symlinks). The manifest
-pins per-file SHA-256, byte size, and row counts plus an overall
-`manifest_sha256`. Referenced native `EvidenceBundle`s are exported and restored
-through PRD-005 `EvidenceExporter` / `EvidenceRestorer` under `evidence/`.
-Restores verify all digests and instance binding *before* writing, reject
-cross-engagement restores with `403`, insert in FK-safe order, and are
+path resolver; fail-closed if unset, on traversal, or on symlinks), including
+`source_dedupe.json` so unchanged source re-indexing after restore creates zero
+duplicate versions. The manifest pins per-file SHA-256, byte size, and row
+counts plus an overall `manifest_sha256`. Referenced native `EvidenceBundle`s are
+exported and restored through PRD-005 `EvidenceExporter` / `EvidenceRestorer`
+under `evidence/`. Restores verify all digests and validate every row's
+`instance_id` across all sections *before* writing, reject cross-engagement rows
+and restores with `403` (full rollback), insert in FK-safe order, and are
 idempotent while rejecting conflicting rows.
 
 ### 8. Telemetry
@@ -228,8 +261,8 @@ ContextBundle digest/token size, and authorization denials.
 
 - All 11 FRs, both NFRs, and all seven acceptance scenarios (`AT-007-01..07`)
   pass offline against real Alembic `0005_knowledge`-migrated, FK-enabled SQLite
-  with all three sidecars attached (`docs/release/at-007-report.json`: 36 test
-  cases, 7/7 AT IDs passed, 0 failed, 0 skipped).
+  with all three sidecars attached (`docs/release/at-007-report.json`: 44 AT
+  cases, 7/7 AT IDs passed, 0 failed, 0 skipped; 56 tests in `tests/unit/knowledge`).
 - Zero new runtime dependencies, zero external model/vector calls, and zero
   edits to `contracts/**`, `pyproject.toml`, or other PRDs' source packages.
 - Live M2 Railway qualification against managed PostgreSQL (including `tsvector`

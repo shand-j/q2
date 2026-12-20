@@ -87,7 +87,9 @@ connectors require non-empty `allowed_path_globs`.
 
 `health()` / `collect_ingestion_health(...)` return `ConnectorHealth` with
 `status` in `healthy | partial | failed | stale | never_run`, checkpoint version,
-in-flight offset, rejected count, lag, and checkpoint age.
+in-flight offset, rejected count, lag, and checkpoint age. A successful
+empty-source poll persists `last_success_at` and reports `healthy`; `repo://`
+object URIs are validated against `allowed_repositories` on all connector kinds.
 
 ## 4. Data minimization (`FR-007-02`, `AT-007-02`)
 
@@ -95,12 +97,17 @@ in-flight offset, rejected count, lag, and checkpoint age.
 
 - **Allowlist (default for observability):** keeps only
   `allowed_aggregate_fields`, `allowed_exemplar_fields` (capped at
-  `max_exemplars`), and `allowed_link_fields`.
+  `max_exemplars`), and `allowed_link_fields`. Direct `write_record` and
+  `write_observation` calls also pass through `DataMinimizer`.
 - **Credential & PII stripping:** sensitive keys (`is_sensitive_key`),
-  `password`/`token`/`authorization`/`cookie`/`headers`, email, SSN, phone,
-  IPv4, JWT, Luhn-valid cards, URL userinfo, and token query parameters are
-  removed or replaced with `[REDACTED]`; `user_id`/`customer_id`/`account_id`
-  are pseudonymized as `pseudonym:sha256:<16 hex>`.
+  `password`/`token`/`authorization`/`cookie`/`headers`, `key=value` secrets,
+  Stripe keys (`sk_live_`/`sk_test_`/`rk_live_`), complete or truncated PEM
+  blocks, zero-width-normalized email, SSN, phone, IPv4, JWT, Luhn-valid cards,
+  URL userinfo (including `@`), sensitive query params, and URL fragments
+  (`#access_token=...`) are removed or replaced with `[REDACTED]` on approved
+  links and embedded URLs; malformed URLs are redacted without raising.
+  `user_id`/`customer_id`/`account_id`/`actor_id` (and `*_user_id`) are
+  pseudonymized as `pseudonym:sha256:<16 hex>` in both modes and nested objects.
 - **Safe rejection reports:** `RejectedRecordReport` stores `record_key_digest`,
   `payload_sha256`, `reason_code`, category-level `reason_detail`, and sanitized
   `field_paths` (`[SENSITIVE_KEY]` for credential keys). Payloads with no
@@ -114,16 +121,20 @@ in-flight offset, rejected count, lag, and checkpoint age.
 | Write `candidate` (`unverified`, confidence `<= 0.5`, bounded retention) | Allow | Allow |
 | Write immutable `ObservationCreate` | Allow | Allow |
 | Write `curated` / `episodic` / `consultancy_heuristic` | `403` | Allow |
-| Verify / promote candidate to `curated` or `episodic` | `403` | Allow (new version) |
-| Correct verified rule (supersede prior version) | `403` | Allow |
+| Verify / promote candidate to `curated` or `episodic` | `403` | Allow (new version; supersedes all prior versions) |
+| Correct verified rule (supersede all prior versions) | `403` | Allow |
 | Elevate confidence or change retention | `403` | Allow (new version, audited) |
-| Resolve `contradicts` edge | `403` | Allow (note required) |
+| Dispute verified rule via `add_link(contradicts)` / resolve | `403` | Allow (note required to resolve) |
+| Propose candidate `contradicts` edge (`steward_endorsed=False`) | Allow (never mutates/downgrades verified rules) | Allow |
 | Mark `disputed` / `expired`, cross-record `supersedes` | `403` | Allow |
 | Author `steward_authored` instructions | `403` | Allow |
 | Export / restore | `403` (except consultant export) | Allow |
 
-Every write appends a hash-chained `knowledge_stewardship_audit` row in the same
-transaction. Cross-instance callers fail closed with `403` on all operations.
+RBAC is enforced before idempotent replay lookup, and `row.document` stays in
+sync with `verification_state` on every transition. Every write appends a
+hash-chained `knowledge_stewardship_audit` row in the same serialized transaction
+(in-process write lock + PG `pg_advisory_xact_lock(hashtext(:iid))`).
+Cross-instance callers fail closed with `403` on all operations.
 
 ## 6. Retrieval and hybrid embeddings (`FR-007-06..08`)
 
@@ -132,9 +143,14 @@ transaction. Cross-instance callers fail closed with `403` on all operations.
 - `verification_states` (default `(verified,)`), `valid_from <= as_of` and
   (`valid_to IS NULL OR valid_to > as_of`), `max_classification`.
 - `repository` (column, `repo://` URI, or provenance `source`), `source_revision`
-  (column, object/content digest, or provenance `source_version`).
+  (column, object/content digest, or provenance `source_version`), and
+  `repository_revisions` (full set for multi-revision requests). SQL `LIKE`
+  patterns escape `%`, `_`, and `\` with `ESCAPE '\'`, and at most the latest
+  verified version per `knowledge_id` is returned unless history is requested.
 - `environment` (exact or global `NULL`), `task_id` (exact or global `NULL`),
-  `task_tags` (subset), `exclude_refs`.
+  `task_tags` (subset), `exclude_refs`. `pinned_refs` are checked with the same
+  `record_matches_filter` predicate and omitted as
+  `pinned_record_filtered:<reason>` on any mismatch.
 
 Ranking combines:
 
@@ -161,8 +177,9 @@ Ranking combines:
 - **Instructions:** `trusted_instructions` contains only `trusted` entries with
   `instruction_trust == steward_authored`. Connector-ingested repository files
   (including `AGENTS.md` or prompt-injection text) are always `untrusted_data`.
-- **Contradictions:** open `contradicts` edges touching selected records emit
-  `ContextContradiction(record_refs=["<id>@<ver>", ...], summary=...)`.
+- **Contradictions:** open `contradicts` edges scoped to the task/repository or
+  selected records emit `ContextContradiction(record_refs=["<id>@<ver>", ...])`;
+  only steward-endorsed open disputes downgrade verified rules to `uncertain`.
 - **Ingestion health:** non-healthy required/configured connectors emit
   `OmittedContext(scope="connector:<id>", reason="ingestion_<status>:<detail>")`
   and appear in `AssembledContext.ingestion_health`.
@@ -183,12 +200,14 @@ Ranking combines:
 `KnowledgeExporter.export_directory(caller, instance_id, destination)` writes
 `q2-knowledge-export/1` under `QAAS_EXPORT_ROOT` (`manifest.json`, `records.json`,
 `links.json`, `observations.json`, `checkpoints.json`, `rejections.json`,
-`bundles.json`, `embeddings.json`, `audit.json`, and optional `evidence/`).
-`KnowledgeRestorer.restore_directory(caller, source)` requires
-`knowledge_steward`/`client_owner`, verifies `manifest_sha256` and every section
-SHA-256/size/count before writing, rejects cross-instance exports (`403`),
-restores native evidence via PRD-005 `EvidenceRestorer`, and inserts
-idempotently in FK-safe order while rejecting conflicting rows.
+`bundles.json`, `embeddings.json`, `audit.json`, `source_dedupe.json`, and
+optional `evidence/`). `KnowledgeRestorer.restore_directory(caller, source)`
+requires `knowledge_steward`/`client_owner`, verifies `manifest_sha256` and every
+section SHA-256/size/count before writing, validates every row's `instance_id`
+across all sections (`403` + full rollback on any foreign row), rejects
+cross-instance exports (`403`), restores native evidence via PRD-005
+`EvidenceRestorer`, and inserts idempotently in FK-safe order (preserving source
+dedupe continuity) while rejecting conflicting rows.
 
 ## 9. Telemetry and acceptance evidence
 
@@ -199,9 +218,9 @@ idempotently in FK-safe order while rejecting conflicting rows.
   `duplicate_suppressions`, `rejected_payloads`, `candidate_aging`,
   `stale_selections`, `context_size`, `authorization_denials`.
 - **Acceptance evidence:** `docs/release/at-007-report.json` covers
-  `AT-007-01..07` (36 cases, 7/7 AT IDs passed, 0 failed, 0 skipped) on real
-  Alembic `0005_knowledge`-migrated FK-enabled SQLite with `.evidence`, `.events`,
-  and `.knowledge` sidecars attached.
+  `AT-007-01..07` (44 AT cases, 7/7 AT IDs passed, 0 failed, 0 skipped; 56 tests
+  in `tests/unit/knowledge`) on real Alembic `0005_knowledge`-migrated FK-enabled
+  SQLite with `.evidence`, `.events`, and `.knowledge` sidecars attached.
 - **Open holds for issue #8:** live M2 Railway qualification on managed
   PostgreSQL (FTS and optional `pgvector`) and independent QA/security review
   remain required before issue #8 can close.
