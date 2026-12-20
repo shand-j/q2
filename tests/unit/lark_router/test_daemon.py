@@ -290,9 +290,7 @@ def test_kimi_exit_1_classification_controls_dispatcher_retry_budget(
     def _run_with_stderr(stderr: str) -> Any:
         return patch(
             "qaas.lark_router.correspondent.subprocess.run",
-            return_value=subprocess.CompletedProcess(
-                [], 1, stdout="", stderr=stderr
-            ),
+            return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=stderr),
         )
 
     transient_state = RouterState(
@@ -305,9 +303,7 @@ def test_kimi_exit_1_classification_controls_dispatcher_retry_budget(
             )
         },
     )
-    transient_corr = KimiCorrespondent(
-        limited, isolation_probe=lambda _s: (True, "ok")
-    )
+    transient_corr = KimiCorrespondent(limited, isolation_probe=lambda _s: (True, "ok"))
     dispatcher, store, _ = _make_dispatcher(
         limited, config, correspondent=transient_corr, state=transient_state
     )
@@ -328,9 +324,7 @@ def test_kimi_exit_1_classification_controls_dispatcher_retry_budget(
             )
         },
     )
-    permanent_corr = KimiCorrespondent(
-        limited, isolation_probe=lambda _s: (True, "ok")
-    )
+    permanent_corr = KimiCorrespondent(limited, isolation_probe=lambda _s: (True, "ok"))
     dispatcher, store, _ = _make_dispatcher(
         limited, config, correspondent=permanent_corr, state=permanent_state
     )

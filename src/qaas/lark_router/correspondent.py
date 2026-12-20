@@ -96,6 +96,45 @@ sys.exit(0)
 """
 
 
+_PERMANENT_EXIT_CODES = frozenset({2, 64, 126, 127})
+_PERMANENT_STDERR_RE = re.compile(
+    r"(?i)\bunknown\s+(?:option|argument|flag|command)\b"
+    r"|\bunrecognized\s+arguments?\b"
+    r"|\binvalid\s+(?:option|argument|flag|choice|usage)\b"
+    r"|\busage:\s*\S"
+    r"|\bmissing\s+(?:required\s+)?(?:argument|option|parameter)\b"
+    r"|\bexpected\s+one\s+argument\b"
+    r"|\bcommander\.unknownoption\b"
+    r"|\beinval\b|\benoent\b|\beacces\b|\bpermission\s+denied\b"
+)
+_TRANSIENT_STDERR_RE = re.compile(
+    r"(?i)\bauth(?:entication|orization)?[\s_-]*"
+    r"(?:not[\s_-]*ready|temporarily\s+unavailable|unavailable|pending|initializing)\b"
+    r"|\bnot\s+authenticated\b|\bauthentication\s+(?:failed|error|required)\b"
+    r"|\bunauthorized\b|\binvalid\s+grant\b|\btoken\s+expired\b|\b401\b"
+    r"|\bconnection\s+(?:reset|refused|aborted|closed)\b"
+    r"|\beconnreset\b|\beconnrefused\b|\beconnaborted\b|\betimedout\b"
+    r"|\beai_again\b|\benotfound\b|\bepipe\b|\bsocket\s+hang\s+up\b"
+    r"|\bbroken\s+pipe\b|\bnetwork\s+(?:error|is\s+unreachable|unreachable)\b"
+    r"|\b429\b|\btoo\s+many\s+requests\b|\brate[\s_-]*limit(?:ed|ing)?\b"
+    r"|\boverloaded\b|\bcapacity\b"
+    r"|\b500\b|\b502\b|\b503\b|\b504\b|\binternal\s+server\s+error\b"
+    r"|\bbad\s+gateway\b|\bservice\s+unavailable\b|\bgateway\s+timeout\b"
+    r"|\beagain\b|\bresource\s+temporarily\s+unavailable\b"
+    r"|\btemporarily\s+unavailable\b|\btry\s+again\b|\btimeout\b|\btimed\s+out\b"
+)
+
+
+def _is_transient_kimi_failure(returncode: int, stderr: str) -> bool:
+    if returncode in _PERMANENT_EXIT_CODES:
+        return False
+    if _PERMANENT_STDERR_RE.search(stderr):
+        return False
+    if _TRANSIENT_STDERR_RE.search(stderr):
+        return True
+    return returncode == 1
+
+
 class KimiCorrespondentError(Exception):
     """Raised when a Kimi correspondent invocation fails."""
 
@@ -450,7 +489,10 @@ class KimiCorrespondent:
                 redact_diagnostic(proc.stderr),
             )
             msg = f"Kimi exited {proc.returncode}"
-            raise KimiCorrespondentError(msg, transient=proc.returncode != 2)
+            raise KimiCorrespondentError(
+                msg,
+                transient=_is_transient_kimi_failure(proc.returncode, proc.stderr),
+            )
 
         events: list[dict[str, Any]] = []
         for line in proc.stdout.splitlines():
