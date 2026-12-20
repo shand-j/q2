@@ -1,0 +1,1322 @@
+"""Transactional SQLAlchemy 2.0 async store for PRD-007 knowledge and stewardship."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from pydantic import Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from qaas.contracts.canonical import canonical_json, canonical_sha256, sha256_digest
+from qaas.contracts.common import (
+    ContractModel,
+    DataClassification,
+    Identifier,
+    JsonInt,
+    SemVer,
+    Sha256Digest,
+    UtcTimestamp,
+    parse_utc_timestamp,
+)
+from qaas.contracts.models import ContextBundle, KnowledgeRecord
+from qaas.knowledge.errors import (
+    CrossInstanceKnowledgeError,
+    KnowledgeConflictError,
+    KnowledgeImmutableError,
+    KnowledgeNotFoundError,
+    KnowledgeValidationError,
+)
+from qaas.knowledge.models import (
+    ContradictionStatus,
+    IngestionHealthStatus,
+    InstructionTrust,
+    KnowledgeCheckpointRow,
+    KnowledgeContextBundleRow,
+    KnowledgeEmbeddingRow,
+    KnowledgeLinkRow,
+    KnowledgeObservationRow,
+    KnowledgeRecordRow,
+    KnowledgeRejectedRecordRow,
+    KnowledgeSourceDedupeRow,
+    KnowledgeStewardshipAuditRow,
+    RelationshipType,
+    VerificationState,
+)
+from qaas.knowledge.stewardship import (
+    authorize_record_write,
+    primary_role,
+    require_exporter,
+    require_read,
+    require_steward,
+)
+from qaas.knowledge.telemetry import KnowledgeTelemetry
+from qaas.orchestration.api import CallerContext
+from qaas.orchestration.models import Clock, SystemClock, deterministic_id
+
+
+class RecordContent(ContractModel):
+    """Minimized content and retrieval metadata stored alongside a record version."""
+
+    content_text: str = Field(min_length=1)
+    title: str = Field(default="", max_length=512)
+    source_connector_id: str | None = Field(default=None, min_length=1, max_length=128)
+    record_key: str | None = Field(default=None, min_length=1, max_length=512)
+    source_object_uri: str | None = Field(default=None, min_length=1)
+    source_object_digest: Sha256Digest | None = None
+    source_object_media_type: str | None = Field(
+        default=None, min_length=1, max_length=128
+    )
+    repository: str | None = Field(default=None, min_length=1, max_length=512)
+    revision: str | None = Field(default=None, min_length=1, max_length=64)
+    environment: str | None = Field(default=None, min_length=1, max_length=64)
+    task_id: Identifier | None = None
+    task_tags: tuple[str, ...] = ()
+    instruction_trust: InstructionTrust = InstructionTrust.UNTRUSTED_DATA
+
+
+class StoredKnowledgeRecord(ContractModel):
+    """One persisted ``KnowledgeRecord`` version with its minimized content."""
+
+    record: KnowledgeRecord
+    content: RecordContent
+    content_sha256: Sha256Digest
+    is_current: bool
+    created_by: str
+    created_by_role: str
+    created_at: UtcTimestamp
+
+    @property
+    def ref(self) -> str:
+        """Return the canonical ``<knowledge_id>@<version>`` reference."""
+        return f"{self.record.knowledge_id}@{self.record.version}"
+
+    @property
+    def citation(self) -> str:
+        """Return a compact human-readable provenance citation."""
+        first = self.record.provenance[0]
+        return (
+            f"{self.ref} ({first.source}@{first.source_version}, "
+            f"connector {first.connector_version})"
+        )
+
+
+class WriteResult(ContractModel):
+    """Outcome of an authorized record write."""
+
+    stored: StoredKnowledgeRecord
+    action: str
+    superseded_previous: bool
+    audit_reasons: tuple[str, ...] = ()
+    idempotent_replay: bool = False
+
+
+class ObservationCreate(ContractModel):
+    """Immutable observation submitted by an agent, worker, or steward."""
+
+    observation_id: Identifier | None = None
+    run_id: Identifier | None = None
+    evidence_id: Identifier | None = None
+    knowledge_id: Identifier | None = None
+    source: str = Field(min_length=1, max_length=512)
+    source_version: str = Field(min_length=1, max_length=256)
+    connector_version: SemVer
+    summary: str = Field(min_length=1)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    classification: DataClassification = DataClassification.INTERNAL
+    observed_at: UtcTimestamp | None = None
+
+
+class StoredObservation(ContractModel):
+    """Persisted immutable observation."""
+
+    instance_id: Identifier
+    observation_id: Identifier
+    run_id: str | None
+    evidence_id: str | None
+    knowledge_id: str | None
+    source: str
+    source_version: str
+    connector_version: SemVer
+    summary: str
+    payload: dict[str, Any]
+    payload_sha256: Sha256Digest
+    classification: DataClassification
+    observed_by: str
+    observed_by_role: str
+    observed_at: UtcTimestamp
+    created_at: UtcTimestamp
+
+
+class KnowledgeRef(ContractModel):
+    """Exact versioned pointer to a knowledge record."""
+
+    knowledge_id: Identifier
+    version: JsonInt = Field(ge=1)
+
+
+class LinkView(ContractModel):
+    """Typed relationship between two records with contradiction resolution state."""
+
+    instance_id: Identifier
+    src: KnowledgeRef
+    relationship: RelationshipType
+    dst_knowledge_id: Identifier
+    dst_version: int | None
+    resolution_status: ContradictionStatus
+    resolved_by: str | None
+    resolved_at: UtcTimestamp | None
+    resolution_note: str | None
+    created_by: str
+    created_at: UtcTimestamp
+
+
+class KnowledgeCheckpoint(ContractModel):
+    """Durable connector checkpoint with optimistic concurrency version."""
+
+    instance_id: Identifier
+    connector_id: str = Field(min_length=1, max_length=128)
+    connector_kind: str = Field(min_length=1, max_length=32)
+    connector_version: SemVer
+    cursor: str | None = None
+    high_watermark: str | None = None
+    in_flight: dict[str, Any] | None = None
+    version: JsonInt = Field(default=0, ge=0)
+    status: IngestionHealthStatus = IngestionHealthStatus.NEVER_RUN
+    last_error_code: str | None = None
+    last_error_detail: str | None = None
+    last_run_rejected: JsonInt = Field(default=0, ge=0)
+    last_started_at: UtcTimestamp | None = None
+    last_committed_at: UtcTimestamp | None = None
+    last_success_at: UtcTimestamp | None = None
+    stale_after_seconds: float = Field(default=3600.0, gt=0.0)
+    updated_at: UtcTimestamp | None = None
+
+
+class RejectedRecordReport(ContractModel):
+    """Safe rejected-record report containing no raw personal data or secrets."""
+
+    rejection_id: Identifier
+    instance_id: Identifier
+    connector_id: str | None = None
+    source: str = Field(min_length=1, max_length=512)
+    source_version: str | None = Field(default=None, max_length=256)
+    record_key_digest: Sha256Digest
+    reason_code: str = Field(min_length=1, max_length=128)
+    reason_detail: str = Field(min_length=1)
+    field_paths: tuple[str, ...] = ()
+    policy_version: SemVer
+    payload_sha256: Sha256Digest
+    created_at: UtcTimestamp
+
+
+class AuditEntry(ContractModel):
+    """One hash-chained stewardship audit entry."""
+
+    instance_id: Identifier
+    sequence: JsonInt = Field(ge=1)
+    audit_id: Identifier
+    actor: str
+    actor_role: str
+    action: str
+    target_type: str
+    target_id: str
+    target_version: int | None
+    outcome: str
+    reason: str
+    previous_digest: Sha256Digest | None
+    record_digest: Sha256Digest
+    occurred_at: UtcTimestamp
+
+
+class StoredContextBundle(ContractModel):
+    """Persisted immutable ContextBundle with its minimized entries and health."""
+
+    bundle: ContextBundle
+    entries: tuple[dict[str, Any], ...]
+    health_snapshot: tuple[dict[str, Any], ...]
+
+
+class KnowledgeStore:
+    """Async SQLAlchemy 2.0 store enforcing instance scope and stewardship RBAC."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        clock: Clock | None = None,
+        telemetry: KnowledgeTelemetry | None = None,
+    ) -> None:
+        """Bind the store to an ``AsyncSession`` factory, clock, and telemetry."""
+        self.session_factory = session_factory
+        self.clock = clock or SystemClock()
+        self.telemetry = telemetry or KnowledgeTelemetry.noop()
+
+    async def write_record(
+        self, caller: CallerContext, record: KnowledgeRecord, *, content: RecordContent
+    ) -> WriteResult:
+        """Persist a new record version under fail-closed stewardship RBAC.
+
+        Record insertion, supersession of the prior version, typed links, source
+        content dedupe key, and the hash-chained audit entry commit atomically.
+        """
+        if record.instance_id != caller.instance_id:
+            raise CrossInstanceKnowledgeError()
+        if content.instruction_trust == InstructionTrust.STEWARD_AUTHORED and (
+            primary_role(caller) not in ("knowledge_steward", "client_owner")
+        ):
+            raise KnowledgeValidationError(
+                "only stewards may author trusted instruction content"
+            )
+        content_sha256 = sha256_digest(content.content_text)
+        now = self.clock.now_iso()
+        async with self.session_factory() as session, session.begin():
+            latest_row = await self._latest_row(
+                session, record.instance_id, record.knowledge_id, lock=True
+            )
+            existing = _row_to_contract(latest_row) if latest_row is not None else None
+            if existing is not None and record.version == existing.version:
+                same_version = await self._load_row(
+                    session,
+                    record.instance_id,
+                    record.knowledge_id,
+                    record.version,
+                )
+                assert same_version is not None
+                if (
+                    canonical_json(
+                        _row_to_contract(same_version).model_dump(mode="json")
+                    )
+                    == canonical_json(record.model_dump(mode="json"))
+                    and same_version.content_sha256 == content_sha256
+                ):
+                    return WriteResult(
+                        stored=_row_to_stored(same_version),
+                        action="idempotent_replay",
+                        superseded_previous=False,
+                        idempotent_replay=True,
+                    )
+                msg = f"conflicting write to {record.knowledge_id}@{record.version}"
+                raise KnowledgeConflictError(msg)
+
+            decision = authorize_record_write(
+                caller,
+                record,
+                existing=existing,
+                instruction_trust=content.instruction_trust,
+            )
+            if record.version > 1 and latest_row is None:
+                msg = f"cannot append version to missing record {record.knowledge_id}"
+                raise KnowledgeNotFoundError(msg)
+
+            if record.supersedes is not None:
+                target = await self._load_row(
+                    session,
+                    record.instance_id,
+                    record.supersedes.knowledge_id,
+                    record.supersedes.version,
+                )
+                if target is None:
+                    msg = (
+                        "supersedes target not found: "
+                        f"{record.supersedes.knowledge_id}@{record.supersedes.version}"
+                    )
+                    raise KnowledgeNotFoundError(msg)
+                target.verification_state = VerificationState.SUPERSEDED.value
+                target.is_current = False
+
+            superseded_previous = False
+            if latest_row is not None:
+                if decision.supersede_previous:
+                    latest_row.verification_state = VerificationState.SUPERSEDED.value
+                    latest_doc = dict(latest_row.document)
+                    latest_doc["verification_state"] = (
+                        VerificationState.SUPERSEDED.value
+                    )
+                    latest_row.document = latest_doc
+                    superseded_previous = True
+                latest_row.is_current = False
+
+            row = KnowledgeRecordRow(
+                instance_id=record.instance_id,
+                knowledge_id=record.knowledge_id,
+                version=record.version,
+                record_group=record.record_group,
+                knowledge_kind=record.knowledge_kind,
+                verification_state=record.verification_state,
+                document=record.model_dump(mode="json"),
+                provenance=[p.model_dump(mode="json") for p in record.provenance],
+                observed_at=record.observed_at,
+                observed_at_ts=parse_utc_timestamp(record.observed_at).timestamp(),
+                valid_from=record.valid_from,
+                valid_from_ts=parse_utc_timestamp(record.valid_from).timestamp(),
+                valid_to=record.valid_to,
+                valid_to_ts=(
+                    parse_utc_timestamp(record.valid_to).timestamp()
+                    if record.valid_to
+                    else None
+                ),
+                confidence=record.confidence,
+                owner=record.owner,
+                classification=record.classification,
+                retention=record.retention,
+                content_ref=record.content_ref,
+                title=content.title,
+                content_text=content.content_text,
+                content_sha256=content_sha256,
+                source_connector_id=content.source_connector_id,
+                record_key=content.record_key,
+                source_object_uri=content.source_object_uri,
+                source_object_digest=content.source_object_digest,
+                source_object_media_type=content.source_object_media_type,
+                repository=content.repository,
+                revision=content.revision,
+                environment=content.environment,
+                task_id=content.task_id,
+                task_tags=list(content.task_tags),
+                instruction_trust=content.instruction_trust.value,
+                supersedes_knowledge_id=(
+                    record.supersedes.knowledge_id if record.supersedes else None
+                ),
+                supersedes_version=(
+                    record.supersedes.version if record.supersedes else None
+                ),
+                is_current=True,
+                created_by=caller.subject,
+                created_by_role=primary_role(caller),
+                created_at=now,
+            )
+            session.add(row)
+            for link in record.links:
+                session.add(
+                    KnowledgeLinkRow(
+                        instance_id=record.instance_id,
+                        src_knowledge_id=record.knowledge_id,
+                        src_version=record.version,
+                        relationship=link.relationship,
+                        dst_knowledge_id=link.knowledge_id,
+                        dst_version=None,
+                        resolution_status=(
+                            ContradictionStatus.OPEN.value
+                            if link.relationship == RelationshipType.CONTRADICTS.value
+                            else ContradictionStatus.RESOLVED.value
+                        ),
+                        created_by=caller.subject,
+                        created_at=now,
+                    )
+                )
+            if record.supersedes is not None and not any(
+                link.relationship == RelationshipType.SUPERSEDES.value
+                and link.knowledge_id == record.supersedes.knowledge_id
+                for link in record.links
+            ):
+                session.add(
+                    KnowledgeLinkRow(
+                        instance_id=record.instance_id,
+                        src_knowledge_id=record.knowledge_id,
+                        src_version=record.version,
+                        relationship=RelationshipType.SUPERSEDES.value,
+                        dst_knowledge_id=record.supersedes.knowledge_id,
+                        dst_version=record.supersedes.version,
+                        resolution_status=ContradictionStatus.RESOLVED.value,
+                        created_by=caller.subject,
+                        created_at=now,
+                    )
+                )
+            if content.source_connector_id and content.record_key:
+                session.add(
+                    KnowledgeSourceDedupeRow(
+                        instance_id=record.instance_id,
+                        connector_id=content.source_connector_id,
+                        record_key_digest=sha256_digest(content.record_key),
+                        content_sha256=content_sha256,
+                        knowledge_id=record.knowledge_id,
+                        version=record.version,
+                        source_version=record.provenance[0].source_version,
+                        created_at=now,
+                    )
+                )
+            await session.flush()
+            await self._append_audit(
+                session,
+                caller=caller,
+                action=decision.action,
+                target_type="knowledge_record",
+                target_id=record.knowledge_id,
+                target_version=record.version,
+                reason=",".join(decision.audit_reasons) or "authorized_write",
+                occurred_at=now,
+            )
+            return WriteResult(
+                stored=_row_to_stored(row),
+                action=decision.action,
+                superseded_previous=superseded_previous,
+                audit_reasons=decision.audit_reasons,
+            )
+
+    async def get_record(
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        knowledge_id: str,
+        version: int | None = None,
+    ) -> StoredKnowledgeRecord | None:
+        """Load an exact version, or the latest version when ``version`` is None."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            if version is None:
+                row = await self._latest_row(session, instance_id, knowledge_id)
+            else:
+                row = await self._load_row(session, instance_id, knowledge_id, version)
+            return _row_to_stored(row) if row is not None else None
+
+    async def list_versions(
+        self, caller: CallerContext, instance_id: str, knowledge_id: str
+    ) -> list[StoredKnowledgeRecord]:
+        """Return every preserved version of ``knowledge_id`` in ascending order."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(KnowledgeRecordRow)
+                    .where(
+                        KnowledgeRecordRow.instance_id == instance_id,
+                        KnowledgeRecordRow.knowledge_id == knowledge_id,
+                    )
+                    .order_by(KnowledgeRecordRow.version)
+                )
+            ).all()
+            return [_row_to_stored(row) for row in rows]
+
+    async def find_source_dedupe(
+        self,
+        instance_id: str,
+        connector_id: str,
+        record_key: str,
+        content_sha256: str,
+    ) -> StoredKnowledgeRecord | None:
+        """Return the already-persisted record for unchanged connector content."""
+        async with self.session_factory() as session:
+            dedupe = await session.get(
+                KnowledgeSourceDedupeRow,
+                (instance_id, connector_id, sha256_digest(record_key), content_sha256),
+            )
+            if dedupe is None:
+                return None
+            row = await self._load_row(
+                session, instance_id, dedupe.knowledge_id, dedupe.version
+            )
+            return _row_to_stored(row) if row is not None else None
+
+    async def latest_connector_record(
+        self, instance_id: str, connector_id: str, record_key: str
+    ) -> StoredKnowledgeRecord | None:
+        """Return the latest record version previously written by ``connector_id``."""
+        async with self.session_factory() as session:
+            row = await session.scalar(
+                select(KnowledgeRecordRow)
+                .where(
+                    KnowledgeRecordRow.instance_id == instance_id,
+                    KnowledgeRecordRow.source_connector_id == connector_id,
+                    KnowledgeRecordRow.record_key == record_key,
+                )
+                .order_by(KnowledgeRecordRow.version.desc())
+                .limit(1)
+            )
+            return _row_to_stored(row) if row is not None else None
+
+    async def add_link(
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        *,
+        src: KnowledgeRef,
+        relationship: RelationshipType,
+        dst_knowledge_id: str,
+        dst_version: int | None = None,
+    ) -> LinkView:
+        """Create a typed relationship; ``contradicts`` opens an unresolved dispute."""
+        require_read(caller, instance_id)
+        if primary_role(caller) not in (
+            "agent",
+            "ingestion_worker",
+            "knowledge_ingester",
+            "consultant",
+            "human_reviewer",
+            "consultant_launcher",
+            "knowledge_steward",
+            "client_owner",
+        ):
+            raise KnowledgeValidationError("caller cannot create knowledge links")
+        now = self.clock.now_iso()
+        async with self.session_factory() as session, session.begin():
+            src_row = await self._load_row(
+                session, instance_id, src.knowledge_id, src.version
+            )
+            if src_row is None:
+                raise KnowledgeNotFoundError("source knowledge record not found")
+            dst_row = await self._latest_row(session, instance_id, dst_knowledge_id)
+            if dst_row is None:
+                raise KnowledgeNotFoundError("target knowledge record not found")
+            if dst_version is not None and dst_version != dst_row.version:
+                pinned = await self._load_row(
+                    session, instance_id, dst_knowledge_id, dst_version
+                )
+                if pinned is None:
+                    raise KnowledgeNotFoundError("pinned target version not found")
+            status = (
+                ContradictionStatus.OPEN
+                if relationship == RelationshipType.CONTRADICTS
+                else ContradictionStatus.RESOLVED
+            )
+            existing = await session.get(
+                KnowledgeLinkRow,
+                (
+                    instance_id,
+                    src.knowledge_id,
+                    src.version,
+                    relationship.value,
+                    dst_knowledge_id,
+                ),
+            )
+            if existing is None:
+                row = KnowledgeLinkRow(
+                    instance_id=instance_id,
+                    src_knowledge_id=src.knowledge_id,
+                    src_version=src.version,
+                    relationship=relationship.value,
+                    dst_knowledge_id=dst_knowledge_id,
+                    dst_version=dst_version,
+                    resolution_status=status.value,
+                    created_by=caller.subject,
+                    created_at=now,
+                )
+                session.add(row)
+                await session.flush()
+                if relationship == RelationshipType.CONTRADICTS:
+                    if src_row.verification_state == VerificationState.VERIFIED.value:
+                        src_row.verification_state = VerificationState.DISPUTED.value
+                    if dst_row.verification_state == VerificationState.VERIFIED.value:
+                        dst_row.verification_state = VerificationState.DISPUTED.value
+                await self._append_audit(
+                    session,
+                    caller=caller,
+                    action=f"link_{relationship.value}",
+                    target_type="knowledge_record",
+                    target_id=src.knowledge_id,
+                    target_version=src.version,
+                    reason=f"{relationship.value}:{dst_knowledge_id}",
+                    occurred_at=now,
+                )
+                return _row_to_link(row)
+            return _row_to_link(existing)
+
+    async def resolve_contradiction(
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        *,
+        src: KnowledgeRef,
+        dst_knowledge_id: str,
+        note: str,
+    ) -> LinkView:
+        """Resolve an open contradiction (steward or client owner only)."""
+        require_steward(caller, instance_id, "resolve_contradiction")
+        if not note.strip():
+            raise KnowledgeValidationError("contradiction resolution note is required")
+        now = self.clock.now_iso()
+        async with self.session_factory() as session, session.begin():
+            row = await session.get(
+                KnowledgeLinkRow,
+                (
+                    instance_id,
+                    src.knowledge_id,
+                    src.version,
+                    RelationshipType.CONTRADICTS.value,
+                    dst_knowledge_id,
+                ),
+            )
+            if row is None:
+                raise KnowledgeNotFoundError("contradiction link not found")
+            row.resolution_status = ContradictionStatus.RESOLVED.value
+            row.resolved_by = caller.subject
+            row.resolved_at = now
+            row.resolution_note = note.strip()
+            for kid, ver in (
+                (src.knowledge_id, src.version),
+                (dst_knowledge_id, row.dst_version),
+            ):
+                if ver is None:
+                    target = await self._latest_row(session, instance_id, kid)
+                else:
+                    target = await self._load_row(session, instance_id, kid, ver)
+                if target is not None and target.verification_state == (
+                    VerificationState.DISPUTED.value
+                ):
+                    remaining = await session.scalar(
+                        select(func.count(KnowledgeLinkRow.src_knowledge_id)).where(
+                            KnowledgeLinkRow.instance_id == instance_id,
+                            KnowledgeLinkRow.relationship
+                            == RelationshipType.CONTRADICTS.value,
+                            KnowledgeLinkRow.resolution_status
+                            == ContradictionStatus.OPEN.value,
+                            or_(
+                                KnowledgeLinkRow.src_knowledge_id == kid,
+                                KnowledgeLinkRow.dst_knowledge_id == kid,
+                            ),
+                        )
+                    )
+                    if not remaining:
+                        target.verification_state = VerificationState.VERIFIED.value
+            await self._append_audit(
+                session,
+                caller=caller,
+                action="resolve_contradiction",
+                target_type="knowledge_record",
+                target_id=src.knowledge_id,
+                target_version=src.version,
+                reason=note.strip()[:256],
+                occurred_at=now,
+            )
+            return _row_to_link(row)
+
+    async def list_open_contradictions(
+        self,
+        instance_id: str,
+        refs: set[tuple[str, int]] | None = None,
+    ) -> list[LinkView]:
+        """Return unresolved contradictions touching any of ``refs`` (or all)."""
+        async with self.session_factory() as session:
+            stmt = select(KnowledgeLinkRow).where(
+                KnowledgeLinkRow.instance_id == instance_id,
+                KnowledgeLinkRow.relationship == RelationshipType.CONTRADICTS.value,
+                KnowledgeLinkRow.resolution_status == ContradictionStatus.OPEN.value,
+            )
+            rows = (await session.scalars(stmt)).all()
+            views = [_row_to_link(row) for row in rows]
+            if refs is None:
+                return views
+            return [
+                view
+                for view in views
+                if (view.src.knowledge_id, view.src.version) in refs
+                or (
+                    view.dst_version is not None
+                    and (view.dst_knowledge_id, view.dst_version) in refs
+                )
+                or (
+                    view.dst_version is None
+                    and any(kid == view.dst_knowledge_id for kid, _ in refs)
+                )
+            ]
+
+    async def write_observation(
+        self, caller: CallerContext, obs: ObservationCreate
+    ) -> StoredObservation:
+        """Append an immutable observation; identical replay is idempotent."""
+        require_read(caller, obs_payload_instance(caller))
+        payload_sha256 = canonical_sha256(obs.payload)
+        now = self.clock.now_iso()
+        observed_at = obs.observed_at or now
+        obs_id = obs.observation_id or deterministic_id(
+            "qaas-observation-v1",
+            caller.instance_id,
+            obs.source,
+            obs.source_version,
+            payload_sha256,
+        )
+        async with self.session_factory() as session, session.begin():
+            existing = await session.get(
+                KnowledgeObservationRow, (caller.instance_id, obs_id)
+            )
+            if existing is not None:
+                if existing.payload_sha256 != payload_sha256:
+                    raise KnowledgeConflictError(
+                        "observation_id reused with different payload"
+                    )
+                return _row_to_observation(existing)
+            row = KnowledgeObservationRow(
+                instance_id=caller.instance_id,
+                observation_id=obs_id,
+                run_id=obs.run_id,
+                evidence_id=obs.evidence_id,
+                knowledge_id=obs.knowledge_id,
+                source=obs.source,
+                source_version=obs.source_version,
+                connector_version=obs.connector_version,
+                summary=obs.summary,
+                payload=obs.payload,
+                payload_sha256=payload_sha256,
+                classification=obs.classification,
+                observed_by=caller.subject,
+                observed_by_role=primary_role(caller),
+                observed_at=observed_at,
+                created_at=now,
+            )
+            session.add(row)
+            await self._append_audit(
+                session,
+                caller=caller,
+                action="write_observation",
+                target_type="observation",
+                target_id=obs_id,
+                target_version=None,
+                reason=obs.source,
+                occurred_at=now,
+            )
+            return _row_to_observation(row)
+
+    async def update_observation(self, *_args: Any, **_kwargs: Any) -> None:
+        """Observations are immutable; all mutation attempts fail closed."""
+        raise KnowledgeImmutableError("observations are append-only and immutable")
+
+    async def get_observation(
+        self, caller: CallerContext, instance_id: str, observation_id: str
+    ) -> StoredObservation | None:
+        """Load an immutable observation scoped to ``instance_id``."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            row = await session.get(
+                KnowledgeObservationRow, (instance_id, observation_id)
+            )
+            return _row_to_observation(row) if row is not None else None
+
+    async def list_observations(
+        self, caller: CallerContext, instance_id: str
+    ) -> list[StoredObservation]:
+        """List immutable observations for an instance in creation order."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(KnowledgeObservationRow)
+                    .where(KnowledgeObservationRow.instance_id == instance_id)
+                    .order_by(
+                        KnowledgeObservationRow.created_at,
+                        KnowledgeObservationRow.observation_id,
+                    )
+                )
+            ).all()
+            return [_row_to_observation(row) for row in rows]
+
+    async def get_checkpoint(
+        self, instance_id: str, connector_id: str
+    ) -> KnowledgeCheckpoint | None:
+        """Load a connector checkpoint by ``(instance_id, connector_id)``."""
+        async with self.session_factory() as session:
+            row = await session.get(KnowledgeCheckpointRow, (instance_id, connector_id))
+            return _row_to_checkpoint(row) if row is not None else None
+
+    async def list_checkpoints(self, instance_id: str) -> list[KnowledgeCheckpoint]:
+        """List all connector checkpoints for an instance."""
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(KnowledgeCheckpointRow)
+                    .where(KnowledgeCheckpointRow.instance_id == instance_id)
+                    .order_by(KnowledgeCheckpointRow.connector_id)
+                )
+            ).all()
+            return [_row_to_checkpoint(row) for row in rows]
+
+    async def save_checkpoint(
+        self, checkpoint: KnowledgeCheckpoint, *, expected_version: int | None
+    ) -> KnowledgeCheckpoint:
+        """Insert or optimistically update a connector checkpoint."""
+        now = self.clock.now_iso()
+        async with self.session_factory() as session, session.begin():
+            row = await session.get(
+                KnowledgeCheckpointRow,
+                (checkpoint.instance_id, checkpoint.connector_id),
+            )
+            if row is None:
+                if expected_version not in (None, 0):
+                    raise KnowledgeConflictError(
+                        "checkpoint does not exist",
+                        code="checkpoint_version_conflict",
+                    )
+                row = KnowledgeCheckpointRow(
+                    instance_id=checkpoint.instance_id,
+                    connector_id=checkpoint.connector_id,
+                    connector_kind=checkpoint.connector_kind,
+                    connector_version=checkpoint.connector_version,
+                    cursor=checkpoint.cursor,
+                    high_watermark=checkpoint.high_watermark,
+                    in_flight=checkpoint.in_flight,
+                    version=1,
+                    status=checkpoint.status.value,
+                    last_error_code=checkpoint.last_error_code,
+                    last_error_detail=checkpoint.last_error_detail,
+                    last_run_rejected=checkpoint.last_run_rejected,
+                    last_started_at=checkpoint.last_started_at,
+                    last_committed_at=checkpoint.last_committed_at,
+                    last_success_at=checkpoint.last_success_at,
+                    stale_after_seconds=checkpoint.stale_after_seconds,
+                    updated_at=now,
+                )
+                session.add(row)
+                await session.flush()
+                return _row_to_checkpoint(row)
+            if expected_version is None or row.version != expected_version:
+                raise KnowledgeConflictError(
+                    f"checkpoint version mismatch: expected {expected_version}, "
+                    f"found {row.version}",
+                    code="checkpoint_version_conflict",
+                )
+            row.connector_kind = checkpoint.connector_kind
+            row.connector_version = checkpoint.connector_version
+            row.cursor = checkpoint.cursor
+            row.high_watermark = checkpoint.high_watermark
+            row.in_flight = checkpoint.in_flight
+            row.version += 1
+            row.status = checkpoint.status.value
+            row.last_error_code = checkpoint.last_error_code
+            row.last_error_detail = checkpoint.last_error_detail
+            row.last_run_rejected = checkpoint.last_run_rejected
+            row.last_started_at = checkpoint.last_started_at
+            row.last_committed_at = checkpoint.last_committed_at
+            row.last_success_at = checkpoint.last_success_at
+            row.stale_after_seconds = checkpoint.stale_after_seconds
+            row.updated_at = now
+            await session.flush()
+            return _row_to_checkpoint(row)
+
+    async def record_rejection(self, report: RejectedRecordReport) -> None:
+        """Persist a safe rejected-record report idempotently."""
+        async with self.session_factory() as session, session.begin():
+            existing = await session.get(
+                KnowledgeRejectedRecordRow,
+                (report.instance_id, report.rejection_id),
+            )
+            if existing is not None:
+                return
+            session.add(
+                KnowledgeRejectedRecordRow(
+                    instance_id=report.instance_id,
+                    rejection_id=report.rejection_id,
+                    connector_id=report.connector_id,
+                    source=report.source,
+                    source_version=report.source_version,
+                    record_key_digest=report.record_key_digest,
+                    reason_code=report.reason_code,
+                    reason_detail=report.reason_detail,
+                    field_paths=list(report.field_paths),
+                    policy_version=report.policy_version,
+                    payload_sha256=report.payload_sha256,
+                    created_at=report.created_at,
+                )
+            )
+
+    async def list_rejections(
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        *,
+        connector_id: str | None = None,
+    ) -> list[RejectedRecordReport]:
+        """List safe rejected-record reports for an instance or connector."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            stmt = select(KnowledgeRejectedRecordRow).where(
+                KnowledgeRejectedRecordRow.instance_id == instance_id
+            )
+            if connector_id is not None:
+                stmt = stmt.where(
+                    KnowledgeRejectedRecordRow.connector_id == connector_id
+                )
+            rows = (
+                await session.scalars(
+                    stmt.order_by(
+                        KnowledgeRejectedRecordRow.created_at,
+                        KnowledgeRejectedRecordRow.rejection_id,
+                    )
+                )
+            ).all()
+            return [_row_to_rejection(row) for row in rows]
+
+    async def save_context_bundle(
+        self,
+        bundle: ContextBundle,
+        *,
+        entries: Sequence[Mapping[str, Any]],
+        health_snapshot: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Persist an immutable ContextBundle idempotently by ``context_id``."""
+        async with self.session_factory() as session, session.begin():
+            existing = await session.get(
+                KnowledgeContextBundleRow, (bundle.instance_id, bundle.context_id)
+            )
+            if existing is not None:
+                if existing.bundle_sha256 != bundle.bundle_sha256:
+                    raise KnowledgeConflictError(
+                        "context_id already bound to a different bundle digest"
+                    )
+                return
+            session.add(
+                KnowledgeContextBundleRow(
+                    instance_id=bundle.instance_id,
+                    context_id=bundle.context_id,
+                    task_id=bundle.task_id,
+                    bundle_sha256=bundle.bundle_sha256,
+                    document=bundle.model_dump(mode="json"),
+                    entries=[dict(e) for e in entries],
+                    health_snapshot=[dict(h) for h in health_snapshot],
+                    created_at=bundle.created_at,
+                )
+            )
+
+    async def get_context_bundle(
+        self, caller: CallerContext, instance_id: str, context_id: str
+    ) -> StoredContextBundle | None:
+        """Load a historical ContextBundle by ``context_id`` for audit review."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            row = await session.get(
+                KnowledgeContextBundleRow, (instance_id, context_id)
+            )
+            return _row_to_bundle(row) if row is not None else None
+
+    async def list_context_bundles(
+        self, caller: CallerContext, instance_id: str
+    ) -> list[StoredContextBundle]:
+        """List historical ContextBundles for an instance."""
+        require_exporter(caller, instance_id)
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(KnowledgeContextBundleRow)
+                    .where(KnowledgeContextBundleRow.instance_id == instance_id)
+                    .order_by(KnowledgeContextBundleRow.created_at)
+                )
+            ).all()
+            return [_row_to_bundle(row) for row in rows]
+
+    async def save_embedding(
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        ref: KnowledgeRef,
+        *,
+        route_id: str,
+        index_version: str,
+        vector: Sequence[float],
+        content_sha256: str,
+    ) -> None:
+        """Store an embedding vector with approved route and index-version lineage."""
+        require_steward(caller, instance_id, "save_embedding")
+        if not vector:
+            raise KnowledgeValidationError("embedding vector must not be empty")
+        now = self.clock.now_iso()
+        async with self.session_factory() as session, session.begin():
+            row = await session.get(
+                KnowledgeRecordRow,
+                (instance_id, ref.knowledge_id, ref.version),
+            )
+            if row is None:
+                raise KnowledgeNotFoundError("record for embedding not found")
+            existing = await session.get(
+                KnowledgeEmbeddingRow,
+                (instance_id, ref.knowledge_id, ref.version, route_id, index_version),
+            )
+            if existing is not None:
+                if list(vector) != list(existing.vector):
+                    raise KnowledgeConflictError(
+                        "conflicting embedding for index version"
+                    )
+                return
+            session.add(
+                KnowledgeEmbeddingRow(
+                    instance_id=instance_id,
+                    knowledge_id=ref.knowledge_id,
+                    version=ref.version,
+                    route_id=route_id,
+                    index_version=index_version,
+                    dimensions=len(vector),
+                    vector=[float(v) for v in vector],
+                    content_sha256=content_sha256,
+                    created_at=now,
+                )
+            )
+
+    async def list_embeddings(
+        self, instance_id: str, *, route_id: str, index_version: str
+    ) -> dict[tuple[str, int], list[float]]:
+        """Load stored embeddings for ``(route_id, index_version)`` keyed by record."""
+        async with self.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(KnowledgeEmbeddingRow).where(
+                        KnowledgeEmbeddingRow.instance_id == instance_id,
+                        KnowledgeEmbeddingRow.route_id == route_id,
+                        KnowledgeEmbeddingRow.index_version == index_version,
+                    )
+                )
+            ).all()
+            return {(r.knowledge_id, r.version): list(r.vector) for r in rows}
+
+    async def list_audit(
+        self,
+        caller: CallerContext,
+        instance_id: str,
+        *,
+        target_id: str | None = None,
+    ) -> list[AuditEntry]:
+        """Return the hash-chained stewardship audit log for an instance."""
+        require_read(caller, instance_id)
+        async with self.session_factory() as session:
+            stmt = select(KnowledgeStewardshipAuditRow).where(
+                KnowledgeStewardshipAuditRow.instance_id == instance_id
+            )
+            if target_id is not None:
+                stmt = stmt.where(KnowledgeStewardshipAuditRow.target_id == target_id)
+            rows = (
+                await session.scalars(
+                    stmt.order_by(KnowledgeStewardshipAuditRow.sequence)
+                )
+            ).all()
+            return [_row_to_audit(row) for row in rows]
+
+    async def _append_audit(
+        self,
+        session: AsyncSession,
+        *,
+        caller: CallerContext,
+        action: str,
+        target_type: str,
+        target_id: str,
+        target_version: int | None,
+        reason: str,
+        occurred_at: str,
+    ) -> None:
+        last = await session.scalar(
+            select(KnowledgeStewardshipAuditRow)
+            .where(KnowledgeStewardshipAuditRow.instance_id == caller.instance_id)
+            .order_by(KnowledgeStewardshipAuditRow.sequence.desc())
+            .limit(1)
+        )
+        sequence = (last.sequence + 1) if last is not None else 1
+        previous_digest = last.record_digest if last is not None else None
+        role = primary_role(caller)
+        material = {
+            "instance_id": caller.instance_id,
+            "sequence": sequence,
+            "actor": caller.subject,
+            "actor_role": role,
+            "action": action,
+            "target_type": target_type,
+            "target_id": target_id,
+            "target_version": target_version,
+            "outcome": "allowed",
+            "reason": reason,
+            "previous_digest": previous_digest,
+            "occurred_at": occurred_at,
+        }
+        session.add(
+            KnowledgeStewardshipAuditRow(
+                instance_id=caller.instance_id,
+                sequence=sequence,
+                audit_id=deterministic_id(
+                    "qaas-knowledge-audit-v1",
+                    caller.instance_id,
+                    sequence,
+                    canonical_sha256(material),
+                ),
+                actor=caller.subject,
+                actor_role=role,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                target_version=target_version,
+                outcome="allowed",
+                reason=reason,
+                previous_digest=previous_digest,
+                record_digest=canonical_sha256(material),
+                occurred_at=occurred_at,
+            )
+        )
+
+    @staticmethod
+    async def _latest_row(
+        session: AsyncSession,
+        instance_id: str,
+        knowledge_id: str,
+        *,
+        lock: bool = False,
+    ) -> KnowledgeRecordRow | None:
+        stmt = (
+            select(KnowledgeRecordRow)
+            .where(
+                KnowledgeRecordRow.instance_id == instance_id,
+                KnowledgeRecordRow.knowledge_id == knowledge_id,
+            )
+            .order_by(KnowledgeRecordRow.version.desc())
+            .limit(1)
+        )
+        if lock:
+            stmt = stmt.with_for_update()
+        return await session.scalar(stmt)
+
+    @staticmethod
+    async def _load_row(
+        session: AsyncSession, instance_id: str, knowledge_id: str, version: int
+    ) -> KnowledgeRecordRow | None:
+        return await session.get(
+            KnowledgeRecordRow, (instance_id, knowledge_id, version)
+        )
+
+
+def obs_payload_instance(caller: CallerContext) -> str:
+    """Return the caller's bound instance ID for observation writes."""
+    return caller.instance_id
+
+
+def _row_to_contract(row: KnowledgeRecordRow) -> KnowledgeRecord:
+    document = dict(row.document)
+    document["verification_state"] = row.verification_state
+    return KnowledgeRecord.model_validate(document)
+
+
+def _row_to_stored(row: KnowledgeRecordRow) -> StoredKnowledgeRecord:
+    return StoredKnowledgeRecord(
+        record=_row_to_contract(row),
+        content=RecordContent(
+            content_text=row.content_text,
+            title=row.title,
+            source_connector_id=row.source_connector_id,
+            record_key=row.record_key,
+            source_object_uri=row.source_object_uri,
+            source_object_digest=row.source_object_digest,
+            source_object_media_type=row.source_object_media_type,
+            repository=row.repository,
+            revision=row.revision,
+            environment=row.environment,
+            task_id=row.task_id,
+            task_tags=tuple(row.task_tags or ()),
+            instruction_trust=InstructionTrust(row.instruction_trust),
+        ),
+        content_sha256=row.content_sha256,
+        is_current=row.is_current,
+        created_by=row.created_by,
+        created_by_role=row.created_by_role,
+        created_at=row.created_at,
+    )
+
+
+def _row_to_link(row: KnowledgeLinkRow) -> LinkView:
+    return LinkView(
+        instance_id=row.instance_id,
+        src=KnowledgeRef(knowledge_id=row.src_knowledge_id, version=row.src_version),
+        relationship=RelationshipType(row.relationship),
+        dst_knowledge_id=row.dst_knowledge_id,
+        dst_version=row.dst_version,
+        resolution_status=ContradictionStatus(row.resolution_status),
+        resolved_by=row.resolved_by,
+        resolved_at=row.resolved_at,
+        resolution_note=row.resolution_note,
+        created_by=row.created_by,
+        created_at=row.created_at,
+    )
+
+
+def _row_to_observation(row: KnowledgeObservationRow) -> StoredObservation:
+    return StoredObservation(
+        instance_id=row.instance_id,
+        observation_id=row.observation_id,
+        run_id=row.run_id,
+        evidence_id=row.evidence_id,
+        knowledge_id=row.knowledge_id,
+        source=row.source,
+        source_version=row.source_version,
+        connector_version=row.connector_version,
+        summary=row.summary,
+        payload=dict(row.payload),
+        payload_sha256=row.payload_sha256,
+        classification=DataClassification(row.classification),
+        observed_by=row.observed_by,
+        observed_by_role=row.observed_by_role,
+        observed_at=row.observed_at,
+        created_at=row.created_at,
+    )
+
+
+def _row_to_checkpoint(row: KnowledgeCheckpointRow) -> KnowledgeCheckpoint:
+    return KnowledgeCheckpoint(
+        instance_id=row.instance_id,
+        connector_id=row.connector_id,
+        connector_kind=row.connector_kind,
+        connector_version=row.connector_version,
+        cursor=row.cursor,
+        high_watermark=row.high_watermark,
+        in_flight=dict(row.in_flight) if row.in_flight is not None else None,
+        version=row.version,
+        status=IngestionHealthStatus(row.status),
+        last_error_code=row.last_error_code,
+        last_error_detail=row.last_error_detail,
+        last_run_rejected=row.last_run_rejected,
+        last_started_at=row.last_started_at,
+        last_committed_at=row.last_committed_at,
+        last_success_at=row.last_success_at,
+        stale_after_seconds=row.stale_after_seconds,
+        updated_at=row.updated_at,
+    )
+
+
+def _row_to_rejection(row: KnowledgeRejectedRecordRow) -> RejectedRecordReport:
+    return RejectedRecordReport(
+        rejection_id=row.rejection_id,
+        instance_id=row.instance_id,
+        connector_id=row.connector_id,
+        source=row.source,
+        source_version=row.source_version,
+        record_key_digest=row.record_key_digest,
+        reason_code=row.reason_code,
+        reason_detail=row.reason_detail,
+        field_paths=tuple(row.field_paths),
+        policy_version=row.policy_version,
+        payload_sha256=row.payload_sha256,
+        created_at=row.created_at,
+    )
+
+
+def _row_to_bundle(row: KnowledgeContextBundleRow) -> StoredContextBundle:
+    return StoredContextBundle(
+        bundle=ContextBundle.model_validate(row.document),
+        entries=tuple(dict(e) for e in row.entries),
+        health_snapshot=tuple(dict(h) for h in row.health_snapshot),
+    )
+
+
+def _row_to_audit(row: KnowledgeStewardshipAuditRow) -> AuditEntry:
+    return AuditEntry(
+        instance_id=row.instance_id,
+        sequence=row.sequence,
+        audit_id=row.audit_id,
+        actor=row.actor,
+        actor_role=row.actor_role,
+        action=row.action,
+        target_type=row.target_type,
+        target_id=row.target_id,
+        target_version=row.target_version,
+        outcome=row.outcome,
+        reason=row.reason,
+        previous_digest=row.previous_digest,
+        record_digest=row.record_digest,
+        occurred_at=row.occurred_at,
+    )
+
+
+__all__ = [
+    "AuditEntry",
+    "KnowledgeCheckpoint",
+    "KnowledgeRef",
+    "KnowledgeStore",
+    "LinkView",
+    "ObservationCreate",
+    "RecordContent",
+    "RejectedRecordReport",
+    "StoredContextBundle",
+    "StoredKnowledgeRecord",
+    "StoredObservation",
+    "WriteResult",
+]
