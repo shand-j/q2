@@ -247,6 +247,106 @@ def test_invoke_kimi_never_embeds_stderr_or_paths_in_error(
     assert "boom" not in str(exc_info.value)
 
 
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "Error: auth-not-ready, please retry",
+        "Authentication is not ready yet",
+        "Error: 401 Unauthorized",
+        "Error: 429 Too Many Requests",
+        "rate limit exceeded, try again later",
+        "Error: read ECONNRESET: connection reset by peer",
+        "Error: connect ECONNREFUSED 127.0.0.1:443",
+        "Error: socket hang up",
+        "Error: EAGAIN: resource temporarily unavailable",
+        "Error: 503 Service Unavailable",
+        "Error: 502 Bad Gateway",
+        "Error: request timed out",
+        "Error: getaddrinfo EAI_AGAIN api.example.com",
+    ],
+)
+def test_exit_code_1_transient_stderr_signatures_are_retryable(
+    settings: RouterSettings, stderr: str
+) -> None:
+    isolated = settings.model_copy(update={"correspondent_mode": "isolated"})
+    correspondent = KimiCorrespondent(isolated, isolation_probe=lambda _s: (True, "ok"))
+    session = RoleSession(
+        role=Role.TECHNICAL_LEAD,
+        session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+        created_at=utc_now(),
+    )
+    with (
+        patch(
+            "qaas.lark_router.correspondent.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=stderr),
+        ),
+        pytest.raises(KimiCorrespondentError) as exc_info,
+    ):
+        correspondent.ask(session, "status")
+    assert exc_info.value.transient is True
+    assert stderr not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "error: unknown option '--agent-fil'",
+        "error: unknown option '--timeout'",
+        "error: unrecognized arguments: --bogus",
+        "Usage: kimi [options]",
+        "error: missing required argument 'prompt'",
+        "error: invalid choice 'foo' for '--mode'",
+        "Error: ENOENT: no such file or directory",
+        "Error: EACCES: permission denied",
+        "Error: EINVAL: invalid argument",
+    ],
+)
+def test_exit_code_1_permanent_stderr_signatures_are_not_retryable(
+    settings: RouterSettings, stderr: str
+) -> None:
+    isolated = settings.model_copy(update={"correspondent_mode": "isolated"})
+    correspondent = KimiCorrespondent(isolated, isolation_probe=lambda _s: (True, "ok"))
+    session = RoleSession(
+        role=Role.TECHNICAL_LEAD,
+        session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+        created_at=utc_now(),
+    )
+    with (
+        patch(
+            "qaas.lark_router.correspondent.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=stderr),
+        ),
+        pytest.raises(KimiCorrespondentError) as exc_info,
+    ):
+        correspondent.ask(session, "status")
+    assert exc_info.value.transient is False
+    assert stderr not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("returncode", [2, 64, 126, 127])
+def test_usage_and_exec_exit_codes_are_permanent(
+    settings: RouterSettings, returncode: int
+) -> None:
+    isolated = settings.model_copy(update={"correspondent_mode": "isolated"})
+    correspondent = KimiCorrespondent(isolated, isolation_probe=lambda _s: (True, "ok"))
+    session = RoleSession(
+        role=Role.TECHNICAL_LEAD,
+        session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+        created_at=utc_now(),
+    )
+    with (
+        patch(
+            "qaas.lark_router.correspondent.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                [], returncode, stdout="", stderr="failure"
+            ),
+        ),
+        pytest.raises(KimiCorrespondentError) as exc_info,
+    ):
+        correspondent.ask(session, "status")
+    assert exc_info.value.transient is False
+
+
 def test_correspondent_fails_closed_when_isolation_unavailable(
     settings: RouterSettings,
 ) -> None:

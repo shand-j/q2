@@ -278,6 +278,68 @@ def test_poison_correspondent_error_sends_generic_notice_with_ref(
     assert len(store.load().dead_letters) == 1
 
 
+def test_kimi_exit_1_classification_controls_dispatcher_retry_budget(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    import subprocess
+
+    limited = settings.model_copy(
+        update={"max_delivery_attempts": 2, "correspondent_mode": "isolated"}
+    )
+
+    def _run_with_stderr(stderr: str) -> Any:
+        return patch(
+            "qaas.lark_router.correspondent.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                [], 1, stdout="", stderr=stderr
+            ),
+        )
+
+    transient_state = RouterState(
+        updated_at=utc_now(),
+        sessions={
+            Role.TECHNICAL_LEAD.value: RoleSession(
+                role=Role.TECHNICAL_LEAD,
+                session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+                created_at=utc_now(),
+            )
+        },
+    )
+    transient_corr = KimiCorrespondent(
+        limited, isolation_probe=lambda _s: (True, "ok")
+    )
+    dispatcher, store, _ = _make_dispatcher(
+        limited, config, correspondent=transient_corr, state=transient_state
+    )
+    event = make_event(message_id="om_kimi_429", content="TL: status")
+    with _run_with_stderr("Error: 429 Too Many Requests"):
+        assert dispatcher.process(event) == DispatchOutcome.RETRY
+        assert store.load().dead_letters == []
+        assert dispatcher.process(event) == DispatchOutcome.DEAD_LETTERED
+    assert store.load().dead_letters[0].attempts == 2
+
+    permanent_state = RouterState(
+        updated_at=utc_now(),
+        sessions={
+            Role.TECHNICAL_LEAD.value: RoleSession(
+                role=Role.TECHNICAL_LEAD,
+                session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+                created_at=utc_now(),
+            )
+        },
+    )
+    permanent_corr = KimiCorrespondent(
+        limited, isolation_probe=lambda _s: (True, "ok")
+    )
+    dispatcher, store, _ = _make_dispatcher(
+        limited, config, correspondent=permanent_corr, state=permanent_state
+    )
+    event = make_event(message_id="om_kimi_usage", content="TL: status")
+    with _run_with_stderr("error: unknown option '--bogus'"):
+        assert dispatcher.process(event) == DispatchOutcome.DEAD_LETTERED
+    assert store.load().dead_letters[0].attempts == 1
+
+
 def test_action_denied_never_invokes_llm_and_marks_seen_after_reply(
     settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
 ) -> None:
