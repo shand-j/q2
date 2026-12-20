@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import signal
+import time
+from collections.abc import Iterator
+
 import pytest
 
 from qaas.lark_router.redact import new_correlation_id, redact_diagnostic
@@ -85,6 +89,110 @@ def test_redacts_compound_and_camelcase_secret_keys(template: str) -> None:
 )
 def test_preserves_non_secret_text(text: str) -> None:
     assert redact_diagnostic(text) == text
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        'app_secret="{c}',
+        "app_secret='{c}",
+        'app_secret = "{c}',
+        "app_secret = '{c}",
+        'app_secret="prefix {c}',
+        '{{\\"app_secret\\": \\"{c}\\"}}',
+        'payload={{\\"credentials\\": {{\\"app_secret\\": \\"{c}\\"}}}}',
+        '{{\\"appSecret\\":\\"{c}\\"}}',
+        '{{"app_secret": "prefix\\"{c}"}}',
+        "{{'app_secret': 'prefix\\'{c}'}}",
+        "https://user:{c}@example.com/path",
+        "https://x-access-token:{c}@github.com/shand-j/q2.git",
+        "postgres://bot:{c}@db.internal:5432/q2",
+        "DATABASE_URL=postgres://bot:{c}@db.internal:5432/q2",
+        'webhook_url="https://user:{c}@example.com/hook"',
+        "rediss://cache:{c}@redis.internal:6380/0",
+    ],
+)
+def test_adversarial_quote_json_and_url_userinfo_redacted(template: str) -> None:
+    raw = f"ctx {template.format(c=CANARY)} end"
+    out = redact_diagnostic(raw, max_length=5000)
+    assert CANARY not in out, f"canary leaked for {template!r}: {out!r}"
+    assert "<redacted>" in out
+
+
+def test_unclosed_quoted_secret_does_not_consume_next_line() -> None:
+    out = redact_diagnostic(
+        f'app_secret="prefix {CANARY}\nnext: ok', max_length=5000
+    )
+    assert CANARY not in out
+    assert "next: ok" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "keys=10 keyboard=qwerty secrets_manager=enabled",
+        "Author=Alice Tokenizer=fast",
+        "access token lifecycle and private key rotation",
+        "https://example.com/@user/path",
+        "http://localhost:8080/healthz",
+        "https://user@example.com/profile",
+    ],
+)
+def test_additional_non_secret_text_preserved(text: str) -> None:
+    assert redact_diagnostic(text, max_length=5000) == text
+
+
+class _RedosTimeout(Exception):
+    pass
+
+
+@pytest.fixture
+def redos_alarm() -> Iterator[None]:
+    def _raise(signum: int, frame: object) -> None:
+        raise _RedosTimeout
+
+    previous = signal.signal(signal.SIGALRM, _raise)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "aA" * 40 + "=",
+        "aAbB" * 20 + "x=",
+        "aA" * 200 + "=",
+        "Error processing "
+        + "".join(
+            [
+                "get", "User", "Account", "Profile", "Settings", "For", "Current",
+                "Active", "Session", "From", "Remote", "Cache", "With", "Default",
+                "Fallback", "Options", "And", "Retry", "Policy", "Values",
+            ]
+            * 3
+        )
+        + " in handler",
+        "a_" * 1000 + "=",
+        "a-" * 1000 + "=",
+        "a" * 4000 + "=",
+        "getUserAccountProfileSettings" * 120 + " done",
+    ],
+)
+def test_redact_diagnostic_runs_in_linear_time(
+    payload: str, redos_alarm: None
+) -> None:
+    start = time.perf_counter()
+    try:
+        out = redact_diagnostic(payload, max_length=5000)
+    except _RedosTimeout:
+        pytest.fail("redact_diagnostic exceeded 500 ms ReDoS guard")
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.050, f"redact_diagnostic took {elapsed * 1000:.1f} ms (>=50 ms)"
+    assert out == payload
 
 
 def test_bounds_length() -> None:
