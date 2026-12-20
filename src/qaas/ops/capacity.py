@@ -367,13 +367,13 @@ class WarmPoolManager:
         """Atomically lease a proven-clean warm VM or discard it and return None."""
         if capacity_class == CapacityClass.HIGH_RISK:
             return None
-        async with self.store.capacity_lock(instance_id):
+        async with self.store.capacity_lock():
             return await self._checkout_locked(instance_id, capacity_class)
 
     async def _checkout_locked(
         self, instance_id: str, capacity_class: CapacityClass
     ) -> WarmPoolEntry | None:
-        """Checkout under the caller-held per-instance capacity lock."""
+        """Checkout under the caller-held workspace capacity lock."""
         if capacity_class == CapacityClass.HIGH_RISK:
             return None
         candidates = [
@@ -450,7 +450,7 @@ class CapacityManager:
         ):
             msg = "authoring capacity is disabled in M0-M2"
             raise CapacityExceededError(msg)
-        async with self.store.capacity_lock(request.instance_id):
+        async with self.store.capacity_guard():
             existing = await self._find_shard_lease(request)
             if existing is not None and existing.state in (
                 LeaseState.ACTIVE,
@@ -516,7 +516,7 @@ class CapacityManager:
 
     async def release(self, instance_id: str, lease_id: str) -> CapacityLease | None:
         """Release a lease idempotently and promote FIFO queued work."""
-        async with self.store.capacity_lock(instance_id):
+        async with self.store.capacity_guard():
             lease = await self.store.get_capacity_lease(instance_id, lease_id)
             if lease is None:
                 return None
@@ -545,8 +545,8 @@ class CapacityManager:
         for lease in candidates:
             by_instance.setdefault(lease.instance_id, []).append(lease)
         expired_ids: list[str] = []
-        for instance_id in sorted(by_instance):
-            async with self.store.capacity_lock(instance_id):
+        async with self.store.capacity_guard():
+            for instance_id in sorted(by_instance):
                 touched = False
                 for lease in by_instance[instance_id]:
                     if parse_iso(lease.expires_at) <= now_dt:

@@ -12,7 +12,7 @@ instance-local PostgreSQL or FK-enabled SQLite without touching
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -579,8 +579,12 @@ class OpsStore(Protocol):
         """List warm-pool entries for an instance."""
         ...
 
-    def capacity_lock(self, instance_id: str) -> asyncio.Lock:
-        """Return the store-shared per-instance capacity/warm-pool lock."""
+    def capacity_lock(self, instance_id: str | None = None) -> asyncio.Lock:
+        """Return the store-shared workspace capacity/warm-pool lock."""
+        ...
+
+    def capacity_guard(self) -> AsyncIterator[None]:
+        """Serialize workspace-wide capacity checks and lease mutations."""
         ...
 
     async def claim_warm_pool_entry(
@@ -725,7 +729,7 @@ class InMemoryOpsStore:
         self._leases: dict[tuple[str, str], CapacityLease] = {}
         self._lease_shards: dict[tuple[str, str, int, str], str] = {}
         self._warm: dict[tuple[str, str], WarmPoolEntry] = {}
-        self._capacity_locks: dict[str, asyncio.Lock] = {}
+        self._workspace_capacity_lock = asyncio.Lock()
         self._costs: dict[tuple[str, str], CostRecord] = {}
         self._invoices: dict[tuple[str, str], InvoiceRecord] = {}
         self._claims: dict[tuple[str, str], OutcomeClaim] = {}
@@ -1021,9 +1025,15 @@ class InMemoryOpsStore:
                 if iid == instance_id and (state is None or w.state == state)
             ]
 
-    def capacity_lock(self, instance_id: str) -> asyncio.Lock:
-        """Return the store-shared per-instance capacity/warm-pool lock."""
-        return self._capacity_locks.setdefault(instance_id, asyncio.Lock())
+    def capacity_lock(self, instance_id: str | None = None) -> asyncio.Lock:
+        """Return the store-shared workspace capacity/warm-pool lock."""
+        return self._workspace_capacity_lock
+
+    @asynccontextmanager
+    async def capacity_guard(self) -> AsyncIterator[None]:
+        """Serialize workspace-wide capacity checks and lease mutations."""
+        async with self._workspace_capacity_lock:
+            yield
 
     async def claim_warm_pool_entry(
         self, instance_id: str, entry_id: str
@@ -1150,7 +1160,7 @@ class InMemoryOpsStore:
 
 
 _SQL_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
-_SQL_CAPACITY_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_SQL_CAPACITY_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def _engine_key(session_factory: async_sessionmaker[AsyncSession]) -> str:
@@ -1674,14 +1684,27 @@ class SqlAlchemyOpsStore:
             rows = (await session.execute(stmt)).scalars().all()
             return [WarmPoolEntry.model_validate(r.payload) for r in rows]
 
-    def capacity_lock(self, instance_id: str) -> asyncio.Lock:
-        """Return the engine-shared per-instance capacity/warm-pool lock."""
-        key = (self._engine_key, instance_id)
-        lock = _SQL_CAPACITY_LOCKS.get(key)
+    def capacity_lock(self, instance_id: str | None = None) -> asyncio.Lock:
+        """Return the engine-shared workspace capacity/warm-pool lock."""
+        lock = _SQL_CAPACITY_LOCKS.get(self._engine_key)
         if lock is None:
             lock = asyncio.Lock()
-            _SQL_CAPACITY_LOCKS[key] = lock
+            _SQL_CAPACITY_LOCKS[self._engine_key] = lock
         return lock
+
+    @asynccontextmanager
+    async def capacity_guard(self) -> AsyncIterator[None]:
+        """Serialize workspace capacity checks in-process and across replicas."""
+        async with self.capacity_lock():
+            bind = getattr(self._sessions, "kw", {}).get("bind")
+            if bind is not None and bind.dialect.name == "postgresql":
+                async with self._sessions.begin() as session:
+                    await self._lock_instance(
+                        session, f"ops-capacity:{self._engine_key}"
+                    )
+                    yield
+            else:
+                yield
 
     async def claim_warm_pool_entry(
         self, instance_id: str, entry_id: str
