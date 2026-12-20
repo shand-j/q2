@@ -56,7 +56,7 @@ The Q2 Lark incoming-message router (`qaas.lark_router`) listens to `im.message.
 ops/lark/start-router.sh
 ```
 
-The daemon runs under `nohup`, survives the launching process, and writes structured logs to `${HOME}/.local/log/qaas/lark-router.log`. After merging changes to the router, restart the daemon in a supervised window so the new code takes effect.
+The script validates configuration and `exec`s the daemon in the foreground under a supervisor (`/usr/bin/tini -- ops/lark/start-router.sh` as PID 1, never `nohup ... &`), writing structured logs to `${HOME}/.local/log/qaas/lark-router.log` (or stdout with `Q2_LARK_ROUTER_LOG_TO_STDOUT=1`); see `ops/lark/README.md`. After merging changes to the router, restart the supervised service so the new code takes effect.
 
 ### Supported syntax and security controls
 

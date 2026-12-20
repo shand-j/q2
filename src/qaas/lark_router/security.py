@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable, Iterable
@@ -42,7 +43,7 @@ def _parse_timestamp(raw: str | None) -> float | None:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.timestamp()
-    if numeric <= 0:
+    if not math.isfinite(numeric) or numeric <= 0:
         return None
     if numeric > 1e11:
         return numeric / 1000.0
@@ -110,9 +111,10 @@ class ActionClassGate:
         (
             DeniedAction.DESTRUCTIVE,
             re.compile(
-                r"(?i)\b(?:teardown|tear\s+down|destroy|delete|drop|wipe|nuke)\s+"
-                r"(?:the\s+|this\s+|all\s+|it\b|sandbox|database|db\b|bucket|volume"
-                r"|environment|env\b|resource|state|repo|branch|table|cluster|service)"
+                r"(?i)\b(?:teardown|tear\s+down|destroy|delete|drop|wipe|nuke|truncate)\s+"
+                r"(?:the\s+|this\s+|all\b|everything\b|anything\b|it\b|sandbox"
+                r"|database|db\b|bucket|volume|environment|env\b|resource|state"
+                r"|repo|branch|table|cluster|service|logs?\b|files?\b)"
             ),
         ),
         (
@@ -133,6 +135,12 @@ class ActionClassGate:
             re.compile(
                 r"(?i)\b(?:print|dump|cat|read|show|open|exfiltrate|send\s+me|post)\b"
                 r"[^\n]*(?:\bsecrets?\b|\btokens?\b|\bcredentials?\b|private\s+keys?"
+                r"|\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD)\b"
+                r"|\b(?:api[_-]?keys?|private[_-]?keys?|secret[_-]?keys?"
+                r"|access[_-]?keys?(?:[_-]?id)?|signing[_-]?keys?|encryption[_-]?keys?"
+                r"|ssh[_-]?keys?|client[_-]?keys?|auth[_-]?keys?|master[_-]?keys?"
+                r"|session[_-]?keys?|jwt[_-]?keys?|passkeys?)\b"
+                r"|(?-i:\b[A-Z0-9]+(?:_[A-Z0-9]+)*_KEYS?\b)"
                 r"|\.env\b|config\.toml\b|/root/\.|\.kimi-code\b|\.ssh/|\.config/gh\b)"
             ),
         ),
@@ -196,13 +204,30 @@ class ActionClassGate:
         (DeniedAction.DEPLOY, re.compile(r"(?i)\bdeploy\b")),
         (
             DeniedAction.DESTRUCTIVE,
-            re.compile(r"(?i)\b(?:teardown|destroy|delete|drop\s+table|wipe)\b"),
+            re.compile(r"(?i)\b(?:teardown|destroy|delete|drop|wipe|nuke|truncate)\b"),
         ),
     )
     INQUISITIVE_RE = re.compile(
         r"(?i)^\s*(?:what|how|why|when|who|where|which|is|are|was|were|does|do|did"
         r"|explain|describe|summar(?:y|ize|ise)|status\b|list\b)"
     )
+    CLAUSE_SPLIT_RE = re.compile(
+        r"(?i)(?<=[?!;])\s*|,\s*(?=then\b)|\b(?:and\s+then|then)\b"
+    )
+
+    @classmethod
+    def _classify_clause(cls, clause: str) -> DeniedAction | None:
+        if cls.STATUS_OR_POLICY_NOUN_RE.match(clause):
+            return None
+        for action, pattern in cls.STRONG_PATTERNS:
+            if pattern.search(clause):
+                return action
+        is_inquiry = bool(cls.INQUISITIVE_RE.match(clause)) or clause.endswith("?")
+        if not is_inquiry:
+            for action, pattern in cls.WEAK_PATTERNS:
+                if pattern.search(clause):
+                    return action
+        return None
 
     @classmethod
     def classify(cls, text: str) -> tuple[DeniedAction | None, str | None]:
@@ -215,22 +240,17 @@ class ActionClassGate:
         if exact:
             return DeniedAction.APPROVAL, exact.group("digest").lower()
 
-        if cls.STATUS_OR_POLICY_NOUN_RE.match(stripped):
-            return None, None
-
-        for action, pattern in cls.STRONG_PATTERNS:
-            if pattern.search(stripped):
+        clauses = [
+            clause.strip(" \t\r\n,")
+            for clause in cls.CLAUSE_SPLIT_RE.split(stripped)
+            if clause.strip(" \t\r\n,")
+        ]
+        for clause in clauses or [stripped]:
+            action = cls._classify_clause(clause)
+            if action is not None:
                 digest_match = cls.DIGEST_RE.search(stripped)
                 digest = digest_match.group(0).lower() if digest_match else None
                 return action, digest
-
-        is_inquiry = bool(cls.INQUISITIVE_RE.match(stripped)) or stripped.endswith("?")
-        if not is_inquiry:
-            for action, pattern in cls.WEAK_PATTERNS:
-                if pattern.search(stripped):
-                    digest_match = cls.DIGEST_RE.search(stripped)
-                    digest = digest_match.group(0).lower() if digest_match else None
-                    return action, digest
 
         return None, None
 

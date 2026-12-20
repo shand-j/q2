@@ -16,8 +16,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from conftest import DELIVERY_CHAT_ID
-from qaas.lark_router.config import LarkRoutingConfig, RouterSettings
+from conftest import DELIVERY_CHAT_ID, NOW_MS
+from qaas.lark_router.config import (
+    MAX_EVENT_LINE_BYTES,
+    LarkRoutingConfig,
+    RouterSettings,
+)
 from qaas.lark_router.correspondent import KimiCorrespondent, KimiCorrespondentError
 from qaas.lark_router.daemon import (
     READY_MARKER,
@@ -274,6 +278,62 @@ def test_poison_correspondent_error_sends_generic_notice_with_ref(
     assert len(store.load().dead_letters) == 1
 
 
+def test_kimi_exit_1_classification_controls_dispatcher_retry_budget(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    import subprocess
+
+    limited = settings.model_copy(
+        update={"max_delivery_attempts": 2, "correspondent_mode": "isolated"}
+    )
+
+    def _run_with_stderr(stderr: str) -> Any:
+        return patch(
+            "qaas.lark_router.correspondent.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=stderr),
+        )
+
+    transient_state = RouterState(
+        updated_at=utc_now(),
+        sessions={
+            Role.TECHNICAL_LEAD.value: RoleSession(
+                role=Role.TECHNICAL_LEAD,
+                session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+                created_at=utc_now(),
+            )
+        },
+    )
+    transient_corr = KimiCorrespondent(limited, isolation_probe=lambda _s: (True, "ok"))
+    dispatcher, store, _ = _make_dispatcher(
+        limited, config, correspondent=transient_corr, state=transient_state
+    )
+    event = make_event(message_id="om_kimi_429", content="TL: status")
+    with _run_with_stderr("Error: 429 Too Many Requests"):
+        assert dispatcher.process(event) == DispatchOutcome.RETRY
+        assert store.load().dead_letters == []
+        assert dispatcher.process(event) == DispatchOutcome.DEAD_LETTERED
+    assert store.load().dead_letters[0].attempts == 2
+
+    permanent_state = RouterState(
+        updated_at=utc_now(),
+        sessions={
+            Role.TECHNICAL_LEAD.value: RoleSession(
+                role=Role.TECHNICAL_LEAD,
+                session_id="session_08d85db6-eac0-4c49-8d58-2dc3d3983b72",
+                created_at=utc_now(),
+            )
+        },
+    )
+    permanent_corr = KimiCorrespondent(limited, isolation_probe=lambda _s: (True, "ok"))
+    dispatcher, store, _ = _make_dispatcher(
+        limited, config, correspondent=permanent_corr, state=permanent_state
+    )
+    event = make_event(message_id="om_kimi_usage", content="TL: status")
+    with _run_with_stderr("error: unknown option '--bogus'"):
+        assert dispatcher.process(event) == DispatchOutcome.DEAD_LETTERED
+    assert store.load().dead_letters[0].attempts == 1
+
+
 def test_action_denied_never_invokes_llm_and_marks_seen_after_reply(
     settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
 ) -> None:
@@ -296,6 +356,89 @@ def test_action_denied_never_invokes_llm_and_marks_seen_after_reply(
     assert len(msg.sent) == 3  # type: ignore[attr-defined]
     assert all("gated" in m.text or "not accepted" in m.text for m in msg.sent)  # type: ignore[attr-defined]
     assert len(store.load().seen_message_ids) == 3
+
+
+def test_unregistered_p2p_reply_target_skips_correspondent_before_dlq(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    correspondent = FakeCorrespondent(available=True)
+    dispatcher, store, msg = _make_dispatcher(
+        settings, config, correspondent=correspondent
+    )
+    event = make_event(
+        message_id="om_p2p_undeclared",
+        chat_type="p2p",
+        chat_id="oc_" + "8" * 32,
+        content="TL: status",
+    )
+    outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.DEAD_LETTERED
+    assert correspondent.calls == []
+    assert len(msg.sent) == 1  # type: ignore[attr-defined]
+    assert "Unable to complete" in msg.sent[0].text  # type: ignore[attr-defined]
+    state = store.load()
+    assert state.dead_letters[0].error_class == "LarkMessengerError"
+    assert "om_p2p_undeclared" in state.seen_message_ids
+
+
+def test_unregistered_p2p_reply_target_spawns_no_lark_cli_subprocess(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    correspondent = FakeCorrespondent(available=True)
+    real_messenger = LarkMessenger(settings, config)
+    dispatcher, store, _ = _make_dispatcher(
+        settings, config, correspondent=correspondent, messenger=real_messenger
+    )
+    event = make_event(
+        message_id="om_p2p_no_cli",
+        chat_type="p2p",
+        chat_id="oc_" + "8" * 32,
+        content="TL: status",
+    )
+    with patch("qaas.lark_router.messaging.subprocess.run") as run:
+        outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.DEAD_LETTERED
+    assert correspondent.calls == []
+    run.assert_not_called()
+    assert len(store.load().dead_letters) == 1
+
+
+def test_registered_p2p_reply_target_invokes_correspondent(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    p2p_chat_id = "oc_" + "8" * 32
+    p2p_config = config.model_copy(
+        update={"cto": config.cto.model_copy(update={"p2p_chat_id": p2p_chat_id})}
+    )
+    correspondent = FakeCorrespondent(available=True)
+    dispatcher, store, msg = _make_dispatcher(
+        settings, p2p_config, correspondent=correspondent
+    )
+    event = make_event(
+        message_id="om_p2p_registered",
+        chat_type="p2p",
+        chat_id=p2p_chat_id,
+        content="TL: status",
+    )
+    outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.SENT
+    assert len(correspondent.calls) == 1
+    assert msg.sent[0].chat_id == p2p_chat_id  # type: ignore[attr-defined]
+    assert "om_p2p_registered" in store.load().seen_message_ids
+
+
+def test_malformed_reply_message_id_skips_correspondent(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    correspondent = FakeCorrespondent(available=True)
+    dispatcher, store, _ = _make_dispatcher(
+        settings, config, correspondent=correspondent
+    )
+    event = make_event(message_id="om_bad; id", content="TL: status")
+    outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.DEAD_LETTERED
+    assert correspondent.calls == []
+    assert store.load().dead_letters[0].error_class == "LarkMessengerError"
 
 
 def test_fail_closed_local_status_when_isolation_unavailable(
@@ -573,6 +716,135 @@ def test_consumer_iter_events_handles_malformed_and_eof(
     assert event is not None
     assert event.message_id == "om_1"
     assert next_event() is None
+
+
+def _valid_event_payload(message_id: str = "om_after_poison") -> dict[str, object]:
+    return {
+        "chat_id": DELIVERY_CHAT_ID,
+        "chat_type": "group",
+        "content": "TL: status",
+        "message_id": message_id,
+        "message_type": "text",
+        "sender_id": "ou_" + "1" * 32,
+        "sender_type": "user",
+        "create_time": NOW_MS,
+        "timestamp": NOW_MS,
+    }
+
+
+@pytest.mark.parametrize(
+    "poison",
+    [
+        "[" * 2000 + "]" * 2000,
+        '{"a":' * 2000 + "1" + "}" * 2000,
+    ],
+)
+def test_consumer_iter_events_survives_deeply_nested_json(
+    settings: RouterSettings, poison: str
+) -> None:
+    consumer = LarkEventConsumer(settings)
+    valid = _valid_event_payload()
+    stream = io.StringIO(f"{poison}\n{json.dumps(valid)}\n")
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = stream
+    next_event = consumer.iter_events()
+    event = next_event()
+    assert event is not None
+    assert event.message_id == "om_after_poison"
+    assert next_event() is None
+
+
+def test_default_max_event_line_bytes_is_one_mib(settings: RouterSettings) -> None:
+    assert MAX_EVENT_LINE_BYTES == 1024 * 1024
+    assert settings.max_event_line_bytes == MAX_EVENT_LINE_BYTES
+    consumer = LarkEventConsumer(settings)
+    valid = _valid_event_payload("om_at_limit")
+    padded = json.dumps(valid)
+    padding_len = MAX_EVENT_LINE_BYTES - len(padded) - 1
+    assert padding_len > 0
+    line_at_limit = padded[:-1] + ',"pad":"' + ("x" * (padding_len - 8)) + '"}\n'
+    assert len(line_at_limit.rstrip("\n").encode("utf-8")) == MAX_EVENT_LINE_BYTES
+    oversized_line = " " * (MAX_EVENT_LINE_BYTES + 1) + "\n"
+    stream = io.StringIO(f"{oversized_line}{line_at_limit}\n")
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = stream
+    next_event = consumer.iter_events()
+    event = next_event()
+    assert event is not None
+    assert event.message_id == "om_at_limit"
+    assert next_event() is None
+
+
+def test_consumer_iter_events_drops_oversized_line_and_drains_remainder(
+    settings: RouterSettings,
+) -> None:
+    limited = settings.model_copy(update={"max_event_line_bytes": 512})
+    consumer = LarkEventConsumer(limited)
+    valid = _valid_event_payload("om_after_oversized")
+    oversized_no_newline_yet = "{" + '"x":"' + ("y" * 5000)
+    multibyte_oversized = json.dumps(
+        {**_valid_event_payload("om_multibyte"), "content": "é" * 300},
+        ensure_ascii=False,
+    )
+    stream = io.StringIO(
+        f"{oversized_no_newline_yet}\n{multibyte_oversized}\n{json.dumps(valid)}\n"
+    )
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = stream
+    next_event = consumer.iter_events()
+    event = next_event()
+    assert event is not None
+    assert event.message_id == "om_after_oversized"
+    assert next_event() is None
+
+
+def test_daemon_consume_loop_skips_poison_lines_without_restart(
+    settings: RouterSettings, config: LarkRoutingConfig, tmp_path: Path
+) -> None:
+    daemon = _build_daemon(settings, config, tmp_path)
+    valid = _valid_event_payload("om_survives")
+    poison = "[" * 2000 + "]" * 2000
+    oversized = "x" * (MAX_EVENT_LINE_BYTES + 10)
+    consumer = LarkEventConsumer(daemon.settings)
+    consumer.proc = MagicMock()
+    consumer.proc.stdout = io.StringIO(f"{poison}\n{oversized}\n{json.dumps(valid)}\n")
+
+    next_event = consumer.iter_events()
+    delivered = threading.Event()
+
+    class InlineConsumer:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def iter_events(self) -> Callable[[], LarkMessageEvent | None]:
+            def _next() -> LarkMessageEvent | None:
+                event = next_event()
+                if event is None:
+                    delivered.wait(timeout=5)
+                    daemon.stop()
+                return event
+
+            return _next
+
+    daemon._consumer = InlineConsumer()  # type: ignore[assignment]
+    original_send = daemon.messenger.send
+
+    def _send_and_signal(message: OutboundMessage) -> dict[str, Any]:
+        result = original_send(message)
+        delivered.set()
+        return result
+
+    daemon.messenger.send = _send_and_signal  # type: ignore[method-assign]
+    daemon.dispatcher.messenger = daemon.messenger
+    with patch.object(daemon._stop_event, "wait", return_value=False):
+        daemon.run()
+
+    assert delivered.is_set()
+    assert daemon._restart_count == 0
+    assert "om_survives" in daemon.state.seen_message_ids
 
 
 def test_consumer_stop_kills_entire_process_group(

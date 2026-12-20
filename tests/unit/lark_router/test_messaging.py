@@ -263,6 +263,26 @@ def test_non_json_output_raises(
         messenger.send(msg)
 
 
+@pytest.mark.parametrize(
+    "stdout",
+    ["null", "[]", '[{"ok": true}]', '"ok"', "42", "true", "false"],
+)
+def test_non_object_json_output_raises_typed_permanent_error(
+    settings: RouterSettings, config: LarkRoutingConfig, stdout: str
+) -> None:
+    messenger = LarkMessenger(settings, config)
+    msg = OutboundMessage(chat_id=DELIVERY_CHAT_ID, text="hi")
+    with (
+        patch(
+            "qaas.lark_router.messaging.subprocess.run",
+            return_value=_completed(stdout=stdout),
+        ),
+        pytest.raises(LarkMessengerError, match="non-object JSON") as exc_info,
+    ):
+        messenger.send(msg)
+    assert exc_info.value.transient is False
+
+
 def test_timeout_raises_transient(
     settings: RouterSettings, config: LarkRoutingConfig
 ) -> None:
