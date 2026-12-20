@@ -15,6 +15,8 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from qaas.deployment.errors import ConfigValidationError
+from qaas.events.db import attach_events_dbapi, events_sidecar_target
+from qaas.events.models import EventsBase
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
 from qaas.orchestration.db import Base as OrchestrationBase
 
@@ -22,7 +24,11 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = [OrchestrationBase.metadata, EvidenceBase.metadata]
+target_metadata = [
+    OrchestrationBase.metadata,
+    EvidenceBase.metadata,
+    EventsBase.metadata,
+]
 
 
 def _resolve_url() -> URL:
@@ -78,6 +84,17 @@ def _attach_evidence_dbapi(dbapi_conn: Any, target: str) -> None:
         cursor.close()
 
 
+def _attach_sidecars_dbapi(
+    dbapi_conn: Any,
+    evidence_target: str | None,
+    events_target: str | None,
+) -> None:
+    if evidence_target is not None:
+        _attach_evidence_dbapi(dbapi_conn, evidence_target)
+    if events_target is not None:
+        attach_events_dbapi(dbapi_conn, events_target)
+
+
 def run_migrations_offline() -> None:
     """Run migrations in offline SQL generation mode."""
     url = _resolve_url()
@@ -102,13 +119,17 @@ def _run_sync(connection: Connection) -> None:
         context.run_migrations()
 
 
-async def _run_async(url: URL, sqlite_target: str | None) -> None:
+async def _run_async(
+    url: URL,
+    sqlite_target: str | None,
+    sqlite_events_target: str | None = None,
+) -> None:
     connectable = create_async_engine(url, poolclass=pool.NullPool)
-    if sqlite_target is not None:
+    if sqlite_target is not None or sqlite_events_target is not None:
 
         @event.listens_for(connectable.sync_engine, "connect")
         def _on_async_connect(dbapi_conn: Any, _record: Any) -> None:
-            _attach_evidence_dbapi(dbapi_conn, sqlite_target)
+            _attach_sidecars_dbapi(dbapi_conn, sqlite_target, sqlite_events_target)
 
     try:
         async with connectable.connect() as connection:
@@ -117,9 +138,13 @@ async def _run_async(url: URL, sqlite_target: str | None) -> None:
         await connectable.dispose()
 
 
-def _run_async_in_clean_context(url: URL, sqlite_target: str | None) -> None:
+def _run_async_in_clean_context(
+    url: URL,
+    sqlite_target: str | None,
+    sqlite_events_target: str | None = None,
+) -> None:
     def _invoke() -> None:
-        asyncio.run(_run_async(url, sqlite_target))
+        asyncio.run(_run_async(url, sqlite_target, sqlite_events_target))
 
     try:
         asyncio.get_running_loop()
@@ -137,23 +162,28 @@ def run_migrations_online() -> None:
     """Run migrations against a live sync or async SQLAlchemy URL."""
     url = _normalize_online_url(_resolve_url())
     sqlite_target = _sqlite_evidence_target(url)
+    sqlite_events_target = events_sidecar_target(url)
     supplied = config.attributes.get("connection")
     if supplied is not None:
-        if sqlite_target is not None and supplied.dialect.name == "sqlite":
-            _attach_evidence_dbapi(supplied.connection, sqlite_target)
+        if supplied.dialect.name == "sqlite" and (
+            sqlite_target is not None or sqlite_events_target is not None
+        ):
+            _attach_sidecars_dbapi(
+                supplied.connection, sqlite_target, sqlite_events_target
+            )
         _run_sync(supplied)
         return
 
     driver = url.drivername
     if "+asyncpg" in driver or "+aiosqlite" in driver:
-        _run_async_in_clean_context(url, sqlite_target)
+        _run_async_in_clean_context(url, sqlite_target, sqlite_events_target)
         return
     connectable = create_engine(url, poolclass=pool.NullPool)
-    if sqlite_target is not None:
+    if sqlite_target is not None or sqlite_events_target is not None:
 
         @event.listens_for(connectable, "connect")
         def _on_sync_connect(dbapi_conn: Any, _record: Any) -> None:
-            _attach_evidence_dbapi(dbapi_conn, sqlite_target)
+            _attach_sidecars_dbapi(dbapi_conn, sqlite_target, sqlite_events_target)
 
     try:
         with connectable.connect() as connection:

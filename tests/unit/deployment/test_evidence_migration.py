@@ -21,6 +21,7 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from qaas.deployment.migrations import MIGRATIONS_DIR, run_db_migrations
+from qaas.events.models import EventsBase
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
 from qaas.orchestration.db import Base as OrchestrationBase
 
@@ -52,9 +53,20 @@ def _alembic_config(url: str) -> Config:
 
 
 def _make_attached_engine(
-    main_db: Path, evidence_db: Path, *, static: bool = False
+    main_db: Path,
+    evidence_db: Path,
+    events_db: Path | None = None,
+    *,
+    static: bool = False,
 ) -> Engine:
     escaped_ev = str(evidence_db).replace("'", "''")
+    if events_db is None:
+        events_db = (
+            ":memory:"
+            if str(main_db) == ":memory:"
+            else Path(str(Path(main_db).expanduser().resolve()) + ".events")
+        )
+    escaped_events = str(events_db).replace("'", "''")
     engine = create_engine(
         f"sqlite:///{main_db}",
         poolclass=StaticPool if static else NullPool,
@@ -65,7 +77,12 @@ def _make_attached_engine(
     def _attach_and_fk(dbapi_conn: Any, _record: Any) -> None:
         cursor = dbapi_conn.cursor()
         try:
-            cursor.execute(f"ATTACH DATABASE '{escaped_ev}' AS evidence")
+            cursor.execute("PRAGMA database_list")
+            attached = {row[1] for row in cursor.fetchall()}
+            if "evidence" not in attached:
+                cursor.execute(f"ATTACH DATABASE '{escaped_ev}' AS evidence")
+            if "events" not in attached:
+                cursor.execute(f"ATTACH DATABASE '{escaped_events}' AS events")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA busy_timeout=15000")
         finally:
@@ -181,9 +198,10 @@ def _assert_full_parity(migrated_engine: Engine, ref_engine: Engine) -> None:
 
     with migrated_engine.connect() as conn:
         ctx = MigrationContext.configure(conn, opts={"include_schemas": True})
-        diffs = compare_metadata(
-            ctx, [OrchestrationBase.metadata, EvidenceBase.metadata]
-        )
+        metadata = [OrchestrationBase.metadata, EvidenceBase.metadata]
+        if inspect(migrated_engine).get_table_names(schema="events"):
+            metadata.append(EventsBase.metadata)
+        diffs = compare_metadata(ctx, metadata)
         remaining = [
             diff
             for diff in diffs
@@ -258,18 +276,18 @@ def _insert_valid_bundle_and_shard(conn: Connection) -> None:
     )
 
 
-def test_single_alembic_head_is_0003_evidence() -> None:
+def test_single_alembic_head_is_0004_events() -> None:
     cfg = _alembic_config("sqlite://")
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0003_evidence"]
-    rev = script.get_revision("0003_evidence")
+    assert script.get_heads() == ["0004_events"]
+    rev = script.get_revision("0004_events")
     assert rev is not None
-    assert rev.down_revision == "0002_orchestration"
+    assert rev.down_revision == "0003_evidence"
     assert not rev.branch_labels
     assert rev.module.branch_labels is None
     assert rev.module.depends_on is None
-    prev = script.get_revision("0002_orchestration")
-    assert prev is not None and prev.down_revision == "0001_instance_baseline"
+    prev = script.get_revision("0003_evidence")
+    assert prev is not None and prev.down_revision == "0002_orchestration"
 
 
 def test_online_sqlite_nullpool_full_parity_fk_and_downgrade_upgrade(
@@ -287,7 +305,7 @@ def test_online_sqlite_nullpool_full_parity_fk_and_downgrade_upgrade(
         _run_alembic(engine, url, "upgrade", "head")
         _run_alembic(engine, url, "upgrade", "head")
 
-        assert _alembic_version(engine) == "0003_evidence"
+        assert _alembic_version(engine) == "0004_events"
         assert _orchestration_tables_in_main(engine) == (EXPECTED_ORCHESTRATION_TABLES)
         assert "deployment_instance_metadata" in inspect(engine).get_table_names()
         _assert_full_parity(engine, ref_engine)
@@ -325,7 +343,7 @@ def test_online_sqlite_nullpool_full_parity_fk_and_downgrade_upgrade(
         assert "deployment_instance_metadata" in inspect(engine).get_table_names()
 
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0003_evidence"
+        assert _alembic_version(engine) == "0004_events"
         assert set(inspect(engine).get_table_names(schema="evidence")) == (
             EXPECTED_EVIDENCE_TABLES
         )
@@ -360,7 +378,7 @@ def test_online_sqlite_staticpool_upgrade_to_0003_downgrade_and_reupgrade(
         assert "deployment_instance_metadata" in inspect(engine).get_table_names()
 
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0003_evidence"
+        assert _alembic_version(engine) == "0004_events"
         _assert_full_parity(engine, ref_engine)
     finally:
         engine.dispose()
@@ -382,7 +400,7 @@ def test_async_sqlite_runner_creates_evidence_schema_and_0003_head(
         tmp_path / "async_ref_main.sqlite", tmp_path / "async_ref_ev.sqlite"
     )
     try:
-        assert _alembic_version(engine) == "0003_evidence"
+        assert _alembic_version(engine) == "0004_events"
         _assert_full_parity(engine, ref_engine)
         assert _orchestration_tables_in_main(engine) == (EXPECTED_ORCHESTRATION_TABLES)
     finally:

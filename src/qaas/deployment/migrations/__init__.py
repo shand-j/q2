@@ -44,7 +44,7 @@ from qaas.deployment.models import BLUEPRINT_VERSION, LOGICAL_DATABASES
 MIGRATIONS_DIR = Path(__file__).resolve().parent
 DB_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
-SCHEMA_REVISION_HEAD = "0003_evidence"
+SCHEMA_REVISION_HEAD = "0004_events"
 DEFAULT_BLUEPRINT_VERSION = BLUEPRINT_VERSION
 ALLOWED_LOGICAL_DATABASES = frozenset(LOGICAL_DATABASES)
 
