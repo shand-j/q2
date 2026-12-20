@@ -1448,7 +1448,14 @@ def test_b4_unreadable_gitdir_does_not_abort_tick_for_healthy_sessions(
     good.goal_state = "paused"
     good.is_running = False
     registry = Registry(sessions={"s_good": good})
-    _due_job(scheduler, registry, "s_good")
+    now = datetime(2026, 12, 20, 5, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(scheduler, "_utc_now", lambda: now)
+    _due_job(
+        scheduler,
+        registry,
+        "s_good",
+        scheduled_for=now - timedelta(minutes=1),
+    )
     save_registry(registry, scheduler.registry_path)
     scheduler._server_info = SERVER
     original_is_file = Path.is_file
@@ -1465,7 +1472,10 @@ def test_b4_unreadable_gitdir_does_not_abort_tick_for_healthy_sessions(
         "get_oauth_usage",
         lambda _info: [
             QuotaWindowUsage(
-                QuotaType.FIVE_HOUR, 0.10, "2026-12-20T05:31:35Z", "limit5h"
+                QuotaType.FIVE_HOUR,
+                0.10,
+                (now - timedelta(minutes=5)).isoformat(),
+                "limit5h",
             )
         ],
     )

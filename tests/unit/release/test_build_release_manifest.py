@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -1410,8 +1411,24 @@ def test_check_rejects_lone_surrogate_escape_without_traceback(
             id="null-release-signature-attestation",
         ),
         pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature="unsigned"),
+            id="unsigned-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature=[]),
+            id="list-release-signature-attestation",
+        ),
+        pytest.param(
+            lambda m: m["safety_attestations"].update(release_signature={}),
+            id="dict-release-signature-attestation",
+        ),
+        pytest.param(
             lambda m: m.update(safety_attestations={}),
             id="empty-safety-attestations",
+        ),
+        pytest.param(
+            lambda m: m.update(safety_attestations=[]),
+            id="list-safety-attestations",
         ),
         pytest.param(
             lambda m: m.pop("safety_attestations"),
@@ -1423,7 +1440,7 @@ def test_check_failed_without_blocked_attestation_does_not_print_bare_unsigned(
     repo_root: Path, tmp_path: Path, mutation: Any
 ) -> None:
     """Regression (R3): CHECK FAILED without a valid release_signature attestation
-    must not print 'Signature: unsigned (blocked: no release key provisioned)'."""
+    must print 'Signature: invalid (...)', never 'Signature: unsigned'."""
     out = build(tmp_path, repo_root)
     manifest = load_manifest(out)
     mutation(manifest)
@@ -1431,11 +1448,56 @@ def test_check_failed_without_blocked_attestation_does_not_print_bare_unsigned(
     proc = run_manifest(repo_root, "--check", str(out))
     assert proc.returncode == 1, proc.stderr
     assert "CHECK FAILED" in proc.stdout
-    assert (
-        "Signature: unsigned (blocked: no release key provisioned)" not in proc.stdout
+    assert "Signature: unsigned" not in proc.stdout
+    assert "Signature: invalid (unattested:" in proc.stdout
+    assert "safety_attestations" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        pytest.param("--at-all-report", id="at-all-report-nul"),
+        pytest.param("--live-evidence", id="live-evidence-nul"),
+        pytest.param("--review-provenance", id="review-provenance-nul"),
+    ],
+)
+def test_build_rejects_embedded_nul_evidence_path_without_traceback(
+    repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    """Regression (R2): in-process build with NUL evidence path exits 2 cleanly."""
+    spec = importlib.util.spec_from_file_location(
+        "build_release_manifest_nul_under_test",
+        REPO_ROOT_FROM_FILE / SCRIPT,
     )
-    assert "Signature: unsigned (unattested:" in proc.stdout
-    assert "release_signature" in proc.stderr
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    out = tmp_path / "nul-build-manifest.json"
+    value = (
+        "spike=docs/release/live.json\x00"
+        if flag == "--live-evidence"
+        else "docs/release/evidence.json\x00"
+    )
+    rc = module.main(
+        [
+            "--repo-root",
+            str(repo_root),
+            flag,
+            value,
+            "--gate",
+            "ruff-check=0",
+            "--output",
+            str(out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "FATAL:" in captured.err
+    assert "NUL" in captured.err
+    assert "Traceback" not in captured.err
+    assert not out.exists()
 
 
 def test_attach_rejects_incomplete_summary_count_at_build_and_check(
@@ -1482,3 +1544,153 @@ def test_attach_rejects_incomplete_summary_count_at_build_and_check(
     assert check_proc.returncode == 1
     assert "incomplete" in check_proc.stderr
     assert "CHECK OK" not in check_proc.stdout
+
+
+def test_no_pytest_skip_guards_for_locked_aiosqlite() -> None:
+    """Regression (B1): aiosqlite is locked in dev; no test may silently skip."""
+    guard_name = "import" + "orskip"
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT_FROM_FILE / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = (
+                func.attr
+                if isinstance(func, ast.Attribute)
+                else func.id
+                if isinstance(func, ast.Name)
+                else None
+            )
+            if name == guard_name:
+                offenders.append(
+                    f"{path.relative_to(REPO_ROOT_FROM_FILE)}:{node.lineno}"
+                )
+    assert offenders == []
+
+
+def _build_attached_synth_manifest(
+    tmp_path: Path, repo_root: Path, section: str
+) -> tuple[Path, Path, Path]:
+    synth = make_synthetic_repo(tmp_path, repo_root)
+    evidence = synth / "docs/release/evidence.json"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    if section == "acceptance_evidence":
+        evidence.write_text(json.dumps(passing_at_report()) + "\n", encoding="utf-8")
+        flag = ["--at-all-report", "docs/release/evidence.json"]
+    elif section == "live_qualification":
+        evidence.write_text('{"spike": "synthetic"}\n', encoding="utf-8")
+        flag = ["--live-evidence", "spike=docs/release/evidence.json"]
+    else:
+        evidence.write_text(json.dumps(valid_provenance()) + "\n", encoding="utf-8")
+        flag = ["--review-provenance", "docs/release/evidence.json"]
+    out = build(tmp_path, repo_root, "--repo-root", str(synth), *flag)
+    return synth, out, evidence
+
+
+def _set_recorded_path(manifest: dict[str, Any], section: str, value: str) -> None:
+    if section == "acceptance_evidence":
+        manifest["acceptance_evidence"]["aggregated_report"]["path"] = value
+    elif section == "live_qualification":
+        manifest["live_qualification"]["reports"]["spike"]["path"] = value
+    else:
+        manifest["review_provenance"]["path"] = value
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("acceptance_evidence", id="acceptance-evidence"),
+        pytest.param("live_qualification", id="live-qualification"),
+        pytest.param("review_provenance", id="review-provenance"),
+    ],
+)
+def test_check_rejects_enametoolong_recorded_path_without_traceback(
+    repo_root: Path, tmp_path: Path, section: str
+) -> None:
+    """Regression (NB-1): >255-byte path component -> clean [FAIL] exit 1."""
+    synth, out, _ = _build_attached_synth_manifest(tmp_path, repo_root, section)
+    manifest = load_manifest(out)
+    _set_recorded_path(manifest, section, "docs/release/" + "a" * 5000 + ".json")
+    write_canonical(out, manifest)
+
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL]" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "OSError" not in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("acceptance_evidence", id="acceptance-evidence"),
+        pytest.param("live_qualification", id="live-qualification"),
+        pytest.param("review_provenance", id="review-provenance"),
+    ],
+)
+@pytest.mark.parametrize(
+    "loop_kind",
+    [pytest.param("self", id="self-loop"), pytest.param("mutual", id="mutual-loop")],
+)
+def test_check_rejects_symlink_loop_recorded_path_without_traceback(
+    repo_root: Path, tmp_path: Path, section: str, loop_kind: str
+) -> None:
+    """Regression (NB-1): symlink loop in recorded path -> clean [FAIL] exit 1."""
+    synth, out, _ = _build_attached_synth_manifest(tmp_path, repo_root, section)
+    release_dir = synth / "docs/release"
+    if loop_kind == "self":
+        (release_dir / "loop.json").symlink_to("loop.json")
+        recorded = "docs/release/loop.json"
+    else:
+        (release_dir / "loop-a.json").symlink_to("loop-b.json")
+        (release_dir / "loop-b.json").symlink_to("loop-a.json")
+        recorded = "docs/release/loop-a.json"
+
+    manifest = load_manifest(out)
+    _set_recorded_path(manifest, section, recorded)
+    write_canonical(out, manifest)
+
+    proc = run_manifest(synth, "--check", str(out), script_root=repo_root)
+    assert proc.returncode == 1, proc.stderr
+    assert "[FAIL]" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "RuntimeError" not in proc.stderr
+    assert "CHECK OK" not in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [pytest.param("build", id="build"), pytest.param("check", id="check")],
+)
+def test_main_rejects_nul_repo_root_without_traceback(
+    repo_root: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    """Regression (NB-2): in-process NUL --repo-root -> FATAL: exit 2, no traceback."""
+    spec = importlib.util.spec_from_file_location(
+        "build_release_manifest_repo_root_nul_under_test",
+        REPO_ROOT_FROM_FILE / SCRIPT,
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    valid = build(tmp_path, repo_root)
+    out = tmp_path / "nul-repo-root-manifest.json"
+    argv = ["--repo-root", str(repo_root) + "\x00"]
+    if mode == "check":
+        argv += ["--check", str(valid)]
+    else:
+        argv += ["--gate", "ruff-check=0", "--output", str(out)]
+
+    rc = module.main(argv)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "FATAL:" in captured.err
+    assert "Traceback" not in captured.err
+    assert not out.exists()

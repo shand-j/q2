@@ -203,8 +203,9 @@ verification key is provisioned`). The `Signature:` line printed by `--check`
 is derived from the manifest itself: `unsigned (blocked: no release key
 provisioned)` only when all four fields are present and null **and**
 `safety_attestations.release_signature` equals `blocked: no release key
-provisioned`; `unsigned (unattested: ...)` when the four fields are null but
-that blocked attestation is missing or invalid (which also fails `--check`);
+provisioned`; `invalid (unattested: ...)` when the four fields are null but
+that blocked attestation is missing or invalid (which also fails `--check`
+without printing a misleading `Signature: unsigned` label above `CHECK FAILED`);
 `unverified (non-null ...)` when any signature field is populated; and
 `invalid (missing required fields: ...)` / `invalid (unrecognized fields: ...)`
 / `invalid (signature block is not a JSON object)` when the block is
@@ -341,8 +342,12 @@ Reads raw manifest bytes (no universal-newline normalization) and verifies:
 
 All type/structure violations produce clean `[FAIL]` diagnostics instead of
 tracebacks — including non-string/unhashable `status` values (`[]`, `{}`),
-embedded NUL (`\x00`) bytes in recorded paths or raw manifest bytes, and
-non-encodable escaped lone surrogates. `source_identity.ofs.provenance_path`
+embedded NUL (`\x00`) bytes in recorded paths or raw manifest bytes,
+non-encodable escaped lone surrogates, over-long path components
+(`ENAMETOOLONG`), symlink loops (`ELOOP` / `RuntimeError` from `Path.resolve()`),
+and unreadable evidence files (`OSError`). An invalid or NUL-containing
+`--repo-root` (reachable from in-process callers) fails with `FATAL:` and exit
+`2` before any verification or build work. `source_identity.ofs.provenance_path`
 must equal `templates/ofs/v0.2.0/upstream/PROVENANCE.json`.
 Because `tree_clean` is verified, `--check` only passes when the manifest
 lives in a tree as clean as the one it was built in — build outside the repo
