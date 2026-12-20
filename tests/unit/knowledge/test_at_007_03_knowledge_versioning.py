@@ -133,7 +133,9 @@ async def test_client_owner_correction_supersedes_old_rule_and_preserves_audit(
         journey_v2,
         content=RecordContent(
             title="Checkout journey rounding",
-            content_text="Corrected: checkout journey rounds each line item using HALF_EVEN.",
+            content_text=(
+                "Corrected: checkout journey rounds each line item using HALF_EVEN."
+            ),
         ),
     )
     assert correction.action == "correct"

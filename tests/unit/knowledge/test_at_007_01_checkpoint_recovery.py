@@ -19,6 +19,7 @@ from qaas.knowledge.connectors import (
 )
 from qaas.knowledge.errors import KnowledgeValidationError
 from qaas.knowledge.models import IngestionHealthStatus
+
 from .conftest import (
     INSTANCE_ID,
     REVISION_V1,
