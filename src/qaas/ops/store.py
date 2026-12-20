@@ -583,9 +583,10 @@ class OpsStore(Protocol):
         """Return the store-shared workspace capacity/warm-pool lock."""
         ...
 
-    def capacity_guard(self) -> AsyncIterator[None]:
+    @asynccontextmanager
+    async def capacity_guard(self) -> AsyncIterator[None]:
         """Serialize workspace-wide capacity checks and lease mutations."""
-        ...
+        yield
 
     async def claim_warm_pool_entry(
         self, instance_id: str, entry_id: str

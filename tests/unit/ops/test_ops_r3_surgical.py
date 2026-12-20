@@ -27,7 +27,11 @@ from qaas.ops.records import (
 )
 from qaas.ops.scorecards import ScorecardEngine
 from qaas.ops.store import InMemoryOpsStore
-from qaas.ops.telemetry import InMemoryTelemetryBackend, OpsTelemetry, TelemetrySanitizer
+from qaas.ops.telemetry import (
+    InMemoryTelemetryBackend,
+    OpsTelemetry,
+    TelemetrySanitizer,
+)
 
 from .conftest import FOREIGN_INSTANCE_ID, OpsRig
 from .ops_helpers import (
@@ -70,9 +74,7 @@ async def test_r3_two_instance_workspace_ceiling_holds(
             )
             for i in range(32)
         ]
-        await asyncio.gather(
-            *(managers[i % 8].acquire(r) for i, r in enumerate(reqs))
-        )
+        await asyncio.gather(*(managers[i % 8].acquire(r) for i, r in enumerate(reqs)))
         active = await store.list_capacity_leases(states=("active",))
         assert len(active) <= 8, (
             f"workspace ceiling 8 breached across 2 instances "
@@ -137,9 +139,7 @@ async def test_r3_outbox_gap_does_not_mask_terminal_run_coverage(
         make_run_spec(ops_rig.run_spec_template, event_id=str(uuid4())),
         final_state=RunState.PROPOSED,
     )
-    tel = OpsTelemetry(
-        ops_rig.ops_store, ops_rig.telemetry_backend, max_outbox=1
-    )
+    tel = OpsTelemetry(ops_rig.ops_store, ops_rig.telemetry_backend, max_outbox=1)
     ctx = CorrelationContext(
         instance_id=ops_rig.instance_id, run_id=run.run_id, attempt=1
     )
@@ -147,8 +147,7 @@ async def test_r3_outbox_gap_does_not_mask_terminal_run_coverage(
     await tel.record_log("second-evicts-first", ctx)
     gaps = await ops_rig.ops_store.list_telemetry_gaps(ops_rig.instance_id)
     assert any(
-        g.subject_kind == "telemetry_outbox" and g.run_id == run.run_id
-        for g in gaps
+        g.subject_kind == "telemetry_outbox" and g.run_id == run.run_id for g in gaps
     )
     coverage = await tel.verify_correlation_coverage(ops_rig.instance_id)
     assert coverage.compliant is False
@@ -169,9 +168,7 @@ async def test_r3_model_call_gap_does_not_mask_terminal_run_coverage(
         instance_id=ops_rig.instance_id,
         run_id=run.run_id,
         attempt=1,
-        model_route=ModelRoute(
-            mode="client", provider="p", model="m", route_id="r"
-        ),
+        model_route=ModelRoute(mode="client", provider="p", model="m", route_id="r"),
     )
     await tel.record_model_call(ctx, outcome="succeeded", cost_usd=0.01)
     coverage = await tel.verify_correlation_coverage(ops_rig.instance_id)
@@ -217,9 +214,7 @@ async def test_r3_healthy_150ms_export_succeeds_at_default_timeout(
 
     backend = _SlowHealthyBackend()
     tel = OpsTelemetry(ops_rig.ops_store, backend)
-    ctx = CorrelationContext.from_run_spec(
-        make_run_spec(ops_rig.run_spec_template)
-    )
+    ctx = CorrelationContext.from_run_spec(make_run_spec(ops_rig.run_spec_template))
     for i in range(3):
         await tel.record_log(f"batch-{i}", ctx)
     result = await tel.flush(ops_rig.instance_id)
@@ -278,11 +273,7 @@ async def test_r3_reconcile_checks_derived_cost_scalars(ops_rig: OpsRig) -> None
         ("unattributed_cost_rows", ["forged-row"]),
     ):
         tampered = report.model_copy(
-            update={
-                "cost_report": report.cost_report.model_copy(
-                    update={field: value}
-                )
-            }
+            update={"cost_report": report.cost_report.model_copy(update={field: value})}
         )
         with pytest.raises(ReconciliationError, match="reconciliation"):
             await sc.assert_reconciled(tampered)

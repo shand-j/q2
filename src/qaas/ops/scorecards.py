@@ -603,9 +603,7 @@ class ScorecardEngine:
             rid: _safe_fsum(amounts, f"run {rid}")
             for rid, amounts in run_amounts.items()
         }
-        shared_total = _safe_fsum(
-            (c.amount_usd for c in shared_costs), "shared costs"
-        )
+        shared_total = _safe_fsum((c.amount_usd for c in shared_costs), "shared costs")
 
         runs = [
             r

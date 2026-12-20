@@ -265,7 +265,9 @@ class TelemetrySanitizer:
             provider = "none"
             model = "none"
         else:
-            provider = self.scrub_text(route.provider, max_length=64).strip() or REDACTED
+            provider = (
+                self.scrub_text(route.provider, max_length=64).strip() or REDACTED
+            )
             model = self.scrub_text(route.model, max_length=128).strip() or REDACTED
         if (provider, model, route_id) != (
             route.provider,
@@ -812,7 +814,10 @@ class OpsTelemetry:
             )
             if ctx is None:
                 subject = f"{run.run_id}:{run.attempt}"
-                if (run.run_id, run.attempt) in run_gap_keys or subject in run_gap_subjects:
+                if (
+                    run.run_id,
+                    run.attempt,
+                ) in run_gap_keys or subject in run_gap_subjects:
                     covered_runs += 1
                 else:
                     uncovered.append(f"terminal_run:{subject}")
