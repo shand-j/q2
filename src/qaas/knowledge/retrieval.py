@@ -486,18 +486,31 @@ class KnowledgeRetriever:
             ),
             KnowledgeRecordRow.classification.in_(allowed_classes),
         )
+        prov_source = KnowledgeRecordRow.provenance[0]["source"].as_string()
         if f.repository is not None:
-            stmt = stmt.where(KnowledgeRecordRow.repository == f.repository)
+            stmt = stmt.where(
+                or_(
+                    KnowledgeRecordRow.repository == f.repository,
+                    KnowledgeRecordRow.source_object_uri.like(
+                        f"repo://{f.repository}/%"
+                    ),
+                    prov_source == f.repository,
+                    prov_source.like(f"repo://{f.repository}/%"),
+                )
+            )
         if f.source_revision is not None:
             rev = f.source_revision
-            clauses = [
-                KnowledgeRecordRow.revision == rev,
-                KnowledgeRecordRow.source_object_digest == rev,
-                KnowledgeRecordRow.content_sha256 == rev,
-            ]
-            if GIT_REVISION_RE.match(rev):
-                clauses.append(KnowledgeRecordRow.revision == rev)
-            stmt = stmt.where(or_(*clauses))
+            prov_version = KnowledgeRecordRow.provenance[0][
+                "source_version"
+            ].as_string()
+            stmt = stmt.where(
+                or_(
+                    KnowledgeRecordRow.revision == rev,
+                    KnowledgeRecordRow.source_object_digest == rev,
+                    KnowledgeRecordRow.content_sha256 == rev,
+                    prov_version == rev,
+                )
+            )
         if f.environment is not None:
             stmt = stmt.where(
                 or_(
