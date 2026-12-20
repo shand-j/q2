@@ -22,23 +22,29 @@ client payloads into runbook parameters, alerts, or audit reasons.
 
 Enforced invariants (`AT-012-03`):
 
-1. **Least privilege per step:** every step declares `required_role`. An
-   operator lacking that role is denied before any side effect and the denial
-   is appended to the immutable hash-chained `ops_audit` log.
-2. **Separation of duties on destructive steps:** any step with
+1. **Pre-flight least privilege per step:** every step declares `required_role`.
+   All step role requirements are checked **before** step 1 executes; an
+   operator lacking any required role is recorded `status="denied"` with zero
+   partial side effects and a hash-chained `ops_audit` denial.
+2. **Canonical separation of duties:** operator and approver identities are
+   canonicalized (`strip().casefold()`) before comparison. Any step with
    `destructive: true` or `requires_approval: true` requires an `approver`
-   distinct from `operator` holding `incident_commander` or `release_manager`.
-3. **Immutable audit:** start, each step outcome, each recovery check, denials,
-   and completion append `AuditRecord` rows chained via `compute_audit_digest`
-   (`verify_audit_chain` must pass at completion).
+   distinct from `operator` holding `incident_commander` or `release_manager`
+   (whitespace/case self-approval variants are denied).
+3. **Immutable, target-bound audit:** start, each step outcome, each recovery
+   check, denials, failures, and completion append `AuditRecord` rows chained
+   via `compute_audit_digest` (`verify_audit_chain` must pass). Step and check
+   `request_digest`s commit to the redacted action `params`.
 4. **Evidence and audit preservation:** runbooks never delete
    `orchestration_*`, `evidence_*`, or `events_*` history, never wipe partial
    `ShardState.evidence_refs`, and never overwrite a `QUARANTINED` shard with
    `CANCELLED`. Resources protected by active `QUARANTINE`, `SECURITY`, or
    `LEGAL` holds are excluded from orphan reclamation.
-5. **Verified recovery:** a runbook is marked `succeeded` only after every
-   `recovery_checks` entry passes. Otherwise it fails closed with
-   `RunbookVerificationError`.
+5. **Fail-closed handlers and verified recovery:** missing `restore_handler`,
+   `rollback_handler`, or `replay_handler` returns `ok=False` (never a simulated
+   success). A runbook is marked `succeeded` only after every `recovery_checks`
+   entry passes; any step failure, failed check, or raised exception marks the
+   execution terminally `failed`, audits `runbook.failed`, and re-raises.
 
 ## Runbook catalog
 

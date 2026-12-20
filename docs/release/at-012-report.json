@@ -6,14 +6,164 @@
         {
           "nodeid": "tests/unit/ops/test_ops_at_012_01_correlation_outage.py::test_at_012_01_correlation_chain_and_backend_outage",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_artifact_uri_and_secret_ref_embedded_secret_scrubbed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc0-export_and_query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc0-health]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc0-query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc1-export_and_query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc1-health]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc1-query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc2-export_and_query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc2-health]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc2-query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc3-export_and_query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc3-health]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc3-query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc4-export_and_query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc4-health]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc4-query]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_hang_times_out[export_hang]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_hang_times_out[health_hang]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_query_exception_contained_in_inspect_run",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_concurrent_first_signals_sql_unique_sequences",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_correlation_ids_scrubbed_in_envelope_and_gaps[False]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_correlation_ids_scrubbed_in_envelope_and_gaps[True]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_independent_reader_tamper_and_missing_blob_no_crash",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_mixed_instance_outbox_batch_rejected[memory]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_mixed_instance_outbox_batch_rejected[sql]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_nonfinite_attributes_rejected_and_never_persisted",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_outbox_overflow_accounted_and_gap_recorded",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_sequence_monotonic_across_flush_and_restart",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[False]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[True]",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 1,
+      "passed": 31,
       "skipped": 0,
       "status": "passed",
       "tests": [
-        "tests/unit/ops/test_ops_at_012_01_correlation_outage.py::test_at_012_01_correlation_chain_and_backend_outage"
+        "tests/unit/ops/test_ops_at_012_01_correlation_outage.py::test_at_012_01_correlation_chain_and_backend_outage",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_artifact_uri_and_secret_ref_embedded_secret_scrubbed",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc0-export_and_query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc0-health]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc0-query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc1-export_and_query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc1-health]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc1-query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc2-export_and_query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc2-health]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc2-query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc3-export_and_query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc3-health]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc3-query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc4-export_and_query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc4-health]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_exceptions_never_escape_flush_or_inspect[exc4-query]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_hang_times_out[export_hang]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_hang_times_out[health_hang]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_backend_query_exception_contained_in_inspect_run",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_concurrent_first_signals_sql_unique_sequences",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_correlation_ids_scrubbed_in_envelope_and_gaps[False]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_correlation_ids_scrubbed_in_envelope_and_gaps[True]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_independent_reader_tamper_and_missing_blob_no_crash",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_mixed_instance_outbox_batch_rejected[memory]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_mixed_instance_outbox_batch_rejected[sql]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_nonfinite_attributes_rejected_and_never_persisted",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_outbox_overflow_accounted_and_gap_recorded",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_sequence_monotonic_across_flush_and_restart",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[False]",
+        "tests/unit/ops/test_ops_r2_telemetry_security.py::test_r2_signal_names_scrubbed_and_bounded[True]"
       ]
     },
     {
@@ -22,14 +172,24 @@
         {
           "nodeid": "tests/unit/ops/test_ops_at_012_02_actionable_alerting.py::test_at_012_02_qe_work_items_vs_actionable_alerts",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_partial_alert_rules_no_keyerror",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_resolved_alert_refires_on_recurrence",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 1,
+      "passed": 3,
       "skipped": 0,
       "status": "passed",
       "tests": [
-        "tests/unit/ops/test_ops_at_012_02_actionable_alerting.py::test_at_012_02_qe_work_items_vs_actionable_alerts"
+        "tests/unit/ops/test_ops_at_012_02_actionable_alerting.py::test_at_012_02_qe_work_items_vs_actionable_alerts",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_partial_alert_rules_no_keyerror",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_resolved_alert_refires_on_recurrence"
       ]
     },
     {
@@ -38,14 +198,64 @@
         {
           "nodeid": "tests/unit/ops/test_ops_at_012_03_incident_rehearsal.py::test_at_012_03_incident_rehearsal",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_destructive_params_bound_in_audit_digest",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_preflight_step_authz_no_partial_side_effects",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_replay_without_handler_does_not_claim_success",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_restore_without_handler_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_rollback_unknown_target_without_handler_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[Sec@Example.Invalid-sec@example.invalid]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[sec@example.invalid-   ]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[sec@example.invalid- sec@example.invalid]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[sec@example.invalid-sec@example.invalid ]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_verify_exception_marks_failed_and_audits",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 1,
+      "passed": 11,
       "skipped": 0,
       "status": "passed",
       "tests": [
-        "tests/unit/ops/test_ops_at_012_03_incident_rehearsal.py::test_at_012_03_incident_rehearsal"
+        "tests/unit/ops/test_ops_at_012_03_incident_rehearsal.py::test_at_012_03_incident_rehearsal",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_destructive_params_bound_in_audit_digest",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_preflight_step_authz_no_partial_side_effects",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_replay_without_handler_does_not_claim_success",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_restore_without_handler_fails_closed",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_rollback_unknown_target_without_handler_fails_closed",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[Sec@Example.Invalid-sec@example.invalid]",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[sec@example.invalid-   ]",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[sec@example.invalid- sec@example.invalid]",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_self_approval_variants_denied[sec@example.invalid-sec@example.invalid ]",
+        "tests/unit/ops/test_ops_r2_runbook_alerting.py::test_r2_verify_exception_marks_failed_and_audits"
       ]
     },
     {
@@ -54,14 +264,79 @@
         {
           "nodeid": "tests/unit/ops/test_ops_at_012_04_capacity_warm_pool.py::test_at_012_04_capacity_ceilings_and_warm_pool_isolation",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_multi_manager_capacity_ceiling_holds_on_sqlite",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_multi_manager_warm_checkout_single_lease",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_queued_allow_warm_false_gets_fresh_vm",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_ttl_aware_datetime_comparison",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/etc/../home/runner/.bashrc]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/etc/../root/.ssh/id_rsa]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/etc/cron.d/persisted-job]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/opt/qaas/runner-work/leftover.json]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/opt/toolchain/../../qaas/work/payload]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../home/runner/secret.txt]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../tmp/client-secret.py]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/local/bin/implant]",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_untrusted_attester_rejected",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 1,
+      "passed": 14,
       "skipped": 0,
       "status": "passed",
       "tests": [
-        "tests/unit/ops/test_ops_at_012_04_capacity_warm_pool.py::test_at_012_04_capacity_ceilings_and_warm_pool_isolation"
+        "tests/unit/ops/test_ops_at_012_04_capacity_warm_pool.py::test_at_012_04_capacity_ceilings_and_warm_pool_isolation",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_multi_manager_capacity_ceiling_holds_on_sqlite",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_multi_manager_warm_checkout_single_lease",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_queued_allow_warm_false_gets_fresh_vm",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_ttl_aware_datetime_comparison",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/etc/../home/runner/.bashrc]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/etc/../root/.ssh/id_rsa]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/etc/cron.d/persisted-job]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/opt/qaas/runner-work/leftover.json]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/opt/toolchain/../../qaas/work/payload]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../home/runner/secret.txt]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/../tmp/client-secret.py]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_path_traversal_and_implants_rejected[/usr/local/bin/implant]",
+        "tests/unit/ops/test_ops_r2_capacity_isolation.py::test_r2_warm_pool_untrusted_attester_rejected"
       ]
     },
     {
@@ -70,14 +345,49 @@
         {
           "nodeid": "tests/unit/ops/test_ops_at_012_05_economics_attribution.py::test_at_012_05_economics_and_outcome_attribution",
           "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_assert_reconciled_detects_all_tamper_vectors",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_estimated_claim_requires_confounders",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_overflow_cost_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_reconcile_report_uses_report_window_not_fresh_now",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_save_outcome_claim_conflict_consistent",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_shared_costs_conserve_segment_sums",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_unknown_proposal_and_outside_invoice_period_rejected",
+          "outcome": "passed"
         }
       ],
       "failed": 0,
-      "passed": 1,
+      "passed": 8,
       "skipped": 0,
       "status": "passed",
       "tests": [
-        "tests/unit/ops/test_ops_at_012_05_economics_attribution.py::test_at_012_05_economics_and_outcome_attribution"
+        "tests/unit/ops/test_ops_at_012_05_economics_attribution.py::test_at_012_05_economics_and_outcome_attribution",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_assert_reconciled_detects_all_tamper_vectors",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_estimated_claim_requires_confounders",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_overflow_cost_rejected",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_reconcile_report_uses_report_window_not_fresh_now",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_save_outcome_claim_conflict_consistent",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_shared_costs_conserve_segment_sums",
+        "tests/unit/ops/test_ops_r2_economics_reconciliation.py::test_r2_unknown_proposal_and_outside_invoice_period_rejected"
       ]
     }
   ],

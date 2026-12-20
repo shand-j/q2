@@ -72,22 +72,40 @@ and operational metadata keys:
 - Prompt, completion, raw source, PII, credential, authorization, cookie, and
   raw-payload keys are rejected in `strict=True` mode and stripped (with
   `redacted_keys` recorded) in non-blocking instrumentation mode.
+- Non-finite floats (`NaN`, `inf`, `-inf`) are rejected in strict mode and
+  dropped in instrumentation mode; `TelemetryEnvelope` rejects non-finite
+  attribute floats at validation.
 - Secret references must use `secret://`, `vault://`, or `env-ref://`.
 - `qaas.artifact_uri` values are parsed with `urllib.parse.urlsplit` and must
   be credential-free (`username`/`password`/`query`/`fragment` rejected).
-- String values are scrubbed with `GatewayRedactor`, token/private-key/URL
-  userinfo regexes, email masking, raw 64-hex masking, and bounded truncation
-  with a SHA-256 suffix.
+- All string values — including `*_ref` and `qaas.artifact_uri` paths, signal/
+  span/log `name`s (bounded to <=256 chars), free-form `CorrelationContext`
+  IDs (`workflow_id`, `sandbox_id`, `shard_id`, `acceptance_id`,
+  `idempotency_key`), `TelemetryGapRecord` attributes, and model-route labels —
+  pass through `GatewayRedactor`, token/private-key/URL userinfo regexes, email
+  masking, raw 64-hex masking, and length-bounded truncation with a SHA-256
+  suffix. `CorrelationContext.with_updates` re-validates on every update.
 
 `OpsTelemetry` journals every sanitized envelope to `ops_telemetry_outbox`
-(bounded, drop-oldest with `dropped` accounting) **before** export.
-`flush()` catches backend unavailability/transport errors and leaves envelopes
-buffered without raising into workflow or evidence paths.
+(bounded, drop-oldest) **before** export. Sequences are assigned atomically
+inside the store transaction from a durable per-instance high-water mark in
+`ops_telemetry_state`, so concurrent writers never collide and exported
+sequences never restart at 1 after a clean flush + process restart. Every
+eviction increments durable `dropped_pending` (reported by `flush().dropped`)
+and emits a `TelemetryGapRecord` (`subject_kind="telemetry_outbox"`).
+
+`flush()` and `inspect_run()` wrap **all** backend calls (`health()`, `export()`,
+`query()`) in `asyncio.wait_for` (`backend_timeout_seconds`, default `0.25s`)
+and broad `except Exception` containment (preserving `CancelledError`), so SDK
+errors (`httpx`, gRPC, `RuntimeError`) and hung backends never escape into run,
+runbook, or evidence paths.
 
 `IndependentEvidenceReader` reads run headers from `OrchestrationStore`,
 finalized bundles/artifacts from `EvidenceStore`, and original bytes from
 `ArtifactBlobStore` (verifying size and SHA-256), completely bypassing the
-telemetry backend.
+telemetry backend; appended (`ArtifactTooLargeError`) or missing
+(`EvidenceNotFoundError`) blobs yield `artifact_bytes_verified=False` rather
+than crashing.
 
 ### 4. Operational monitoring and actionable alerting (`FR-012-03`, `FR-012-04`)
 
@@ -116,9 +134,11 @@ dead-letter backlog, stale connector checkpoints, sandbox cap saturation,
 duplicate side effects, and orphan leaks. Every rule must resolve to a
 registered versioned runbook (`RB-012-*@v1.0.0`) at construction time.
 Alerts deduplicate on `(instance_id, condition, dedupe_key)`, auto-resolve when
-the condition clears, and require `ops_responder`, `security_responder`, or
-`incident_commander` to acknowledge. Ordinary QE outcomes (`QeOutcome`) create
-`QeWorkItem` rows only and never create alerts.
+the condition clears, re-fire (`FIRING`, `resolved_at=None`, audited
+`alert.opened`) on genuine recurrence, and require `ops_responder`,
+`security_responder`, or `incident_commander` to acknowledge. Custom rule
+subsets evaluate only configured conditions. Ordinary QE outcomes (`QeOutcome`)
+create `QeWorkItem` rows only and never create alerts.
 
 ### 5. Executable, policy-checked incident runbooks (`FR-012-05`)
 
@@ -130,16 +150,21 @@ assert exact parity.
 
 `RunbookExecutor` enforces:
 
-- Runbook-level `allowed_roles` and per-step `required_role` (`OpsRole`:
-  `ops_responder`, `security_responder`, `release_manager`,
-  `incident_commander`).
-- Independent approval (`approver != operator` with `incident_commander` or
-  `release_manager`) for every destructive or approval-gated step.
+- Runbook-level `allowed_roles` and **pre-flight** per-step `required_role`
+  (`OpsRole`: `ops_responder`, `security_responder`, `release_manager`,
+  `incident_commander`) checks before step 1 executes — an under-privileged
+  operator is recorded `status="denied"` with zero partial side effects.
+- Canonical separation of duties: operator and approver identities are
+  canonicalized (`strip().casefold()`) before comparison, rejecting whitespace
+  or case self-approval variants on destructive/approval-gated steps.
 - Immutable hash-chained `ops_audit` records for starts, steps, denials,
-  recovery checks, and completion, reusing PRD-003's `compute_audit_digest` /
-  `verify_audit_chain`.
-- Mandatory post-runbook `recovery_checks`; any failure raises
-  `RunbookVerificationError` and records `status="failed"`.
+  failures, recovery checks, and completion, reusing PRD-003's
+  `compute_audit_digest` / `verify_audit_chain`. Step and recovery digests bind
+  the canonical redacted action `params` (`_params_digest`).
+- Mandatory post-runbook `recovery_checks`. Any step failure, verification
+  failure, or raised exception (`execute` or `verify`) marks the execution
+  terminally `failed` (`recovery_verified=False`), appends `runbook.failed`,
+  and re-raises — never leaving `status="running"`.
 
 `InstanceOpsController` implements actions against instance-local stores and
 the injected `EffectProvider` (zero live Railway calls): durable
@@ -147,7 +172,11 @@ the injected `EffectProvider` (zero live Railway calls): durable
 credential revocation, TERM -> grace -> KILL stuck-run cleanup with
 `state=CANCELLED` + transition persisted atomically, partial `evidence_refs`
 preservation, `QUARANTINED` shard preservation, and hold-aware orphan
-reclamation (VMs, commands, and credentials).
+reclamation (VMs, commands, and credentials). `restore_handler`,
+`rollback_handler` (plus target membership in `known_good_deployments` when
+supplied), `replay_handler`, and `backup_verifier` fail closed when unconfigured
+— simulated restores, unreviewed rollbacks, or unreplayed DLQ claims never
+report success.
 
 ### 6. Capacity pools and fail-closed warm-pool reset (`FR-012-06`, `FR-012-07`)
 
@@ -161,18 +190,31 @@ false), `unit_api`, `browser`, `load`, and `high_risk`.
 - Per-source concurrency quotas, workspace-wide active ceiling, and durable
   FIFO queueing bounded by per-source and per-instance queue limits.
 - Shard-idempotent acquisition (`(instance_id, run_id, attempt, shard_id)`),
-  idempotent release, and TTL expiry promotion.
+  idempotent release, and TTL expiry promotion. TTL and promotion checks parse
+  RFC 3339 timestamps with `parse_iso` (never lexicographic string comparison)
+  and refresh `expires_at` on promotion so queue wait does not consume active
+  TTL. `allow_warm` is persisted on `CapacityLease` and honored on promotion.
+- All managers sharing an `OpsStore` coordinate through a store/engine-shared
+  per-instance `capacity_lock` (`OpsStore.capacity_lock`), eliminating
+  cross-manager check-then-act ceiling races.
 
 Fresh Railway Sandbox VMs remain the default (`warm_pool_enabled=False`).
 `WarmPoolManager` permits optional warm reuse only for sanitized, versioned,
 toolchain-only checkpoints whose filesystem, processes (no `uid=10001`
 survivors), browser state, credentials, and network identity (rotated session,
 flushed conntrack/DNS, fresh network namespace) are all proven reset, with
-matching image/toolchain digests and `sanitized=True` provenance. Checks run
-both at checkpoint registration and again at handout; any unproven dimension
-marks the entry `discarded`, audits the reason, destroys the VM via the
-provisioner, and falls back to a fresh VM. `high_risk` workloads never reuse
-warm sandboxes.
+matching image/toolchain digests, `sanitized=True`, and an `attested_by` in
+`authorized_attesters` (default `{"sandbox_broker"}`). Filesystem paths must be
+canonical POSIX paths (`posixpath.normpath`, rejecting `..`, `.`, `//`, NULs,
+and control characters) inside an explicit allowlist (`/opt/toolchain/`,
+`/ms-playwright/`, and pinned system/runner files), with explicit denies for
+`/qaas`, `/home`, `/root`, `/tmp`, `/etc/cron*`, `/etc/systemd*`, `/etc/ssh*`,
+`/usr/local`, and `/opt/qaas/runner-work`. Handout claims use an atomic
+compare-and-swap (`OpsStore.claim_warm_pool_entry`: `ready -> leased` under the
+shared lock + conditional SQL `UPDATE ... WHERE state='ready'`), so one warm VM
+can never be leased to two callers. Checks run at registration and handout; any
+unproven dimension discards + destroys the VM and falls back to a fresh VM.
+`high_risk` workloads never reuse warm sandboxes.
 
 ### 7. Engagement economics, scorecards, and reconciliation (`FR-012-08..10`, `NFR-012-02`)
 
@@ -181,9 +223,14 @@ warm sandboxes.
 `consultant_review`, `client_review`) to exactly one `instance_id` and
 `task_type`. Disabled model routes must carry `$0`. Allocated/estimated rows
 require an explicit `allocation_basis`. `record_cost` rejects references to
-foreign/missing runs, missing invoices, or mismatched invoice categories.
-`build_report` reconciles attributed rows to `InvoiceRecord`s within
-`CostTolerance.amount_tolerance_usd = $0.01`.
+foreign/missing runs or proposals, proposals bound to a different run, missing
+invoices, mismatched invoice categories, and costs outside the invoice period.
+`build_report` (anchored to explicit `[window_start, window_end]` or a trailing
+window) uses `math.fsum` and rejects `NaN`/`inf`/`OverflowError` with
+`ReconciliationError` (never serializing `inf` as `null` with
+`reconciled=True`), reconciling attributed rows to `InvoiceRecord`s within
+`CostTolerance.amount_tolerance_usd = $0.01`. `reconcile_report` always
+recomputes over `report.window_start`..`report.window_end`.
 
 `ScorecardEngine` (`scorecards.py`) computes `RatioMetric`s with explicit
 denominator definitions:
@@ -200,22 +247,29 @@ denominator definitions:
 
 Any zero denominator returns `value=None` and `status="insufficient_data"`.
 Scorecards segment by repository, task, profile, model route, and autonomy
-level. `OutcomeClaim` enforces `observed`, `platform_contributed`, or
-`estimated` labels with matching `BaselineRecord`, cohort, absolute counts,
-confounders and client-owned `ClientAssumption`s (plus rationale/method for
-contributed/estimated claims), and verifies observed counts against underlying
-records. `assert_reconciled` recomputes health and cost totals from raw rows
-(`count_tolerance=0`, `amount_tolerance_usd=$0.01`, `ratio_tolerance=1e-6`)
-and raises `ReconciliationError` on any drift.
+level. Shared costs (`run_id=None`) are allocated to a unique matching segment
+bucket per dimension or reported in an explicit `unattributed_shared:<task>`
+bucket so every dimension's segment costs sum to `overall.total_cost_usd`.
+`OutcomeClaim` enforces `observed`, `platform_contributed`, or `estimated`
+labels with matching `BaselineRecord`, cohort, absolute counts, confounders and
+client-owned `ClientAssumption`s (plus rationale for contributed and method for
+estimated claims), and verifies observed counts against underlying records.
+`SqlAlchemyOpsStore.save_outcome_claim` rejects conflicting `claim_id` reuse.
+`assert_reconciled` independently recomputes the `CostReport` over the exact
+report window and compares every health count, segment count, cost total,
+ratio numerator/denominator/value/status, segment key set, and per-dimension
+cost conservation (`count_tolerance=0`, `amount_tolerance_usd=$0.01`,
+`ratio_tolerance=1e-6`), raising `ReconciliationError` on any drift.
 
 ### 8. Migration coordination seam — deferred `0006_operations`
 
-`OpsBase.metadata` (`store.py`) defines 15 `ops_*` tables using **only portable
-SQLAlchemy types** (`String`, `Integer`, `Float`, `Text`, `JSON`; RFC 3339
-`String(40)` timestamps; no Postgres-only `JSONB`, `UUID`, `ARRAY`, or native
-`TIMESTAMP`), matching ADR-008 §9. `SqlAlchemyOpsStore` uses an in-process
-write lock plus `pg_advisory_xact_lock` on PostgreSQL for audit sequence
-allocation.
+`OpsBase.metadata` (`store.py`) defines 16 `ops_*` tables (including
+`ops_telemetry_state` for monotonic outbox sequences and pending drop counts)
+using **only portable SQLAlchemy types** (`String`, `Integer`, `Float`, `Text`,
+`JSON`; RFC 3339 `String(40)` timestamps; no Postgres-only `JSONB`, `UUID`,
+`ARRAY`, or native `TIMESTAMP`), matching ADR-008 §9. `SqlAlchemyOpsStore` uses
+an in-process write lock plus `pg_advisory_xact_lock` on PostgreSQL for audit
+and outbox sequence serialization.
 
 Because PRD-007 concurrently owns `0005_knowledge` and
 `src/qaas/deployment/migrations/{__init__,env}.py`, this PR intentionally does

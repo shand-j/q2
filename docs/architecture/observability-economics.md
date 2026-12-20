@@ -81,25 +81,34 @@ zero uncovered terminal runs or model calls.
 
 ### Content policy
 
-- Only allowlisted correlation and operational metadata keys are exported.
+- Only allowlisted correlation and operational metadata keys are exported;
+  non-finite floats (`NaN`/`inf`) are rejected.
 - Secret references must use `secret://`, `vault://`, or `env-ref://`.
 - Artifact URIs must be credential-free `s3://`, `evidence://`, `http://`, or
   `https://` references without query strings or fragments.
 - Prompts, raw source, PII fields, credentials, cookies, and raw request/
   response bodies are rejected in strict mode and stripped in instrumentation
-  mode. String values pass through token, URL-userinfo, private-key, email,
-  and raw-hex scrubbing plus bounded truncation.
+  mode. All string values — attributes, `*_ref`/`artifact_uri` paths, signal
+  names (<=256 chars), free-form correlation IDs, model-route labels, and gap
+  attributes — pass through token, URL-userinfo, private-key, email, and
+  raw-hex scrubbing plus length-bounded truncation.
 
 ### Backend outage (`FR-012-02`, `AT-012-01`)
 
-1. Signals are appended to `ops_telemetry_outbox` before export.
-2. `flush()` returns `backend_available=False` and retains envelopes when the
-   backend is unreachable; it never raises into run or evidence paths.
-3. During the outage, identity links remain queryable from `ops_identity_links`
+1. Signals are appended to `ops_telemetry_outbox` before export with atomically
+   assigned, durable per-instance sequences (`ops_telemetry_state`), so clean
+   flush + restart never reuses exported sequence numbers.
+2. `flush()` and `inspect_run()` bound every backend call (`health`, `export`,
+   `query`) with `asyncio.wait_for` (default `0.25s`) and contain all
+   `Exception`s, returning `backend_available=False` and retaining envelopes
+   without raising into run, runbook, or evidence paths.
+3. Bounded outbox evictions increment durable `dropped_pending` (reported in
+   `flush().dropped`) and emit `TelemetryGapRecord(subject_kind="telemetry_outbox")`.
+4. During the outage, identity links remain queryable from `ops_identity_links`
    and original run results/bundles/artifact bytes remain readable through
    `IndependentEvidenceReader` (SHA-256 + size verified against
-   `ArtifactBlobStore`).
-4. On recovery, `flush()` exports the backlog in sequence order and deletes
+   `ArtifactBlobStore`; appended or missing blobs return `False`, never crash).
+5. On recovery, `flush()` exports the backlog in sequence order and deletes
    acknowledged rows.
 
 ## 3. Monitoring and alert routing (`FR-012-03`, `FR-012-04`)
@@ -122,21 +131,29 @@ zero uncovered terminal runs or model calls.
 | Ordinary product test failure / rejected proposal | Any | **None** — `QeWorkItem` only | — |
 
 Alerts deduplicate on `(instance_id, condition, dedupe_key)`, scrub details,
-auto-resolve when cleared, and require `ops_responder`, `security_responder`,
-or `incident_commander` to acknowledge.
+auto-resolve when cleared, re-fire (`FIRING`, `resolved_at=None`) on recurrence,
+and require `ops_responder`, `security_responder`, or `incident_commander` to
+acknowledge.
 
 ## 4. Incident runbooks (`FR-012-05`)
 
 See [`docs/runbooks/README.md`](../runbooks/README.md) for the full catalog.
 Execution invariants:
 
-- Per-step least-privilege `OpsRole` checks (`ops_responder`,
-  `security_responder`, `release_manager`, `incident_commander`).
-- Destructive or approval-gated steps require an independent approver
-  (`approver != operator`).
-- Every start, step, denial, recovery check, and completion appends a
-  hash-chained `ops_audit` row (`verify_audit_chain`).
-- Recovery checks must pass before an execution is marked `succeeded`.
+- **Pre-flight** runbook and per-step least-privilege `OpsRole` checks
+  (`ops_responder`, `security_responder`, `release_manager`,
+  `incident_commander`) run before step 1; unauthorized executions record
+  `status="denied"` with zero side effects.
+- Destructive or approval-gated steps require an independent approver compared
+  after `strip().casefold()` canonicalization (`approver != operator`).
+- Every start, step, denial, failure, recovery check, and completion appends a
+  hash-chained `ops_audit` row (`verify_audit_chain`) whose `request_digest`
+  binds the redacted action `params`.
+- Recovery checks must pass before an execution is marked `succeeded`. Any step
+  failure, failed check, or exception marks `status="failed"` and audits
+  `runbook.failed` — never stuck in `running`.
+- Missing `restore_handler`, `rollback_handler`, or `replay_handler` fails
+  closed (no simulated restore/rollback or false DLQ replay success).
 - Stuck-run cleanup persists `cancel_requested` + `CANCELLED` header and
   transition atomically, runs TERM -> grace -> KILL, revokes credentials, and
   destroys VMs while preserving partial `evidence_refs` and `QUARANTINED`
@@ -156,15 +173,21 @@ workspace_sandbox_cap (Railway plan limit)
 Excess requests enter durable FIFO `QUEUED` state up to per-source and
 per-instance queue ceilings; further requests fail closed with
 `CapacityExceededError`. Authoring is fail-closed while `agent_authoring` is
-disabled.
+disabled. All managers sharing an `OpsStore` serialize acquire/release/promote
+under `store.capacity_lock(instance_id)`, parse TTLs as aware datetimes
+(`parse_iso`), refresh TTL on promotion, and persist `allow_warm` so fresh-only
+queued requests never receive warm VMs.
 
 Warm sandboxes are **off by default** (`warm_pool_enabled=False`). When
 explicitly enabled, a warm VM is handed out only if all six checks pass at
-registration **and** at handout:
+registration **and** at handout, claimed atomically via
+`OpsStore.claim_warm_pool_entry` (`ready -> leased` CAS):
 
-1. `filesystem`: only system/toolchain prefixes (`/usr/`, `/opt/toolchain/`,
-   `/etc/`, `/ms-playwright/`, etc.); no `/qaas/work`, `/qaas/out`,
-   `/qaas/scratch`, `/home`, or `/tmp` residue.
+1. `filesystem`: canonical POSIX paths (`posixpath.normpath`, rejecting `..`,
+   `.`, `//`, NULs) inside an explicit allowlist (`/opt/toolchain/`,
+   `/ms-playwright/`, pinned `/usr/bin/*`, `/etc/qaas/*`); explicit denies for
+   `/qaas/*`, `/home`, `/root`, `/tmp`, `/etc/cron*`, `/usr/local`,
+   `/opt/qaas/runner-work`, etc.
 2. `processes`: only allowlisted init/broker processes; zero `uid=10001`
    survivors.
 3. `browser_state`: empty (no cookies, storage, profiles, or cache).
@@ -173,7 +196,8 @@ registration **and** at handout:
    `conntrack_flushed=True`, `dns_cache_cleared=True`,
    `fresh_network_namespace=True`.
 6. `provenance`: `sanitized=True`, pinned `image_digest`, matching
-   `toolchain_digest`, expected `checkpoint_version`.
+   `toolchain_digest`, expected `checkpoint_version`, and `attested_by` in
+   `authorized_attesters` (default `sandbox_broker`).
 
 Any failure marks the entry `discarded`, writes an audit record, destroys the
 VM, and provisions a fresh VM. `high_risk` never uses the warm pool.
@@ -186,8 +210,10 @@ Every `CostRecord` binds `(instance_id, task_type, category)` with
 `amount_usd == quantity * unit_price_usd`. Categories: `infrastructure`,
 `execution`, `storage`, `network`, `model` (`$0` with explicit disabled route
 in M0–M2), `consultant_review`, `client_review`. Allocated/estimated rows
-require `allocation_basis`. Invoices reconcile to attributed rows within
-`$0.01`.
+require `allocation_basis`. `record_cost` validates run and proposal ownership
+and invoice category/period. Sums use `math.fsum` and reject `NaN`/`inf`/
+overflow via `ReconciliationError`. Invoices reconcile to attributed rows
+within `$0.01`.
 
 ### Documented formula denominators
 
@@ -201,7 +227,9 @@ require `allocation_basis`. Invoices reconcile to attributed rows within
 
 Segments: `repository`, `task_type`, `profile`, `model_route`,
 `autonomy_level` (`A1` deterministic default, `A2` when an authoring profile is
-present).
+present). Shared costs (`run_id=None`) are allocated to a unique matching
+segment bucket or an explicit `unattributed_shared:<task_type>` bucket so every
+dimension's segment totals sum to `overall.total_cost_usd` within `$0.01`.
 
 ### Outcome claims
 
@@ -211,8 +239,8 @@ absolute numerator/denominator, `cohort`, `confounders`, `client_assumptions`
 (owner + approver + timestamp), and `evidence_refs`.
 `platform_contributed` additionally requires `contribution_rationale`,
 non-empty `confounders`, and client assumptions; `estimated` requires
-`estimation_method` and client assumptions. Observed counts are checked
-against underlying records.
+`estimation_method`, non-empty `confounders`, and client assumptions. Observed
+counts are checked against underlying records.
 
 ### NFR-012-02 reconciliation tolerances
 
