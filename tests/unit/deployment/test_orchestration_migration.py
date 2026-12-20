@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -233,9 +235,16 @@ def test_upgrade_from_0001_preserves_rows_and_downgrade_drops_only_orchestration
 
 
 def test_async_sqlite_upgrade_head_creates_orchestration_tables(tmp_path: Path) -> None:
-    pytest.importorskip("aiosqlite")
     url = f"sqlite+aiosqlite:///{tmp_path / 'async_qaas_app.sqlite'}"
     run_alembic_upgrade(url)
+
+    async def _assert_aiosqlite_driver() -> None:
+        async with aiosqlite.connect(tmp_path / "async_qaas_app.sqlite") as conn:
+            assert isinstance(conn, aiosqlite.Connection)
+            cursor = await conn.execute("SELECT 1")
+            assert await cursor.fetchone() == (1,)
+
+    asyncio.run(_assert_aiosqlite_driver())
 
     sync_engine = create_engine(f"sqlite:///{tmp_path / 'async_qaas_app.sqlite'}")
     try:

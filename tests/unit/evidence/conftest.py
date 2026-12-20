@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
 import pytest
 from helpers import build_plan
 from sqlalchemy import event
@@ -70,13 +71,11 @@ def sample_plan(
 
 @pytest.fixture
 async def sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
-    pytest.importorskip("aiosqlite")
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
         connect_args={"check_same_thread": False, "timeout": 15},
     )
-
     @event.listens_for(engine.sync_engine, "connect")
     def _attach_with_fk(dbapi_conn: Any, _record: Any) -> None:
         cursor = dbapi_conn.cursor()
@@ -85,6 +84,9 @@ async def sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
         cursor.execute("PRAGMA busy_timeout=15000")
         cursor.close()
 
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert isinstance(raw.driver_connection, aiosqlite.Connection)
     async with engine.begin() as conn:
         await conn.run_sync(EvidenceBase.metadata.create_all)
     try:

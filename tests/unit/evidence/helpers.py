@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import pytest
+import aiosqlite
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
@@ -131,7 +131,6 @@ def png_bytes(payload: bytes = b"synthetic-pixel-data") -> bytes:
 @asynccontextmanager
 async def open_sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
     """Yield an FK-enforcing async-SQLite store and dispose its engine."""
-    pytest.importorskip("aiosqlite")
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass=StaticPool,
@@ -146,6 +145,9 @@ async def open_sql_store() -> AsyncIterator[SqlAlchemyEvidenceStore]:
         cursor.execute("PRAGMA busy_timeout=15000")
         cursor.close()
 
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert isinstance(raw.driver_connection, aiosqlite.Connection)
     try:
         async with engine.begin() as conn:
             await conn.run_sync(EvidenceBase.metadata.create_all)
@@ -161,7 +163,6 @@ async def open_file_sql_store(
     directory: Path, *, label: str = "evidence"
 ) -> AsyncIterator[tuple[SqlAlchemyEvidenceStore, list[int]]]:
     """Yield a file-backed FK-enforcing store (NullPool) and per-connect FK values."""
-    pytest.importorskip("aiosqlite")
     directory.mkdir(parents=True, exist_ok=True)
     main_db = (
         (directory / f"{label}-main.sqlite").resolve().as_posix().replace("'", "''")
@@ -187,6 +188,9 @@ async def open_file_sql_store(
         fk_values.append(int(row[0]) if row is not None else -1)
         cursor.close()
 
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert isinstance(raw.driver_connection, aiosqlite.Connection)
     try:
         async with engine.begin() as conn:
             await conn.run_sync(EvidenceBase.metadata.create_all)
