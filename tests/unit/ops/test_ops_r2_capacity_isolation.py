@@ -63,7 +63,9 @@ def _clean_entry(
         state="ready",
         snapshot=SandboxStateSnapshot(
             filesystem_paths=(
-                paths if paths is not None else ["/usr/bin/python3", "/opt/toolchain/pytest"]
+                paths
+                if paths is not None
+                else ["/usr/bin/python3", "/opt/toolchain/pytest"]
             ),
             processes=[ProcessInfo(pid=1, uid=0, command="rlwy-init")],
             browser_state_entries=[],
@@ -148,8 +150,7 @@ async def test_r2_multi_manager_capacity_ceiling_holds_on_sqlite(
         default_source_quota=4,
     )
     managers = [
-        CapacityManager(ops_rig.ops_store, cfg, clock=ops_rig.clock)
-        for _ in range(4)
+        CapacityManager(ops_rig.ops_store, cfg, clock=ops_rig.clock) for _ in range(4)
     ]
     reqs = [
         CapacityRequest(
@@ -162,9 +163,7 @@ async def test_r2_multi_manager_capacity_ceiling_holds_on_sqlite(
         )
         for i in range(16)
     ]
-    await asyncio.gather(
-        *(managers[i % 4].acquire(r) for i, r in enumerate(reqs))
-    )
+    await asyncio.gather(*(managers[i % 4].acquire(r) for i, r in enumerate(reqs)))
     active = await ops_rig.ops_store.list_capacity_leases(
         ops_rig.instance_id, states=("active",)
     )
@@ -277,9 +276,7 @@ async def test_r2_ttl_aware_datetime_comparison(ops_rig: OpsRig) -> None:
     )
     clock_c.advance(10.5)
     await mgr_c.release(ops_rig.instance_id, active.lease_id)
-    promoted_q = await store_c.get_capacity_lease(
-        ops_rig.instance_id, queued.lease_id
-    )
+    promoted_q = await store_c.get_capacity_lease(ops_rig.instance_id, queued.lease_id)
     assert promoted_q is not None and promoted_q.state != LeaseState.ACTIVE
 
 

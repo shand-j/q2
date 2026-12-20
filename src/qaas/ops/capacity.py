@@ -16,15 +16,16 @@ Implements FR-012-06 and FR-012-07 (AT-012-04):
 
 from __future__ import annotations
 
-import asyncio
+import posixpath
 from collections.abc import Iterable
+from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from pydantic import Field, model_validator
 
 from qaas.contracts.canonical import canonical_sha256
 from qaas.contracts.common import ContractModel, Identifier, JsonInt, SemVer
-from qaas.orchestration.models import Clock, SystemClock, shift_iso
+from qaas.orchestration.models import Clock, SystemClock, parse_iso, shift_iso
 
 from .errors import CapacityExceededError, WarmPoolUnsafeError
 from .records import (
@@ -44,18 +45,103 @@ DEFAULT_WORKSPACE_SANDBOX_CAP = 50
 DEFAULT_RESERVED_HEADROOM = 4
 DEFAULT_INSTANCE_SANDBOX_CEILING = 40
 
-SYSTEM_TOOLCHAIN_PREFIXES: tuple[str, ...] = (
-    "/bin/",
-    "/sbin/",
-    "/lib/",
-    "/lib64/",
-    "/usr/",
-    "/etc/",
+ALLOWED_TOOLCHAIN_PREFIXES: tuple[str, ...] = (
     "/opt/toolchain/",
-    "/opt/qaas/",
-    "/var/lib/dpkg/",
     "/ms-playwright/",
 )
+
+ALLOWED_TOOLCHAIN_FILES: frozenset[str] = frozenset(
+    {
+        "/bin/sh",
+        "/bin/bash",
+        "/sbin/init",
+        "/usr/bin/python3",
+        "/usr/bin/node",
+        "/usr/bin/pytest",
+        "/usr/bin/k6",
+        "/usr/bin/nft",
+        "/usr/bin/setpriv",
+        "/usr/bin/prlimit",
+        "/usr/bin/sha256sum",
+        "/usr/bin/stat",
+        "/usr/bin/mktemp",
+        "/usr/bin/awk",
+        "/usr/bin/getent",
+        "/usr/bin/cat",
+        "/usr/bin/head",
+        "/usr/bin/mv",
+        "/usr/bin/mkdir",
+        "/usr/bin/rm",
+        "/usr/bin/id",
+        "/usr/bin/env",
+        "/usr/bin/find",
+        "/usr/bin/sort",
+        "/usr/bin/wc",
+        "/usr/bin/tr",
+        "/usr/bin/cut",
+        "/usr/bin/sed",
+        "/usr/bin/grep",
+        "/opt/qaas/broker-agent",
+        "/opt/qaas/runner-launch.sh",
+        "/etc/qaas/egress-proof.json",
+        "/etc/qaas/runner-launch.sh",
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/var/lib/dpkg/status",
+    }
+)
+
+DENIED_PATH_PREFIXES: tuple[str, ...] = (
+    "/qaas",
+    "/home",
+    "/root",
+    "/tmp",
+    "/var/tmp",
+    "/run",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/etc/cron",
+    "/etc/systemd",
+    "/etc/ssh",
+    "/etc/profile",
+    "/etc/bash",
+    "/usr/local",
+    "/opt/qaas/runner-work",
+    "/opt/qaas/work",
+)
+
+DEFAULT_AUTHORIZED_ATTESTERS: frozenset[str] = frozenset({"sandbox_broker"})
+
+
+def _is_allowed_toolchain_path(raw: str) -> bool:
+    """Return True only for canonical paths inside the immutable toolchain set."""
+    if (
+        not raw
+        or not raw.startswith("/")
+        or "\\" in raw
+        or "\x00" in raw
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+    ):
+        return False
+    parts = PurePosixPath(raw).parts
+    if ".." in parts or "." in parts or "//" in raw:
+        return False
+    normalized = posixpath.normpath(raw)
+    if normalized != raw:
+        return False
+    if any(
+        normalized == denied or normalized.startswith(denied + "/")
+        for denied in DENIED_PATH_PREFIXES
+    ):
+        return False
+    return normalized in ALLOWED_TOOLCHAIN_FILES or any(
+        normalized.startswith(prefix) for prefix in ALLOWED_TOOLCHAIN_PREFIXES
+    )
+
 
 DEFAULT_ALLOWED_INIT_COMMANDS: frozenset[str] = frozenset(
     {
@@ -188,6 +274,7 @@ class WarmPoolManager:
         expected_toolchain_digest: str,
         expected_checkpoint_version: SemVer = "1.0.0",
         allowed_init_commands: frozenset[str] = DEFAULT_ALLOWED_INIT_COMMANDS,
+        authorized_attesters: frozenset[str] = DEFAULT_AUTHORIZED_ATTESTERS,
         clock: Clock | None = None,
         provisioner: SandboxProvisioner | None = None,
         telemetry: OpsTelemetry | None = None,
@@ -198,6 +285,9 @@ class WarmPoolManager:
         self.expected_toolchain_digest = expected_toolchain_digest
         self.expected_checkpoint_version = expected_checkpoint_version
         self.allowed_init_commands = allowed_init_commands
+        self.authorized_attesters = frozenset(
+            a.strip().casefold() for a in authorized_attesters
+        )
         self.clock = clock or SystemClock()
         self.provisioner = provisioner
         self.telemetry = telemetry
@@ -209,9 +299,7 @@ class WarmPoolManager:
         prov = entry.provenance
 
         non_system = [
-            p
-            for p in snap.filesystem_paths
-            if not any(p.startswith(prefix) for prefix in SYSTEM_TOOLCHAIN_PREFIXES)
+            p for p in snap.filesystem_paths if not _is_allowed_toolchain_path(p)
         ]
         if non_system:
             violations.append("filesystem")
@@ -245,6 +333,7 @@ class WarmPoolManager:
             or prov.toolchain_digest != self.expected_toolchain_digest
             or snap.toolchain_digest != self.expected_toolchain_digest
             or prov.checkpoint_version != self.expected_checkpoint_version
+            or prov.attested_by.strip().casefold() not in self.authorized_attesters
         ):
             violations.append("provenance")
 
@@ -275,12 +364,16 @@ class WarmPoolManager:
     async def checkout(
         self, instance_id: str, capacity_class: CapacityClass
     ) -> WarmPoolEntry | None:
-        """Lease a proven-clean warm VM or discard it and return ``None``.
+        """Atomically lease a proven-clean warm VM or discard it and return None."""
+        if capacity_class == CapacityClass.HIGH_RISK:
+            return None
+        async with self.store.capacity_lock(instance_id):
+            return await self._checkout_locked(instance_id, capacity_class)
 
-        High-risk workloads never reuse warm sandboxes. If reset or provenance
-        cannot be proven at handout time, the entry is discarded (and destroyed
-        via the provisioner) so the caller provisions a fresh VM instead.
-        """
+    async def _checkout_locked(
+        self, instance_id: str, capacity_class: CapacityClass
+    ) -> WarmPoolEntry | None:
+        """Checkout under the caller-held per-instance capacity lock."""
         if capacity_class == CapacityClass.HIGH_RISK:
             return None
         candidates = [
@@ -288,23 +381,24 @@ class WarmPoolManager:
             for e in await self.store.list_warm_pool_entries(instance_id, state="ready")
             if e.capacity_class == capacity_class
         ]
-        if not candidates:
-            return None
-        entry = candidates[0]
-        violations = self.inspect_reset(entry)
-        if violations:
-            reason = "handout reset check failed: " + ", ".join(violations)
-            discarded = entry.model_copy(
-                update={"state": "discarded", "discard_reason": reason}
+        for entry in candidates:
+            violations = self.inspect_reset(entry)
+            if violations:
+                reason = "handout reset check failed: " + ", ".join(violations)
+                discarded = entry.model_copy(
+                    update={"state": "discarded", "discard_reason": reason}
+                )
+                await self.store.save_warm_pool_entry(discarded)
+                await self._record_discard(discarded, violations)
+                if self.provisioner is not None:
+                    await self.provisioner.destroy_warm(discarded, reason)
+                continue
+            claimed = await self.store.claim_warm_pool_entry(
+                instance_id, entry.entry_id
             )
-            await self.store.save_warm_pool_entry(discarded)
-            await self._record_discard(discarded, violations)
-            if self.provisioner is not None:
-                await self.provisioner.destroy_warm(discarded, reason)
-            return None
-        leased = entry.model_copy(update={"state": "leased"})
-        await self.store.save_warm_pool_entry(leased)
-        return leased
+            if claimed is not None:
+                return claimed
+        return None
 
     async def _record_discard(
         self, entry: WarmPoolEntry, violations: Iterable[str]
@@ -347,7 +441,6 @@ class CapacityManager:
         self.warm_pool = warm_pool
         self.provisioner = provisioner
         self.telemetry = telemetry
-        self._lock = asyncio.Lock()
 
     async def acquire(self, request: CapacityRequest) -> CapacityLease:
         """Acquire an active slot or enqueue durably under all quotas."""
@@ -357,7 +450,7 @@ class CapacityManager:
         ):
             msg = "authoring capacity is disabled in M0-M2"
             raise CapacityExceededError(msg)
-        async with self._lock:
+        async with self.store.capacity_lock(request.instance_id):
             existing = await self._find_shard_lease(request)
             if existing is not None and existing.state in (
                 LeaseState.ACTIVE,
@@ -412,6 +505,8 @@ class CapacityManager:
                 shard_id=request.shard_id,
                 state=LeaseState.QUEUED,
                 queue_position=len(queued_instance) + 1,
+                allow_warm=request.allow_warm,
+                ttl_seconds=ttl,
                 acquired_at=now,
                 expires_at=expires,
             )
@@ -421,7 +516,7 @@ class CapacityManager:
 
     async def release(self, instance_id: str, lease_id: str) -> CapacityLease | None:
         """Release a lease idempotently and promote FIFO queued work."""
-        async with self._lock:
+        async with self.store.capacity_lock(instance_id):
             lease = await self.store.get_capacity_lease(instance_id, lease_id)
             if lease is None:
                 return None
@@ -442,27 +537,32 @@ class CapacityManager:
     async def reclaim_expired(self) -> list[str]:
         """Expire leases past TTL and promote queued work within quotas."""
         now = self.clock.now_iso()
+        now_dt = parse_iso(now)
+        candidates = await self.store.list_capacity_leases(
+            states=(LeaseState.ACTIVE.value, LeaseState.QUEUED.value)
+        )
+        by_instance: dict[str, list[CapacityLease]] = {}
+        for lease in candidates:
+            by_instance.setdefault(lease.instance_id, []).append(lease)
         expired_ids: list[str] = []
-        async with self._lock:
-            candidates = await self.store.list_capacity_leases(
-                states=(LeaseState.ACTIVE.value, LeaseState.QUEUED.value)
-            )
-            touched_instances: set[str] = set()
-            for lease in candidates:
-                if lease.expires_at <= now:
-                    await self.store.save_capacity_lease(
-                        lease.model_copy(
-                            update={
-                                "state": LeaseState.EXPIRED,
-                                "released_at": now,
-                                "queue_position": None,
-                            }
+        for instance_id in sorted(by_instance):
+            async with self.store.capacity_lock(instance_id):
+                touched = False
+                for lease in by_instance[instance_id]:
+                    if parse_iso(lease.expires_at) <= now_dt:
+                        await self.store.save_capacity_lease(
+                            lease.model_copy(
+                                update={
+                                    "state": LeaseState.EXPIRED,
+                                    "released_at": now,
+                                    "queue_position": None,
+                                }
+                            )
                         )
-                    )
-                    expired_ids.append(lease.lease_id)
-                    touched_instances.add(lease.instance_id)
-            for instance_id in sorted(touched_instances):
-                await self._promote_queued(instance_id)
+                        expired_ids.append(lease.lease_id)
+                        touched = True
+                if touched:
+                    await self._promote_queued(instance_id)
         return expired_ids
 
     async def summary(self, instance_id: str) -> dict[str, int]:
@@ -538,6 +638,7 @@ class CapacityManager:
     async def _activate(
         self, request: CapacityRequest, now: str, expires: str
     ) -> CapacityLease:
+        ttl = request.ttl_seconds or self.config.lease_ttl_seconds
         sandbox_id: str | None = None
         warm_reused = False
         if (
@@ -546,7 +647,7 @@ class CapacityManager:
             and request.capacity_class != CapacityClass.HIGH_RISK
             and self.warm_pool is not None
         ):
-            warm = await self.warm_pool.checkout(
+            warm = await self.warm_pool._checkout_locked(
                 request.instance_id, request.capacity_class
             )
             if warm is not None:
@@ -572,6 +673,8 @@ class CapacityManager:
             sandbox_id=sandbox_id,
             state=LeaseState.ACTIVE,
             warm_reused=warm_reused,
+            allow_warm=request.allow_warm,
+            ttl_seconds=ttl,
             acquired_at=now,
             expires_at=expires,
         )
@@ -581,12 +684,13 @@ class CapacityManager:
 
     async def _promote_queued(self, instance_id: str) -> None:
         now = self.clock.now_iso()
+        now_dt = parse_iso(now)
         queued = [
             lease
             for lease in await self.store.list_capacity_leases(
                 instance_id, states=(LeaseState.QUEUED.value,)
             )
-            if lease.expires_at > now
+            if parse_iso(lease.expires_at) > now_dt
         ]
         queued.sort(key=lambda lease: (lease.acquired_at, lease.queue_position or 0))
         position = 0
@@ -604,11 +708,12 @@ class CapacityManager:
                 sandbox_id: str | None = None
                 warm_reused = False
                 if (
-                    self.config.warm_pool_enabled
+                    lease.allow_warm
+                    and self.config.warm_pool_enabled
                     and lease.capacity_class != CapacityClass.HIGH_RISK
                     and self.warm_pool is not None
                 ):
-                    warm = await self.warm_pool.checkout(
+                    warm = await self.warm_pool._checkout_locked(
                         lease.instance_id, lease.capacity_class
                     )
                     if warm is not None:
@@ -623,6 +728,7 @@ class CapacityManager:
                             "sandbox_id": sandbox_id,
                             "warm_reused": warm_reused,
                             "queue_position": None,
+                            "expires_at": shift_iso(now, seconds=lease.ttl_seconds),
                         }
                     )
                 )

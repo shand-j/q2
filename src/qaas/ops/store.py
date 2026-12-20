@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 from sqlalchemy import (
     JSON,
@@ -30,8 +30,9 @@ from sqlalchemy import (
     func,
     select,
     text,
+    update,
 )
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine import URL, CursorResult, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -579,6 +580,16 @@ class OpsStore(Protocol):
         """List warm-pool entries for an instance."""
         ...
 
+    def capacity_lock(self, instance_id: str) -> asyncio.Lock:
+        """Return the store-shared per-instance capacity/warm-pool lock."""
+        ...
+
+    async def claim_warm_pool_entry(
+        self, instance_id: str, entry_id: str
+    ) -> WarmPoolEntry | None:
+        """Atomically transition a ``ready`` warm entry to ``leased``."""
+        ...
+
     async def save_cost_record(self, record: CostRecord) -> CostRecord:
         """Insert or return an identical cost record."""
         ...
@@ -715,6 +726,7 @@ class InMemoryOpsStore:
         self._leases: dict[tuple[str, str], CapacityLease] = {}
         self._lease_shards: dict[tuple[str, str, int, str], str] = {}
         self._warm: dict[tuple[str, str], WarmPoolEntry] = {}
+        self._capacity_locks: dict[str, asyncio.Lock] = {}
         self._costs: dict[tuple[str, str], CostRecord] = {}
         self._invoices: dict[tuple[str, str], InvoiceRecord] = {}
         self._claims: dict[tuple[str, str], OutcomeClaim] = {}
@@ -1010,6 +1022,23 @@ class InMemoryOpsStore:
                 if iid == instance_id and (state is None or w.state == state)
             ]
 
+    def capacity_lock(self, instance_id: str) -> asyncio.Lock:
+        """Return the store-shared per-instance capacity/warm-pool lock."""
+        return self._capacity_locks.setdefault(instance_id, asyncio.Lock())
+
+    async def claim_warm_pool_entry(
+        self, instance_id: str, entry_id: str
+    ) -> WarmPoolEntry | None:
+        """Atomically transition a ``ready`` warm entry to ``leased``."""
+        key = (instance_id, entry_id)
+        async with self._lock:
+            entry = self._warm.get(key)
+            if entry is None or entry.state != "ready":
+                return None
+            leased = entry.model_copy(update={"state": "leased"})
+            self._warm[key] = leased
+            return leased.model_copy(deep=True)
+
     async def save_cost_record(self, record: CostRecord) -> CostRecord:
         """Insert or return an identical cost record."""
         key = (record.instance_id, record.cost_id)
@@ -1122,12 +1151,17 @@ class InMemoryOpsStore:
 
 
 _SQL_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
+_SQL_CAPACITY_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _engine_key(session_factory: async_sessionmaker[AsyncSession]) -> str:
+    bind = getattr(session_factory, "kw", {}).get("bind")
+    url = getattr(bind, "url", None)
+    return url.render_as_string(hide_password=True) if url is not None else "default"
 
 
 def _engine_lock(session_factory: async_sessionmaker[AsyncSession]) -> asyncio.Lock:
-    bind = getattr(session_factory, "kw", {}).get("bind")
-    url = getattr(bind, "url", None)
-    key = url.render_as_string(hide_password=True) if url is not None else "default"
+    key = _engine_key(session_factory)
     lock = _SQL_WRITE_LOCKS.get(key)
     if lock is None:
         lock = asyncio.Lock()
@@ -1159,6 +1193,7 @@ class SqlAlchemyOpsStore:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         """Initialize over an ``AsyncSession`` factory bound to ``qaas_app``."""
         self._sessions = session_factory
+        self._engine_key = _engine_key(session_factory)
         self._write_lock = _engine_lock(session_factory)
 
     @asynccontextmanager
@@ -1632,6 +1667,42 @@ class SqlAlchemyOpsStore:
         async with self._sessions() as session:
             rows = (await session.execute(stmt)).scalars().all()
             return [WarmPoolEntry.model_validate(r.payload) for r in rows]
+
+    def capacity_lock(self, instance_id: str) -> asyncio.Lock:
+        """Return the engine-shared per-instance capacity/warm-pool lock."""
+        key = (self._engine_key, instance_id)
+        lock = _SQL_CAPACITY_LOCKS.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _SQL_CAPACITY_LOCKS[key] = lock
+        return lock
+
+    async def claim_warm_pool_entry(
+        self, instance_id: str, entry_id: str
+    ) -> WarmPoolEntry | None:
+        """Atomically transition a ``ready`` warm entry to ``leased``."""
+        async with self.transaction() as session:
+            row = await session.get(OpsWarmPoolRow, (instance_id, entry_id))
+            if row is None or row.state != "ready":
+                return None
+            entry = WarmPoolEntry.model_validate(row.payload)
+            leased = entry.model_copy(update={"state": "leased"})
+            stmt = (
+                update(OpsWarmPoolRow)
+                .where(
+                    OpsWarmPoolRow.instance_id == instance_id,
+                    OpsWarmPoolRow.entry_id == entry_id,
+                    OpsWarmPoolRow.state == "ready",
+                )
+                .values(
+                    state="leased",
+                    payload=leased.model_dump(mode="json"),
+                )
+            )
+            result = cast("CursorResult[Any]", await session.execute(stmt))
+            if result.rowcount != 1:
+                return None
+            return leased
 
     async def save_cost_record(self, record: CostRecord) -> CostRecord:
         """Insert or return an identical cost record."""

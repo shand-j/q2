@@ -316,6 +316,8 @@ class CapacityLease(ContractModel):
     state: LeaseState
     queue_position: JsonInt | None = Field(default=None, ge=1)
     warm_reused: bool = False
+    allow_warm: bool = False
+    ttl_seconds: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
     acquired_at: UtcTimestamp
     expires_at: UtcTimestamp
     released_at: UtcTimestamp | None = None
