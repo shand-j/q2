@@ -28,7 +28,7 @@ from qaas.lark_router.correspondent import (
     KimiCorrespondent,
     LocalStatusResponder,
 )
-from qaas.lark_router.messaging import LarkMessenger
+from qaas.lark_router.messaging import LarkMessenger, validate_reply_target
 from qaas.lark_router.models import (
     DeadLetterRecord,
     DeniedAction,
@@ -323,6 +323,15 @@ class MessageDispatcher:
             return []
 
         try:
+            validate_reply_target(
+                self.config.registered_chat_ids,
+                OutboundMessage(
+                    chat_id=event.chat_id,
+                    text="",
+                    reply_to_message_id=event.message_id,
+                    reply_in_thread=self.config.rules.thread_replies_preferred,
+                ),
+            )
             if route.denied_action is not None:
                 return [self._handle_action_denied(event, route)]
 
