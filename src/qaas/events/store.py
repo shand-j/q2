@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from pydantic import model_validator
 from sqlalchemy import func, select, text, update
@@ -41,6 +42,8 @@ from qaas.orchestration.models import (
     parse_iso,
     to_utc_iso,
 )
+
+_T = TypeVar("_T")
 
 AcceptDisposition = Literal[
     "accepted",
@@ -110,6 +113,8 @@ class OutboxEntry(ContractModel):
     max_attempts: int
     next_attempt_at: str
     provider_handle: str | None = None
+    last_error_code: str | None = None
+    last_error_message: str | None = None
 
 
 class DeadLetterRecord(ContractModel):
@@ -222,6 +227,22 @@ def compute_event_audit_digest(
     )
 
 
+_SHARED_WRITE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _shared_write_lock(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> asyncio.Lock:
+    bind = getattr(session_factory, "kw", {}).get("bind")
+    url = getattr(bind, "url", None)
+    key = url.render_as_string(hide_password=True) if url is not None else "default"
+    lock = _SHARED_WRITE_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SHARED_WRITE_LOCKS[key] = lock
+    return lock
+
+
 class EventsStore:
     """SQLAlchemy 2.0 async transactional store for the ``events`` schema."""
 
@@ -236,13 +257,32 @@ class EventsStore:
         self._sessions = session_factory
         self.policy_engine = policy_engine
         self.clock = clock or SystemClock()
-        self._write_lock = asyncio.Lock()
+        self._write_lock = _shared_write_lock(session_factory)
 
     @asynccontextmanager
     async def transaction(self) -> Any:
         """Open an ``AsyncSession`` transaction committing on success."""
         async with self._sessions() as session, session.begin():
             yield session
+
+    async def _run_serialized_write(
+        self,
+        instance_id: str,
+        fn: Callable[[AsyncSession], Awaitable[_T]],
+    ) -> _T:
+        """Serialize audit-writing transactions across stores and retry PK races."""
+        async with self._write_lock:
+            for attempt in range(8):
+                try:
+                    async with self.transaction() as session:
+                        await self._lock_instance(session, instance_id)
+                        return await fn(session)
+                except IntegrityError:
+                    if attempt == 7:
+                        raise
+                    await asyncio.sleep(0.005 * (attempt + 1))
+        msg = "unreachable serialized write state"
+        raise EventConflictError(msg, code="serialized_write_exhausted")
 
     async def _lock_instance(self, session: AsyncSession, instance_id: str) -> None:
         bind = session.get_bind()
@@ -465,6 +505,8 @@ class EventsStore:
             max_attempts=row.max_attempts,
             next_attempt_at=row.next_attempt_at,
             provider_handle=row.provider_handle,
+            last_error_code=row.last_error_code,
+            last_error_message=row.last_error_message,
         )
 
     @staticmethod
@@ -1225,7 +1267,8 @@ class EventsStore:
     ) -> None:
         """Mark an outbox entry dispatched and its event ``dispatched``."""
         now = self.clock.now_iso()
-        async with self.transaction() as session:
+
+        async def _op(session: AsyncSession) -> None:
             row = await session.get(EventOutboxRow, (instance_id, outbox_id))
             if row is None:
                 msg = f"outbox entry not found: {outbox_id}"
@@ -1258,6 +1301,8 @@ class EventsStore:
                 occurred_at=now,
             )
 
+        await self._run_serialized_write(instance_id, _op)
+
     async def fail_outbox(
         self,
         instance_id: str,
@@ -1271,7 +1316,8 @@ class EventsStore:
         """Record a failed outbox attempt, scheduling retry or dead-lettering."""
         now = self.clock.now_iso()
         clean_message = redact_text(error_message)[:1024]
-        async with self.transaction() as session:
+
+        async def _op(session: AsyncSession) -> bool:
             row = await session.get(EventOutboxRow, (instance_id, outbox_id))
             if row is None:
                 msg = f"outbox entry not found: {outbox_id}"
@@ -1340,6 +1386,8 @@ class EventsStore:
             )
             return False
 
+        return await self._run_serialized_write(instance_id, _op)
+
     async def record_rejection_audit(
         self,
         *,
@@ -1382,7 +1430,8 @@ class EventsStore:
         """Persist a dead-letter record for an already-stored event (e.g. replay)."""
         now = self.clock.now_iso()
         policy_version = self.policy_engine.bundle.policy_version
-        async with self.transaction() as session:
+
+        async def _op(session: AsyncSession) -> DeadLetterRecord:
             existing = (
                 await session.execute(
                     select(EventDeadLetterRow).where(
@@ -1422,6 +1471,8 @@ class EventsStore:
                 occurred_at=now,
             )
             return self._dead_letter_from_row(row)
+
+        return await self._run_serialized_write(envelope.instance_id, _op)
 
     async def get_event(
         self, instance_id: str, event_id: str
@@ -1528,13 +1579,22 @@ class EventsStore:
         actor: str,
         reason: str,
     ) -> OutboxEntry:
-        """Requeue an event under current policy reusing its dedupe identities."""
+        """Requeue an event under current policy reusing its dedupe identities.
+
+        Existing pending/in-flight/transient-retrying outbox entries keep their
+        original immutable ``start_request`` and ``request_sha256`` so PRD-003
+        reconciles retries to the already-accepted ``(intent_id, idempotency_key)``
+        without an idempotency conflict. Already-dispatched entries are never
+        regressed to ``accepted`` or rewritten.
+        """
         now = self.clock.now_iso()
         spec = start_request.payload["run_spec"]
         intent_id = str(spec["intent_id"])
         run_id = str(spec["run_id"])
         idempotency_key = str(spec["idempotency_key"])
-        async with self.transaction() as session:
+        policy_version = self.policy_engine.bundle.policy_version
+
+        async def _op(session: AsyncSession) -> OutboxEntry:
             row = await session.get(
                 EventEnvelopeRow, (envelope.instance_id, envelope.event_id)
             )
@@ -1544,21 +1604,19 @@ class EventsStore:
             updated_envelope = envelope.model_copy(
                 update={
                     "verification": envelope.verification.model_copy(
-                        update={
-                            "policy_version": self.policy_engine.bundle.policy_version
-                        }
+                        update={"policy_version": policy_version}
                     )
                 }
             )
             row.envelope = updated_envelope.model_dump(mode="json")
-            row.policy_version = self.policy_engine.bundle.policy_version
-            row.status = EventStatus.ACCEPTED.value
+            row.policy_version = policy_version
             row.updated_at = now
 
             outbox = await self._outbox_by_intent(
                 session, envelope.instance_id, intent_id, idempotency_key
             )
             if outbox is None:
+                row.status = EventStatus.ACCEPTED.value
                 outbox_id = deterministic_id(
                     "outbox", envelope.instance_id, intent_id, idempotency_key
                 )
@@ -1580,28 +1638,46 @@ class EventsStore:
                 session.add(orm)
                 await session.flush()
                 outbox = self._outbox_from_row(orm)
-            elif outbox.status != OutboxStatus.DISPATCHED:
+            elif outbox.status == OutboxStatus.DISPATCHED:
+                row.status = EventStatus.DISPATCHED.value
+            else:
+                replace_payload = (
+                    outbox.status == OutboxStatus.DEAD_LETTERED
+                    and outbox.last_error_code
+                    in ("invalid_start_payload", "mapping_failed", "policy_fail_closed")
+                )
+                row.status = EventStatus.ACCEPTED.value
+                values: dict[str, Any] = {
+                    "status": OutboxStatus.PENDING.value,
+                    "attempts": 0,
+                    "max_attempts": self.policy_engine.bundle.max_outbox_attempts,
+                    "next_attempt_at": now,
+                    "lease_owner": None,
+                    "lease_expires_at": None,
+                    "last_error_code": None,
+                    "last_error_message": None,
+                    "updated_at": now,
+                }
+                if replace_payload:
+                    values["start_request"] = serialize_start_request(start_request)
                 stmt = (
                     update(EventOutboxRow)
                     .where(
                         EventOutboxRow.instance_id == envelope.instance_id,
                         EventOutboxRow.outbox_id == outbox.outbox_id,
                     )
-                    .values(
-                        status=OutboxStatus.PENDING.value,
-                        start_request=serialize_start_request(start_request),
-                        next_attempt_at=now,
-                        lease_owner=None,
-                        lease_expires_at=None,
-                        updated_at=now,
-                    )
+                    .values(**values)
                 )
                 await session.execute(stmt)
                 outbox = outbox.model_copy(
                     update={
                         "status": OutboxStatus.PENDING,
-                        "start_request": start_request,
+                        "attempts": 0,
+                        "max_attempts": self.policy_engine.bundle.max_outbox_attempts,
                         "next_attempt_at": now,
+                        "start_request": (
+                            start_request if replace_payload else outbox.start_request
+                        ),
                     }
                 )
 
@@ -1631,11 +1707,13 @@ class EventsStore:
                 target_id=envelope.event_id,
                 outcome="accepted",
                 reason_code="replay_accepted",
-                reason=f"{reason}; policy={self.policy_engine.bundle.policy_version}",
+                reason=f"{reason}; policy={policy_version}",
                 request_digest=envelope.payload_sha256,
                 occurred_at=now,
             )
             return outbox
+
+        return await self._run_serialized_write(envelope.instance_id, _op)
 
     async def get_source_state(
         self, instance_id: str, connection_id: str

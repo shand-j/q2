@@ -89,7 +89,7 @@ async def test_replay_pending_outbox_after_policy_change_keeps_immutable_digest(
     event_id = resp.json()["event_id"]
     run_id = resp.json()["run_id"]
 
-    flaky = _FailOnceAfterStart(rig.orchestrator)
+    flaky = _FlakyOrchestrator(rig.orchestrator, fail_times=1)
     first = await OutboxDispatcher(rig.store, flaky).dispatch_pending(limit=1)
     assert first.retried == 1
 
