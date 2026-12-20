@@ -597,14 +597,14 @@ class KnowledgeRetriever:
             VerificationState.VERIFIED in f.verification_states
             and VerificationState.SUPERSEDED not in f.verification_states
         ):
-            tbl = KnowledgeRecordRow.__table__
+            newer_vr = KnowledgeRecordRow.__table__.alias("newer_vr")
             newer_verified = (
-                select(tbl.c.version)
+                select(newer_vr.c.version)
                 .where(
-                    tbl.c.instance_id == KnowledgeRecordRow.instance_id,
-                    tbl.c.knowledge_id == KnowledgeRecordRow.knowledge_id,
-                    tbl.c.version > KnowledgeRecordRow.version,
-                    tbl.c.verification_state == VerificationState.VERIFIED.value,
+                    newer_vr.c.instance_id == KnowledgeRecordRow.instance_id,
+                    newer_vr.c.knowledge_id == KnowledgeRecordRow.knowledge_id,
+                    newer_vr.c.version > KnowledgeRecordRow.version,
+                    newer_vr.c.verification_state == VerificationState.VERIFIED.value,
                 )
                 .exists()
             )

@@ -867,6 +867,7 @@ class KnowledgeStore:
                             == RelationshipType.CONTRADICTS.value,
                             KnowledgeLinkRow.resolution_status
                             == ContradictionStatus.OPEN.value,
+                            KnowledgeLinkRow.steward_endorsed.is_(True),
                             or_(
                                 KnowledgeLinkRow.src_knowledge_id == kid,
                                 KnowledgeLinkRow.dst_knowledge_id == kid,
@@ -1891,9 +1892,9 @@ def validate_snapshot_instances(snapshot: KnowledgeExportSnapshot) -> None:
         + [c.instance_id for c in snapshot.checkpoints]
         + [r.instance_id for r in snapshot.rejections]
         + [b.bundle.instance_id for b in snapshot.bundles]
-        + [str(e["instance_id"]) for e in snapshot.embeddings]
+        + [e.get("instance_id") for e in snapshot.embeddings]
         + [a.instance_id for a in snapshot.audit]
-        + [str(d["instance_id"]) for d in snapshot.source_dedupe]
+        + [d.get("instance_id") for d in snapshot.source_dedupe]
     )
     if any(iid != expected for iid in row_instances):
         raise CrossInstanceKnowledgeError(

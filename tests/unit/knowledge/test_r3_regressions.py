@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.dialects import postgresql
 
-from qaas.contracts.canonical import canonical_sha256
+from qaas.contracts.canonical import canonical_sha256, sha256_digest
 from qaas.contracts.models import SourceRevision
 from qaas.knowledge.connectors import (
     BaseConnector,
@@ -112,7 +112,7 @@ async def test_not_exists_guard_excludes_legacy_duplicate_verified(
     )
     pg_sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert "knowledge.knowledge_records AS newer_vr" in pg_sql
-    assert "newer_vr.version > knowledge_records.version" in pg_sql
+    assert "newer_vr.version > knowledge.knowledge_records.version" in pg_sql
 
     bundle = await rig.assembler.assemble(
         rig.viewer,
@@ -386,7 +386,7 @@ async def test_restore_missing_instance_id_clean_error_and_rollback(
     emb_path.write_bytes(raw)
     manifest_path = root / "with-emb" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["files"]["embeddings.json"]["sha256"] = canonical_sha256(raw)
+    manifest["files"]["embeddings.json"]["sha256"] = sha256_digest(raw)
     manifest["files"]["embeddings.json"]["size_bytes"] = len(raw)
     manifest["manifest_sha256"] = canonical_sha256(
         {k: v for k, v in manifest.items() if k != "manifest_sha256"}

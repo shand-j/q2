@@ -322,7 +322,7 @@ class ContextAssembler:
                     )
                 }
             )
-            pinned_entries: list[tuple[ContextEntry, KnowledgeRecord]] = []
+            pinned_records: list[StoredKnowledgeRecord] = []
             for raw_ref in sorted(set(request.pinned_refs)):
                 pinned_ref = parse_record_ref(raw_ref)
                 stored = await self.store.get_record(
@@ -350,27 +350,26 @@ class ContextAssembler:
                         )
                     )
                     continue
-                entry = self._build_entry(
-                    stored,
-                    trust="uncertain",
-                    score=0.0,
-                    pinned=True,
-                    matched=(),
-                    embedding_index_version=None,
-                )
-                pinned_entries.append((entry, stored.record))
-                seen_refs.add(entry.ref)
+                pinned_records.append(stored)
+                seen_refs.add(stored.ref)
 
             candidate_refs = seen_refs | set(hit_map)
             contradictions, contradicted_ids = await self._collect_contradictions(
                 caller, request.instance_id, base_filter, candidate_refs, as_of_ts
             )
 
-            for entry, pinned_rec in pinned_entries:
-                is_contradicted = entry.knowledge_id in contradicted_ids
-                trust = self._trust_for(pinned_rec, as_of, is_contradicted)
+            for stored in pinned_records:
+                is_contradicted = stored.record.knowledge_id in contradicted_ids
+                trust = self._trust_for(stored.record, as_of, is_contradicted)
                 ordered_candidates.append(
-                    entry.model_copy(update={"trust_label": trust})
+                    self._build_entry(
+                        stored,
+                        trust=trust,
+                        score=0.0,
+                        pinned=True,
+                        matched=(),
+                        embedding_index_version=None,
+                    )
                 )
 
             ranked_refs = sorted(
