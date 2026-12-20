@@ -76,7 +76,8 @@ def test_redacts_compound_and_camelcase_secret_keys(template: str) -> None:
     [
         "token rotation policy and secret scanning documentation",
         "tokenizer=fast monkey=banana notasecret=1 mytoken=2 token_bucket=10",
-        "Starting lark-cli event consumer: lark-cli event consume im.message.receive_v1",
+        "Starting lark-cli event consumer: lark-cli event consume "
+        "im.message.receive_v1 --as bot",
         "Dispatch failed for om_123 (attempt 1/3, ref=abcdef123456, transient=True)",
         "app_secret --verbose",
         "what is the deployment status?",
