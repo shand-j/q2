@@ -128,10 +128,13 @@ connector kind (even when `allowed_path_globs` is empty).
   `GatewayRedactor`) plus Stripe `sk_live_`/`sk_test_`/`rk_live_` keys, JWTs,
   `key=value` credentials, complete or truncated/unterminated PEM blocks,
   zero-width-normalized emails, SSNs, phones, IPv4s, and Luhn-valid cards.
-- Scrubs URL userinfo (including `@` in passwords), sensitive query parameters,
-  and `#access_token=...`/`#token=...` fragments on approved links and embedded
-  URLs in free text, nested dicts, and lists; malformed URLs (e.g. invalid IPv6
-  brackets) are redacted safely rather than raising `ValueError`.
+- Scrubs URL userinfo (including `@` in passwords and bracketed `[REDACTED]`
+  userinfo), sensitive query parameters, and `#access_token=...`/`#token=...`
+  fragments on approved links, `source_object.uri`, `content_ref`, provenance
+  `source`/`evidence_ref`, observation `source` (and audit reasons), steward
+  resolution notes, and embedded URLs in free text, nested dicts, and lists;
+  malformed URLs are redacted safely rather than raising `ValueError`, and
+  `ContextAssembler` applies `sanitize_uri` again when emitting `source_objects`.
 - Pseudonymizes `user_id`/`customer_id`/`account_id`/`actor_id` (including
   `*_user_id` suffixes) in both modes and inside nested structures.
 - Handles non-finite floats and deep nesting without crashing digest computation.
@@ -160,20 +163,24 @@ Every steward verification/promotion/correction supersedes **all** prior
 versions of that `(instance_id, knowledge_id)` (worker revisions supersede only
 prior unverified candidates, keeping the last verified rule active until steward
 review), and retrieval additionally filters out any verified version that has a
-newer verified version. Current trusted retrieval therefore resolves exactly one
-latest verified rule, while `explain_historical_bundle` resolves every pinned
-version of an old ContextBundle (including its original text, provenance, and
-`superseded_by`).
+newer verified version via an explicitly aliased self-subquery
+(`knowledge_records AS newer_vr` correlated on `newer_vr.version >
+knowledge_records.version`). Current trusted retrieval therefore resolves
+exactly one latest verified rule even on legacy/restored duplicate-verified
+rows, while `explain_historical_bundle` resolves every pinned version of an old
+ContextBundle (including its original text, provenance, and `superseded_by`).
 
 Unprivileged callers cannot mutate verified rules via relationships: direct
 `add_link(contradicts)` on a verified rule fails closed with `403`, and inline
 candidate `contradicts` links are recorded as unendorsed proposals
 (`steward_endorsed=False`) that neither mutate nor downgrade verified rules until
-a steward reviews them. RBAC is enforced before idempotent replay lookup,
-`viewer` receives `403` on all write endpoints, `row.document` is synchronized
-with `verification_state` on every transition, and audit `MAX(sequence)+1`
-allocation is serialized via an in-process write lock plus PostgreSQL
-`pg_advisory_xact_lock(hashtext(:iid))`.
+a steward reviews them. Resolving a steward-endorsed dispute restores records to
+`verified` once no other **steward-endorsed** open disputes remain (unendorsed
+agent proposals never block re-verification). RBAC is enforced before idempotent
+replay lookup, `viewer` receives `403` on all write endpoints, `row.document` is
+synchronized with `verification_state` on every transition, and audit
+`MAX(sequence)+1` allocation is serialized via an in-process write lock plus
+PostgreSQL `pg_advisory_xact_lock(hashtext(:iid))`.
 
 ### 5. Metadata-first retrieval and optional hybrid route (`FR-007-06..08`)
 
@@ -185,7 +192,9 @@ and task tags. User-supplied `LIKE` patterns escape `%`, `_`, and `\` with
 `ESCAPE '\'`, and the SQLite `LIKE` fallback scores whole tokens rather than
 substrings. `ContextAssembler` applies the exact same filter predicate
 (`record_matches_filter`) to `pinned_refs`, excluding out-of-scope pins with
-explicit `pinned_record_filtered:<reason>` omissions.
+explicit `pinned_record_filtered:<reason>` omissions. Pinned entries compute
+their trust label before `_build_entry` so token accounting matches the exact
+rendered `[TRUSTED]`/`[UNCERTAIN]` prefix.
 
 - **PostgreSQL:** `to_tsvector('english', title || ' ' || content_text) @@
   plainto_tsquery('english', query)` ranked by `ts_rank_cd`.
@@ -243,9 +252,10 @@ duplicate versions. The manifest pins per-file SHA-256, byte size, and row
 counts plus an overall `manifest_sha256`. Referenced native `EvidenceBundle`s are
 exported and restored through PRD-005 `EvidenceExporter` / `EvidenceRestorer`
 under `evidence/`. Restores verify all digests and validate every row's
-`instance_id` across all sections *before* writing, reject cross-engagement rows
-and restores with `403` (full rollback), insert in FK-safe order, and are
-idempotent while rejecting conflicting rows.
+`instance_id` (via `.get("instance_id")`, rejecting missing keys cleanly with
+`403` rather than raising `KeyError`) across all sections *before* writing,
+reject cross-engagement rows and restores with `403` (full rollback), insert in
+FK-safe order, and are idempotent while rejecting conflicting rows.
 
 ### 8. Telemetry
 
@@ -261,8 +271,8 @@ ContextBundle digest/token size, and authorization denials.
 
 - All 11 FRs, both NFRs, and all seven acceptance scenarios (`AT-007-01..07`)
   pass offline against real Alembic `0005_knowledge`-migrated, FK-enabled SQLite
-  with all three sidecars attached (`docs/release/at-007-report.json`: 44 AT
-  cases, 7/7 AT IDs passed, 0 failed, 0 skipped; 56 tests in `tests/unit/knowledge`).
+  with all three sidecars attached (`docs/release/at-007-report.json`: 49 AT
+  cases, 7/7 AT IDs passed, 0 failed, 0 skipped; 61 tests in `tests/unit/knowledge`).
 - Zero new runtime dependencies, zero external model/vector calls, and zero
   edits to `contracts/**`, `pyproject.toml`, or other PRDs' source packages.
 - Live M2 Railway qualification against managed PostgreSQL (including `tsvector`

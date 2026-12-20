@@ -103,9 +103,12 @@ object URIs are validated against `allowed_repositories` on all connector kinds.
   `password`/`token`/`authorization`/`cookie`/`headers`, `key=value` secrets,
   Stripe keys (`sk_live_`/`sk_test_`/`rk_live_`), complete or truncated PEM
   blocks, zero-width-normalized email, SSN, phone, IPv4, JWT, Luhn-valid cards,
-  URL userinfo (including `@`), sensitive query params, and URL fragments
-  (`#access_token=...`) are removed or replaced with `[REDACTED]` on approved
-  links and embedded URLs; malformed URLs are redacted without raising.
+  URL userinfo (including `@` and bracketed `[REDACTED]` userinfo), sensitive
+  query params, and URL fragments (`#access_token=...`) are removed or replaced
+  with `[REDACTED]` on approved links, `source_object.uri`, `content_ref`,
+  provenance `source`/`evidence_ref`, observation `source` + audit reasons,
+  resolution notes, and embedded URLs; malformed URLs are redacted without
+  raising, and `source_objects` are re-sanitized via `sanitize_uri` at assembly.
   `user_id`/`customer_id`/`account_id`/`actor_id` (and `*_user_id`) are
   pseudonymized as `pseudonym:sha256:<16 hex>` in both modes and nested objects.
 - **Safe rejection reports:** `RejectedRecordReport` stores `record_key_digest`,
@@ -130,8 +133,10 @@ object URIs are validated against `allowed_repositories` on all connector kinds.
 | Author `steward_authored` instructions | `403` | Allow |
 | Export / restore | `403` (except consultant export) | Allow |
 
-RBAC is enforced before idempotent replay lookup, and `row.document` stays in
-sync with `verification_state` on every transition. Every write appends a
+RBAC is enforced before idempotent replay lookup, `row.document` stays in sync
+with `verification_state` on every transition, and resolving an endorsed dispute
+restores `verified` once no other steward-endorsed open disputes remain
+(unendorsed proposals do not block re-verification). Every write appends a
 hash-chained `knowledge_stewardship_audit` row in the same serialized transaction
 (in-process write lock + PG `pg_advisory_xact_lock(hashtext(:iid))`).
 Cross-instance callers fail closed with `403` on all operations.
@@ -146,11 +151,13 @@ Cross-instance callers fail closed with `403` on all operations.
   (column, object/content digest, or provenance `source_version`), and
   `repository_revisions` (full set for multi-revision requests). SQL `LIKE`
   patterns escape `%`, `_`, and `\` with `ESCAPE '\'`, and at most the latest
-  verified version per `knowledge_id` is returned unless history is requested.
+  verified version per `knowledge_id` is returned (aliased `newer_vr` correlated
+  `NOT EXISTS`) unless history is requested.
 - `environment` (exact or global `NULL`), `task_id` (exact or global `NULL`),
   `task_tags` (subset), `exclude_refs`. `pinned_refs` are checked with the same
-  `record_matches_filter` predicate and omitted as
-  `pinned_record_filtered:<reason>` on any mismatch.
+  `record_matches_filter` predicate, omitted as
+  `pinned_record_filtered:<reason>` on any mismatch, and token-counted with
+  their final `[TRUSTED]`/`[UNCERTAIN]` prefix.
 
 Ranking combines:
 
@@ -204,7 +211,8 @@ Ranking combines:
 optional `evidence/`). `KnowledgeRestorer.restore_directory(caller, source)`
 requires `knowledge_steward`/`client_owner`, verifies `manifest_sha256` and every
 section SHA-256/size/count before writing, validates every row's `instance_id`
-across all sections (`403` + full rollback on any foreign row), rejects
+via `.get("instance_id")` across all sections (`403` + full rollback on any
+foreign or missing `instance_id`, never raw `KeyError`), rejects
 cross-instance exports (`403`), restores native evidence via PRD-005
 `EvidenceRestorer`, and inserts idempotently in FK-safe order (preserving source
 dedupe continuity) while rejecting conflicting rows.
@@ -218,7 +226,7 @@ dedupe continuity) while rejecting conflicting rows.
   `duplicate_suppressions`, `rejected_payloads`, `candidate_aging`,
   `stale_selections`, `context_size`, `authorization_denials`.
 - **Acceptance evidence:** `docs/release/at-007-report.json` covers
-  `AT-007-01..07` (44 AT cases, 7/7 AT IDs passed, 0 failed, 0 skipped; 56 tests
+  `AT-007-01..07` (49 AT cases, 7/7 AT IDs passed, 0 failed, 0 skipped; 61 tests
   in `tests/unit/knowledge`) on real Alembic `0005_knowledge`-migrated FK-enabled
   SQLite with `.evidence`, `.events`, and `.knowledge` sidecars attached.
 - **Open holds for issue #8:** live M2 Railway qualification on managed
