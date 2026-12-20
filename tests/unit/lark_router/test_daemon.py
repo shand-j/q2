@@ -358,6 +358,89 @@ def test_action_denied_never_invokes_llm_and_marks_seen_after_reply(
     assert len(store.load().seen_message_ids) == 3
 
 
+def test_unregistered_p2p_reply_target_skips_correspondent_before_dlq(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    correspondent = FakeCorrespondent(available=True)
+    dispatcher, store, msg = _make_dispatcher(
+        settings, config, correspondent=correspondent
+    )
+    event = make_event(
+        message_id="om_p2p_undeclared",
+        chat_type="p2p",
+        chat_id="oc_" + "8" * 32,
+        content="TL: status",
+    )
+    outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.DEAD_LETTERED
+    assert correspondent.calls == []
+    assert len(msg.sent) == 1  # type: ignore[attr-defined]
+    assert "Unable to complete" in msg.sent[0].text  # type: ignore[attr-defined]
+    state = store.load()
+    assert state.dead_letters[0].error_class == "LarkMessengerError"
+    assert "om_p2p_undeclared" in state.seen_message_ids
+
+
+def test_unregistered_p2p_reply_target_spawns_no_lark_cli_subprocess(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    correspondent = FakeCorrespondent(available=True)
+    real_messenger = LarkMessenger(settings, config)
+    dispatcher, store, _ = _make_dispatcher(
+        settings, config, correspondent=correspondent, messenger=real_messenger
+    )
+    event = make_event(
+        message_id="om_p2p_no_cli",
+        chat_type="p2p",
+        chat_id="oc_" + "8" * 32,
+        content="TL: status",
+    )
+    with patch("qaas.lark_router.messaging.subprocess.run") as run:
+        outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.DEAD_LETTERED
+    assert correspondent.calls == []
+    run.assert_not_called()
+    assert len(store.load().dead_letters) == 1
+
+
+def test_registered_p2p_reply_target_invokes_correspondent(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    p2p_chat_id = "oc_" + "8" * 32
+    p2p_config = config.model_copy(
+        update={"cto": config.cto.model_copy(update={"p2p_chat_id": p2p_chat_id})}
+    )
+    correspondent = FakeCorrespondent(available=True)
+    dispatcher, store, msg = _make_dispatcher(
+        settings, p2p_config, correspondent=correspondent
+    )
+    event = make_event(
+        message_id="om_p2p_registered",
+        chat_type="p2p",
+        chat_id=p2p_chat_id,
+        content="TL: status",
+    )
+    outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.SENT
+    assert len(correspondent.calls) == 1
+    assert msg.sent[0].chat_id == p2p_chat_id  # type: ignore[attr-defined]
+    assert "om_p2p_registered" in store.load().seen_message_ids
+
+
+def test_malformed_reply_message_id_skips_correspondent(
+    settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
+) -> None:
+    correspondent = FakeCorrespondent(available=True)
+    dispatcher, store, _ = _make_dispatcher(
+        settings, config, correspondent=correspondent
+    )
+    event = make_event(message_id="om_bad; id", content="TL: status")
+    outcome = dispatcher.process(event)
+    assert outcome == DispatchOutcome.DEAD_LETTERED
+    assert correspondent.calls == []
+    assert store.load().dead_letters[0].error_class == "LarkMessengerError"
+
+
 def test_fail_closed_local_status_when_isolation_unavailable(
     settings: RouterSettings, config: LarkRoutingConfig, make_event: MakeEvent
 ) -> None:
