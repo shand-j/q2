@@ -34,7 +34,7 @@ class DocumentSpec:
             "title": self.title,
             "category": self.category,
             "summary": self.summary,
-            "href": f"/v1/docs/{self.slug}",
+            "href": f"/v1/docs/{self.slug}?format=html",
             "source_href": f"/v1/docs/{self.slug}/source",
         }
 
@@ -246,7 +246,8 @@ class DocumentationLibrary:
             cards.append(
                 '<section class="card">'
                 f'<p class="meta">{html.escape(spec.category)}</p>'
-                f'<h2><a href="/v1/docs/{spec.slug}">{html.escape(spec.title)}</a></h2>'
+                f'<h2><a href="/v1/docs/{spec.slug}?format=html">'
+                f"{html.escape(spec.title)}</a></h2>"
                 f"<p>{html.escape(spec.summary)}</p></section>"
             )
         return _page(
@@ -286,7 +287,7 @@ def _rewrite_links(rendered: str, current: DocumentSpec) -> str:
             return match.group(0)
         target = by_path.get(target_path)
         if target is not None:
-            href = f"/v1/docs/{target.slug}"
+            href = f"/v1/docs/{target.slug}?format=html"
         else:
             href = f"https://github.com/shand-j/q2/blob/main/docs/{target_path}"
         if parsed.fragment:
@@ -297,7 +298,11 @@ def _rewrite_links(rendered: str, current: DocumentSpec) -> str:
 
 
 def _page(title: str, body: str, *, show_home: bool = True) -> str:
-    home = '<nav><a href="/v1/docs">← Documentation home</a></nav>' if show_home else ""
+    home = (
+        '<nav><a href="/v1/docs?format=html">← Documentation home</a></nav>'
+        if show_home
+        else ""
+    )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

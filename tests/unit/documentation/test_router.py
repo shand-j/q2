@@ -100,6 +100,7 @@ def test_all_documentation_reader_roles_can_read_catalog(
     assert response.status_code == 200
     assert response.json()["instance_id"] == INSTANCE_ID
     assert len(response.json()["documents"]) == 12
+    assert response.json()["documents"][0]["href"].endswith("?format=html")
 
 
 def test_worker_and_cross_instance_callers_are_denied(client: TestClient) -> None:
@@ -139,6 +140,24 @@ def test_html_markdown_and_json_documents_are_available(
     assert source.status_code == 200
     assert source.headers["content-type"].startswith("text/markdown")
     assert source.text == structured.json()["markdown"]
+
+    forced_html = client.get(
+        "/v1/docs/consultant-start-here?format=html",
+        headers={**auth, "Accept": "application/json"},
+    )
+    assert forced_html.status_code == 200
+    assert forced_html.headers["content-type"].startswith("text/html")
+    assert "<h1>Consultant start here</h1>" in forced_html.text
+
+    forced_json = client.get(
+        "/v1/docs/consultant-start-here?format=json",
+        headers={**auth, "Accept": "text/html"},
+    )
+    assert forced_json.status_code == 200
+    assert forced_json.headers["content-type"].startswith("application/json")
+
+    invalid = client.get("/v1/docs/consultant-start-here?format=xml", headers=auth)
+    assert invalid.status_code == 422
 
 
 def test_unknown_document_is_404_without_fallback_file_access(

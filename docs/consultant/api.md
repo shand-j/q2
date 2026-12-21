@@ -70,7 +70,7 @@ curl -s -H "Authorization: Bearer $QAAS_CONTROL_API_TOKEN" \
       "title": "Consultant start here",
       "category": "Consultant",
       "summary": "Documentation map, operating principles and first engagement checklist.",
-      "href": "/v1/docs/consultant-start-here",
+      "href": "/v1/docs/consultant-start-here?format=html",
       "source_href": "/v1/docs/consultant-start-here/source"
     }
   ]
@@ -80,14 +80,17 @@ curl -s -H "Authorization: Bearer $QAAS_CONTROL_API_TOKEN" \
 ### `GET /v1/docs/{slug}` — Document
 
 Returns one document as HTML or JSON containing the rendered HTML and original
-Markdown.
+Markdown. Guide links include `?format=html` so they continue to return HTML even
+when an API client's default `Accept` header is `application/json`. The optional
+`format=html|json` query parameter overrides `Accept` on catalog and document
+requests.
 
 **Request:**
 
 ```bash
 curl -s -H "Authorization: Bearer $QAAS_CONTROL_API_TOKEN" \
   -H "Accept: text/html" \
-  "https://control-api.railway.internal:8080/v1/docs/consultant-start-here"
+  "https://control-api.railway.internal:8080/v1/docs/consultant-start-here?format=html"
 ```
 
 **JSON response shape (with `Accept: application/json`):**
