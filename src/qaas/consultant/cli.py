@@ -122,13 +122,7 @@ def init(
     validation = manager.validate_config(raw)
     if not validation.valid:
         raise typer.BadParameter("; ".join(validation.errors))
-    launch_state = manager.create(
-        session,
-        raw,
-        project=raw.get("project"),
-        environment=raw.get("environment"),
-        region=raw.get("region"),
-    )
+    launch_state = manager.create(session, raw)
     manager.complete_step(
         LaunchStep.FRAME, evidence=[f"config_digest:{validation.config_digest}"]
     )

@@ -45,6 +45,38 @@ def test_init_validates_config_and_displays_context(
 
 
 @pytest.mark.at("AT-011-01")
+def test_validate_and_init_accept_canonical_hosting_config(
+    cli_json: Any,
+    tmp_path: Path,
+    full_instance_config: Path,
+    instance_id: str,
+    consultant_id: str,
+    token: str,
+) -> None:
+    validation = cli_json("validate", "--config", str(full_instance_config))
+    assert validation["valid"] is True
+    assert validation["config_digest"]
+
+    context = cli_json(
+        "init",
+        "--instance",
+        instance_id,
+        "--consultant",
+        consultant_id,
+        "--token",
+        token,
+        "--config",
+        str(full_instance_config),
+        "--state",
+        str(tmp_path / "canonical-state.json"),
+    )
+    assert context["project"] == "synthetic-engagement-alpha"
+    assert context["environment"] == "validation"
+    assert context["region"] == "us-west1"
+    assert context["workspace_owner"] == "consultancy"
+
+
+@pytest.mark.at("AT-011-01")
 def test_validate_rejects_missing_required_fields(tmp_path: Path) -> None:
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"project": "x"}), encoding="utf-8")

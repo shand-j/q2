@@ -18,7 +18,7 @@ design: every command, token, and document belongs to exactly one engagement.
 
 | Task | Guide |
 |---|---|
-| Launch a new engagement | [Launch an engagement](launch.md) |
+| Prepare and launch a client engagement | [Launch a client engagement](launch.md) |
 | Configure identities, webhooks, connectors, and profiles | [Configure identities and integrations](configuration.md) |
 | Run smoke tests and activate capabilities | [Smoke tests and progressive activation](smoke-activation.md) |
 | Operate runs, evidence, dead letters, and budgets | [Operate runs and evidence](operations.md) |
@@ -44,16 +44,25 @@ design: every command, token, and document belongs to exactly one engagement.
 
 ## First-engagement checklist
 
-- [ ] Identify the `instance_id`, `blueprint_version`, and `profile_version` from
-      the engagement record.
-- [ ] Obtain a short-lived consultant token from the engagement key escrow.
-- [ ] Run `qaas-consultant init` with the engagement framing config.
-- [ ] Run `qaas-consultant deploy --instance-config <full-config>.json` using the
-      default `fake` backend to validate rendering and preflight offline.
-- [ ] Configure identity/secrets, webhooks, connectors, and QE profiles.
-- [ ] Run `qaas-consultant smoke --synthetic-smoke` and confirm `overall: passed`.
-- [ ] Activate capabilities progressively (`deterministic_webhooks` first).
-- [ ] Open the operations and review views to confirm queue health.
+- [ ] Copy the appropriate template from `templates/deployment/` to
+      `.qaas/client/<client-name>.json` and replace every synthetic value.
+- [ ] Run `qaas-consultant validate --config <client-config>` and resolve every
+      schema, policy, and secret-reference error.
+- [ ] Derive `INSTANCE_ID` from the validated config and use a per-instance
+      `--state .qaas/consultant/<instance-id>/state.json` path.
+- [ ] Run `qaas-consultant init` and verify the returned client, project,
+      environment, region, and workspace ownership.
+- [ ] Run `qaas-consultant deploy --railway-backend fake` to validate rendering
+      and offline policy preflight; this creates no infrastructure.
+- [ ] Confirm that the checked-out release includes a qualified live provisioning
+      path before applying anything to the client Railway project.
+- [ ] After live deployment, configure identity/secrets, webhooks, connectors,
+      and QE profiles, then run live-qualified smoke tests.
+- [ ] Activate capabilities progressively (`deterministic_webhooks` first) and
+      open the operations and review views to confirm queue health.
+
+Follow [Launch a client engagement](launch.md) for the exact commands and the
+current live-deployment gate.
 
 ## Getting help
 

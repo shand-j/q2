@@ -22,6 +22,8 @@ from qaas.consultant.models import (
     LaunchStepRecord,
     StepStatus,
 )
+from qaas.deployment.errors import ConfigValidationError
+from qaas.deployment.render import load_instance_config
 from qaas.evidence.specs import utc_now
 
 DEFAULT_STATE_PATH = Path(".qaas/consultant/state.json")
@@ -85,14 +87,21 @@ class StateManager:
     ) -> LaunchState:
         """Create a new launch state from a consultant session and raw config."""
         digest = config_digest(config)
+        hosting = config.get("hosting")
+        if not isinstance(hosting, dict):
+            hosting = {}
         context = InstanceContext(
             instance_id=consultant.instance_id,
             config_digest=digest,
             consultant_id=consultant.consultant_id,
-            project=project or config.get("project"),
-            environment=environment or config.get("environment"),
-            region=region or config.get("region"),
-            workspace_owner=config.get("workspace_owner", "consultancy"),
+            project=project or hosting.get("project") or config.get("project"),
+            environment=environment
+            or hosting.get("environment")
+            or config.get("environment"),
+            region=region or hosting.get("region") or config.get("region"),
+            workspace_owner=hosting.get(
+                "workspace_owner", config.get("workspace_owner", "consultancy")
+            ),
             blueprint_version=config.get("blueprint_version", "1.0.0"),
         )
         self._state = LaunchState(context=context, consultant=consultant)
@@ -114,10 +123,18 @@ class StateManager:
     def validate_config(self, config: dict[str, Any]) -> ConfigValidationResult:
         """Validate a raw instance configuration without persisting it."""
         errors: list[str] = []
-        required = ("instance_id", "project", "environment")
-        for key in required:
-            if not config.get(key):
-                errors.append(f"missing required field: {key}")
+        if not config.get("instance_id"):
+            errors.append("missing required field: instance_id")
+        if "hosting" in config:
+            try:
+                load_instance_config(config)
+            except ConfigValidationError as exc:
+                errors.append(str(exc))
+        else:
+            required = ("project", "environment")
+            for key in required:
+                if not config.get(key):
+                    errors.append(f"missing required field: {key}")
         if "inference_owner" in config and config["inference_owner"] not in (
             "consultancy",
             "client",

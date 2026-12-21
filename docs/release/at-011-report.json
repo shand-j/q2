@@ -28,6 +28,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_validate_and_init_accept_canonical_hosting_config",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_validate_rejects_missing_required_fields",
           "outcome": "passed"
         },
@@ -73,7 +77,7 @@
         }
       ],
       "failed": 0,
-      "passed": 17,
+      "passed": 18,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -83,6 +87,7 @@
         "tests/unit/consultant/test_at_011_01_launch.py::test_connector_must_be_read_only",
         "tests/unit/consultant/test_at_011_01_launch.py::test_deploy_records_explicit_instance_context",
         "tests/unit/consultant/test_at_011_01_launch.py::test_init_validates_config_and_displays_context",
+        "tests/unit/consultant/test_at_011_01_launch.py::test_validate_and_init_accept_canonical_hosting_config",
         "tests/unit/consultant/test_at_011_01_launch.py::test_validate_rejects_missing_required_fields",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_refuses_synthetic_pass_without_instance_config",
