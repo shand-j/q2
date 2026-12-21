@@ -270,6 +270,7 @@ def _consultant_command(
     consultant_id: str,
     *,
     preflight_only: bool = False,
+    expected_plan_digest: str | None = None,
 ) -> list[str]:
     instance_id = inputs.instance_config.instance_id
     state_path = artifacts.output_dir / "launch-state.json"
@@ -312,6 +313,8 @@ def _consultant_command(
     ]
     if preflight_only:
         command_line.append("--preflight-only")
+    elif expected_plan_digest is not None:
+        command_line.extend(["--expected-plan-digest", expected_plan_digest])
     return command_line
 
 
@@ -399,7 +402,13 @@ def apply_launch(
     )
     try:
         result = _run(
-            _consultant_command("install", inputs, artifacts, consultant_id),
+            _consultant_command(
+                "install",
+                inputs,
+                artifacts,
+                consultant_id,
+                expected_plan_digest=plan_digest,
+            ),
             cwd=repo_root,
             env=consultant_env,
             secrets=secrets,

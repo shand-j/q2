@@ -300,6 +300,7 @@ def test_live_launch_seeds_secrets_and_calls_reviewed_install(
     assert install[install.index("--source-build-mode") + 1] == "github"
     assert inputs.source_build_commit_sha in install
     assert "--confirm-instance-id" in install
+    assert install[install.index("--expected-plan-digest") + 1] == LIVE_PLAN_DIGEST
     edit_input = calls[3][1]["input"]
     assert "RAILWAY_BROKER_TOKEN" in edit_input
     assert secrets["RAILWAY_BROKER_TOKEN"] in edit_input
