@@ -167,3 +167,26 @@ def test_uses_task_context_digest_when_not_overridden(
         repo_root=tmp_path,
     )
     assert proposal.context_bundle_sha256 == mapper_task.context.context_bundle_digest
+
+
+def test_rejects_empty_write_scope_paths(
+    mapper_draft: ProposalDraft,
+    mapper_task: Task,
+    mapper_candidate: Candidate,
+    tmp_path: Path,
+) -> None:
+    empty_task = mapper_task.model_copy(
+        update={
+            "target_path": None,
+            "context": mapper_task.context.model_copy(update={"changed_files": []}),
+        }
+    )
+    with pytest.raises(PublicationError, match="empty write_scope allowed_paths"):
+        ProposalMapper.to_canonical(
+            mapper_draft,
+            empty_task,
+            mapper_candidate,
+            instance_id="11111111-1111-4111-8111-111111111111",
+            run_id="22222222-2222-4222-8222-222222222222",
+            repo_root=tmp_path,
+        )

@@ -57,6 +57,10 @@ class ProposalMapper:
 
         content_ref = cls._content_ref(draft)
         allowed_paths = cls._relative_write_paths(task, repo_root)
+        if not allowed_paths:
+            raise PublicationError(
+                "cannot publish proposal with empty write_scope allowed_paths"
+            )
 
         return CanonicalProposal(
             schema_version=cls._SCHEMA_VERSION,
