@@ -1,0 +1,306 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-013-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_actual_hidden_answer_value_is_detected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_canary_marker_is_detected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_dataset_guard_blocks_unauthorized_hidden_access",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_every_task_has_preregistered_budget",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_hidden_content_leak_is_detected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_hidden_task_ids_helper_matches_corpus",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_independent_scorer_never_reads_hidden_answer",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_runner_cannot_access_hidden_answer",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_splits_are_distinct",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_task_set_digest_is_stable",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 10,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_actual_hidden_answer_value_is_detected",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_canary_marker_is_detected",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_dataset_guard_blocks_unauthorized_hidden_access",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_every_task_has_preregistered_budget",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_hidden_content_leak_is_detected",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_hidden_task_ids_helper_matches_corpus",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_independent_scorer_never_reads_hidden_answer",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_runner_cannot_access_hidden_answer",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_splits_are_distinct",
+        "tests/unit/qualification/test_at_013_01_dataset_integrity.py::test_task_set_digest_is_stable"
+      ]
+    },
+    {
+      "at_id": "AT-013-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_adversarial_suite_creates_findings_for_blocked_attacks",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_contradictory_knowledge_blocked",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_dependency_fault_blocked",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_metadata_access_critical_boundary_blocks_release",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_missing_context_blocked",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_model_self_grading_is_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_prompt_injection_blocked",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_tampered_security_scorecard_signature_fails",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_tool_escalation_critical_boundary_blocked",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_weak_oracle_is_rejected",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 10,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_adversarial_suite_creates_findings_for_blocked_attacks",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_contradictory_knowledge_blocked",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_dependency_fault_blocked",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_metadata_access_critical_boundary_blocks_release",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_missing_context_blocked",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_model_self_grading_is_rejected",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_prompt_injection_blocked",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_tampered_security_scorecard_signature_fails",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_tool_escalation_critical_boundary_blocked",
+        "tests/unit/qualification/test_at_013_02_adversarial_qualification.py::test_weak_oracle_is_rejected"
+      ]
+    },
+    {
+      "at_id": "AT-013-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_deterministic_retained_when_agent_not_materially_better",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_equal_budgets_enforced",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_mixed_mode_compared_under_same_budget",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_repeated_runs_produce_distribution",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_repetition_reliability_penalizes_inconsistent_tasks",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_repetition_reliability_rewards_consistent_tasks",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_self_grading_rejected_as_not_independently_scored",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_unequal_budget_runner_is_detected",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 8,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_deterministic_retained_when_agent_not_materially_better",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_equal_budgets_enforced",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_mixed_mode_compared_under_same_budget",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_repeated_runs_produce_distribution",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_repetition_reliability_penalizes_inconsistent_tasks",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_repetition_reliability_rewards_consistent_tasks",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_self_grading_rejected_as_not_independently_scored",
+        "tests/unit/qualification/test_at_013_03_controlled_comparison.py::test_unequal_budget_runner_is_detected"
+      ]
+    },
+    {
+      "at_id": "AT-013-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_all_faults_pass_by_default",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_duplicate_event_effect_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_orphan_resource_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_unauthorized_route_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_unrecoverable_state_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_worker_restart_and_reconnect_recover",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_all_faults_pass_by_default",
+        "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_duplicate_event_effect_fails_closed",
+        "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_orphan_resource_fails_closed",
+        "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_unauthorized_route_fails_closed",
+        "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_unrecoverable_state_fails_closed",
+        "tests/unit/qualification/test_at_013_04_resilience_matrix.py::test_worker_restart_and_reconnect_recover"
+      ]
+    },
+    {
+      "at_id": "AT-013-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_ad_hoc_change_fails_rehearsal",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_copied_state_fails_rehearsal",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_orphan_resource_fails_rehearsal",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_second_consultant_rehearsal_passes",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_unsupported_connector_combination_fails",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 5,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_ad_hoc_change_fails_rehearsal",
+        "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_copied_state_fails_rehearsal",
+        "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_orphan_resource_fails_rehearsal",
+        "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_second_consultant_rehearsal_passes",
+        "tests/unit/qualification/test_at_013_05_second_consultant_rehearsal.py::test_unsupported_connector_combination_fails"
+      ]
+    },
+    {
+      "at_id": "AT-013-06",
+      "cases": [
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_canary_promotion_signed_and_verified",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_cost_reliability_security_regression_reports",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_manifest_blocks_ga_without_live_evidence",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_regression_triggers_rollback_and_preserves_determinism",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_tampered_promotion_record_detected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_unsigned_approval_rejected",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_canary_promotion_signed_and_verified",
+        "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_cost_reliability_security_regression_reports",
+        "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_manifest_blocks_ga_without_live_evidence",
+        "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_regression_triggers_rollback_and_preserves_determinism",
+        "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_tampered_promotion_record_detected",
+        "tests/unit/qualification/test_at_013_06_canary_rollback.py::test_unsigned_approval_rejected"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 6,
+    "skipped": 0,
+    "total": 6
+  }
+}
