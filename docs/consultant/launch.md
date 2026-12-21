@@ -12,6 +12,10 @@ validation; they are not a live deployment qualification.
 
 ## Interactive launch wizard (recommended)
 
+See the [wizard field reference](launch-wizard-reference.md) for every prompt,
+default, mandatory value, supported integration, credential requirement, and
+current beta limit.
+
 Run the wizard from the repository root:
 
 ```bash

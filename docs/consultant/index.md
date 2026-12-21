@@ -19,6 +19,7 @@ design: every command, token, and document belongs to exactly one engagement.
 | Task | Guide |
 |---|---|
 | Prepare and launch a client engagement | [Launch a client engagement](launch.md) |
+| Review wizard entries, defaults, and integrations | [Launch wizard field reference](launch-wizard-reference.md) |
 | Configure identities, webhooks, connectors, and profiles | [Configure identities and integrations](configuration.md) |
 | Run smoke tests and activate capabilities | [Smoke tests and progressive activation](smoke-activation.md) |
 | Operate runs, evidence, dead letters, and budgets | [Operate runs and evidence](operations.md) |

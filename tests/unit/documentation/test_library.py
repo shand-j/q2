@@ -24,7 +24,7 @@ def _write_catalog(root: Path) -> None:
 
 def test_repository_catalog_is_complete_and_rendered() -> None:
     library = DocumentationLibrary(REPO_ROOT / "docs")
-    assert len(library.catalog) == 12
+    assert len(library.catalog) == 13
     assert len({spec.slug for spec in library.catalog}) == len(library.catalog)
     for spec in library.catalog:
         document = library.get(spec.slug)

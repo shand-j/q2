@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from qaas.contracts.models import InstanceConfig
+from qaas.documentation import DOCUMENT_CATALOG
 from qaas.orchestration.api import CallerContext, StaticTokenAuthenticator
 from qaas.orchestration.db import InMemoryOrchestrationStore
 from qaas.orchestration.ports import DeterministicFakeProvider
@@ -99,7 +100,7 @@ def test_all_documentation_reader_roles_can_read_catalog(
     response = client.get("/v1/docs", headers=_bearer(f"{role}-token"))
     assert response.status_code == 200
     assert response.json()["instance_id"] == INSTANCE_ID
-    assert len(response.json()["documents"]) == 12
+    assert len(response.json()["documents"]) == len(DOCUMENT_CATALOG)
     assert response.json()["documents"][0]["href"].endswith("?format=html")
 
 

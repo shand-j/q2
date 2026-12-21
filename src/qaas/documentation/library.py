@@ -64,6 +64,13 @@ DOCUMENT_CATALOG = (
         "consultant/launch.md",
     ),
     DocumentSpec(
+        "consultant-launch-wizard-reference",
+        "Launch wizard field reference",
+        "Consultant",
+        "Every wizard prompt, default, requirement, integration and live credential.",
+        "consultant/launch-wizard-reference.md",
+    ),
+    DocumentSpec(
         "consultant-configuration",
         "Configure identities and integrations",
         "Consultant",
