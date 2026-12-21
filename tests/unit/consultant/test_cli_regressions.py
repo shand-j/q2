@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -13,6 +14,11 @@ from qaas.consultant.models import LaunchStep, SmokeCase, SmokeResult, StepStatu
 from qaas.consultant.state import StateManager
 
 runner = CliRunner()
+
+
+def _plain_output(result: Any) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    return " ".join(text.split())
 
 
 @pytest.mark.at("AT-011-01")
@@ -150,7 +156,7 @@ def test_export_requires_explicit_playbook_selection(
         ],
     )
     assert result.exit_code != 0
-    assert "--playbook is required" in result.output
+    assert "--playbook is required" in _plain_output(result)
 
 
 @pytest.mark.at("AT-011-01")
@@ -177,7 +183,7 @@ def test_deploy_refuses_synthetic_pass_without_instance_config(
         ],
     )
     assert result.exit_code != 0
-    assert "--instance-config is required" in result.output
+    assert "--instance-config is required" in _plain_output(result)
 
 
 @pytest.mark.at("AT-011-01")
@@ -204,7 +210,7 @@ def test_preflight_refuses_synthetic_pass_without_instance_config(
         ],
     )
     assert result.exit_code != 0
-    assert "--instance-config is required" in result.output
+    assert "--instance-config is required" in _plain_output(result)
 
 
 @pytest.mark.at("AT-011-02")
