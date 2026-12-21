@@ -1,4 +1,4 @@
-"""Real-SQLite and offline-PostgreSQL verification of ``0005_knowledge``."""
+"""Real-SQLite and offline-PostgreSQL verification of ``0006_inference``."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from qaas.deployment.migrations import MIGRATIONS_DIR, run_db_migrations
 from qaas.events.models import EVENTS_SCHEMA, EventsBase
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
+from qaas.inference.db import INFERENCE_SCHEMA, InferenceBase
 from qaas.knowledge.models import KNOWLEDGE_SCHEMA, KnowledgeBase
 from qaas.orchestration.db import Base as OrchestrationBase
 
@@ -62,7 +63,12 @@ def _make_attached_engine(main_db: Path | str, *, static: bool = False) -> Engin
         try:
             cursor.execute("PRAGMA database_list")
             attached = {row[1] for row in cursor.fetchall()}
-            for schema in (EVIDENCE_SCHEMA, EVENTS_SCHEMA, KNOWLEDGE_SCHEMA):
+            for schema in (
+                EVIDENCE_SCHEMA,
+                EVENTS_SCHEMA,
+                KNOWLEDGE_SCHEMA,
+                INFERENCE_SCHEMA,
+            ):
                 if schema not in attached:
                     target = (
                         ":memory:" if root is None else str(root) + f".{schema}"
@@ -174,6 +180,7 @@ def _assert_full_parity(migrated_engine: Engine, ref_engine: Engine) -> None:
                 EvidenceBase.metadata,
                 EventsBase.metadata,
                 KnowledgeBase.metadata,
+                InferenceBase.metadata,
             ],
         )
         remaining = [
@@ -248,18 +255,18 @@ def _insert_valid_record(conn: Connection) -> None:
     )
 
 
-def test_knowledge_revision_is_single_head_after_0004_events() -> None:
+def test_knowledge_revision_is_single_head_after_0005_knowledge() -> None:
     cfg = _alembic_config("sqlite://")
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0005_knowledge"]
-    rev = script.get_revision("0005_knowledge")
+    assert script.get_heads() == ["0006_inference"]
+    rev = script.get_revision("0006_inference")
     assert rev is not None
-    assert rev.down_revision == "0004_events"
+    assert rev.down_revision == "0005_knowledge"
     assert not rev.branch_labels
     assert rev.module.branch_labels is None
     assert rev.module.depends_on is None
-    prev = script.get_revision("0004_events")
-    assert prev is not None and prev.down_revision == "0003_evidence"
+    prev = script.get_revision("0005_knowledge")
+    assert prev is not None and prev.down_revision == "0004_events"
 
 
 def test_online_sqlite_upgrade_parity_fk_checks_and_downgrade(tmp_path: Path) -> None:
@@ -270,7 +277,7 @@ def test_online_sqlite_upgrade_parity_fk_checks_and_downgrade(tmp_path: Path) ->
     try:
         _run_alembic(engine, url, "upgrade", "head")
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0005_knowledge"
+        assert _alembic_version(engine) == "0006_inference"
         assert Path(str(main_db.resolve()) + ".knowledge").exists()
         _assert_full_parity(engine, ref_engine)
 
@@ -372,7 +379,7 @@ def test_online_sqlite_upgrade_parity_fk_checks_and_downgrade(tmp_path: Path) ->
         assert len(inspect(engine).get_table_names(schema=EVENTS_SCHEMA)) == 9
 
         _run_alembic(engine, url, "upgrade", "head")
-        assert _alembic_version(engine) == "0005_knowledge"
+        assert _alembic_version(engine) == "0006_inference"
         _assert_full_parity(engine, ref_engine)
         with engine.connect() as conn:
             assert (
@@ -390,7 +397,7 @@ def test_in_memory_sqlite_attaches_knowledge_and_migrates() -> None:
     engine = _make_attached_engine(":memory:", static=True)
     try:
         _run_alembic(engine, "sqlite://", "upgrade", "head")
-        assert _alembic_version(engine) == "0005_knowledge"
+        assert _alembic_version(engine) == "0006_inference"
         assert set(inspect(engine).get_table_names(schema=KNOWLEDGE_SCHEMA)) == (
             EXPECTED_KNOWLEDGE_TABLES
         )
@@ -398,17 +405,17 @@ def test_in_memory_sqlite_attaches_knowledge_and_migrates() -> None:
         engine.dispose()
 
 
-def test_async_sqlite_runner_creates_all_sidecars_at_0005(tmp_path: Path) -> None:
+def test_async_sqlite_runner_creates_all_sidecars_at_0006(tmp_path: Path) -> None:
     main_db = tmp_path / "async_qaas_app.sqlite"
     url = f"sqlite+aiosqlite:///{main_db}"
     assert run_db_migrations(database_url=url) == []
     assert run_db_migrations(database_url=url) == []
-    for suffix in (".evidence", ".events", ".knowledge"):
+    for suffix in (".evidence", ".events", ".knowledge", ".inference"):
         assert Path(str(main_db.resolve()) + suffix).exists()
 
     engine = _make_attached_engine(main_db)
     try:
-        assert _alembic_version(engine) == "0005_knowledge"
+        assert _alembic_version(engine) == "0006_inference"
         assert set(inspect(engine).get_table_names(schema=KNOWLEDGE_SCHEMA)) == (
             EXPECTED_KNOWLEDGE_TABLES
         )
@@ -453,8 +460,8 @@ def test_0004_to_0005_upgrade_and_downgrade_preserves_prior_rows(
                 )
             )
 
-        _run_alembic(engine, url, "upgrade", "0005_knowledge")
-        assert _alembic_version(engine) == "0005_knowledge"
+        _run_alembic(engine, url, "upgrade", "head")
+        assert _alembic_version(engine) == "0006_inference"
         with engine.begin() as conn:
             _insert_valid_record(conn)
 
@@ -497,7 +504,9 @@ def test_offline_postgres_upgrade_sql_matches_knowledge_orm_ddl(
     sql = " ".join(capsys.readouterr().out.split())
 
     assert "CREATE SCHEMA IF NOT EXISTS knowledge" in sql
+    assert "CREATE SCHEMA IF NOT EXISTS inference" in sql
     assert sql.count("CREATE TABLE knowledge.") == 9
+    assert sql.count("CREATE TABLE inference.") == 1
     dialect = postgresql.dialect()
     for table in KnowledgeBase.metadata.sorted_tables:
         orm_create = " ".join(str(CreateTable(table).compile(dialect=dialect)).split())
@@ -514,20 +523,21 @@ def test_offline_postgres_upgrade_sql_matches_knowledge_orm_ddl(
             )
             assert orm_index in sql
     assert "JSONB" in sql
-    assert "0005_knowledge" in sql
+    assert "0006_inference" in sql
 
 
-def test_offline_postgres_downgrade_drops_only_knowledge(
+def test_offline_postgres_downgrade_from_head_drops_only_inference(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    command.downgrade(_offline_pg_config(), "head:0004_events", sql=True)
+    command.downgrade(_offline_pg_config(), "head:0005_knowledge", sql=True)
     sql = " ".join(capsys.readouterr().out.split())
-    assert "DROP SCHEMA IF EXISTS knowledge" in sql
-    assert sql.count("DROP TABLE knowledge.") == 9
+    assert "DROP TABLE inference.inference_budgets" in sql
+    assert "DROP SCHEMA IF EXISTS inference" in sql
+    assert "DROP TABLE knowledge." not in sql
     assert "DROP TABLE evidence." not in sql
     assert "DROP TABLE events." not in sql
     assert "DROP TABLE orchestration_" not in sql
-    assert "0004_events" in sql
+    assert "0005_knowledge" in sql
 
 
 def test_knowledge_table_metadata_static_consistency() -> None:

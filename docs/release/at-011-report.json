@@ -1,0 +1,289 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-011-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/consultant/test_adapters.py::test_live_backend_receives_token_ref",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_adapters.py::test_preflight_catch_narrows_to_deployment_errors",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_configure_webhooks_connectors_profiles",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_connector_must_be_read_only",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_deploy_records_explicit_instance_context",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_init_validates_config_and_displays_context",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_01_launch.py::test_validate_rejects_missing_required_fields",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_deploy_refuses_synthetic_pass_without_instance_config",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_deploy_rejects_invalid_railway_backend",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_init_rejects_config_instance_id_mismatch",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_preflight_refuses_synthetic_pass_without_instance_config",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_preflight_rejects_invalid_railway_backend",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_status_launch_view_serializes_nested_models",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_webhooks.py::test_delivery_requires_secret",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_webhooks.py::test_delivery_verifies_without_exposing_secret",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_webhooks.py::test_instructions_never_expose_secret",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 17,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/consultant/test_adapters.py::test_live_backend_receives_token_ref",
+        "tests/unit/consultant/test_adapters.py::test_preflight_catch_narrows_to_deployment_errors",
+        "tests/unit/consultant/test_at_011_01_launch.py::test_configure_webhooks_connectors_profiles",
+        "tests/unit/consultant/test_at_011_01_launch.py::test_connector_must_be_read_only",
+        "tests/unit/consultant/test_at_011_01_launch.py::test_deploy_records_explicit_instance_context",
+        "tests/unit/consultant/test_at_011_01_launch.py::test_init_validates_config_and_displays_context",
+        "tests/unit/consultant/test_at_011_01_launch.py::test_validate_rejects_missing_required_fields",
+        "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
+        "tests/unit/consultant/test_cli_regressions.py::test_deploy_refuses_synthetic_pass_without_instance_config",
+        "tests/unit/consultant/test_cli_regressions.py::test_deploy_rejects_invalid_railway_backend",
+        "tests/unit/consultant/test_cli_regressions.py::test_init_rejects_config_instance_id_mismatch",
+        "tests/unit/consultant/test_cli_regressions.py::test_preflight_refuses_synthetic_pass_without_instance_config",
+        "tests/unit/consultant/test_cli_regressions.py::test_preflight_rejects_invalid_railway_backend",
+        "tests/unit/consultant/test_cli_regressions.py::test_status_launch_view_serializes_nested_models",
+        "tests/unit/consultant/test_webhooks.py::test_delivery_requires_secret",
+        "tests/unit/consultant/test_webhooks.py::test_delivery_verifies_without_exposing_secret",
+        "tests/unit/consultant/test_webhooks.py::test_instructions_never_expose_secret"
+      ]
+    },
+    {
+      "at_id": "AT-011-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/consultant/test_api.py::test_api_activate_accepts_matching_confirm_instance_id",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_api.py::test_api_activate_requires_confirm_instance_id",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_activation_blocked_without_smoke",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_progressive_activation_with_gates",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_rollback_disables_only_selected_capability_chain",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_smoke_pack_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_smoke_pack_passes_before_activation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_activate_requires_confirm_instance_id",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_rollback_requires_confirm_instance_id",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_teardown_requires_confirm_instance_id",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 10,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/consultant/test_api.py::test_api_activate_accepts_matching_confirm_instance_id",
+        "tests/unit/consultant/test_api.py::test_api_activate_requires_confirm_instance_id",
+        "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_activation_blocked_without_smoke",
+        "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_progressive_activation_with_gates",
+        "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_rollback_disables_only_selected_capability_chain",
+        "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_smoke_pack_fails_closed",
+        "tests/unit/consultant/test_at_011_02_smoke_activation.py::test_smoke_pack_passes_before_activation",
+        "tests/unit/consultant/test_cli_regressions.py::test_activate_requires_confirm_instance_id",
+        "tests/unit/consultant/test_cli_regressions.py::test_rollback_requires_confirm_instance_id",
+        "tests/unit/consultant/test_cli_regressions.py::test_teardown_requires_confirm_instance_id"
+      ]
+    },
+    {
+      "at_id": "AT-011-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_activation_blocked_when_review_capacity_exceeded",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_assign_and_resolve_frees_capacity",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_operations_view_links_to_raw_evidence",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_queue_orders_oldest_first",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_review_queue_capped_and_prioritized",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_reviewer_capacity_enforced_by_unique_reviewers",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_03_operations_review.py::test_status_operations_view_is_actionable",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 7,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_activation_blocked_when_review_capacity_exceeded",
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_assign_and_resolve_frees_capacity",
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_operations_view_links_to_raw_evidence",
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_queue_orders_oldest_first",
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_review_queue_capped_and_prioritized",
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_reviewer_capacity_enforced_by_unique_reviewers",
+        "tests/unit/consultant/test_at_011_03_operations_review.py::test_status_operations_view_is_actionable"
+      ]
+    },
+    {
+      "at_id": "AT-011-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_built_in_playbooks_cover_all_kinds",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_cli_export_records_audit_in_state",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_allows_tmp_symlink_parent",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_is_portable_and_engagement_specific",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_rejects_invalid_custom_playbook_id",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_rejects_symlink_escape",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_rejects_traversal",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_requires_selection",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_select_only_requested_playbooks",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_select_rejects_invalid_playbook_ids",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_at_011_04_playbooks.py::test_two_engagements_have_independent_exports",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_export_requires_explicit_playbook_selection",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 12,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_built_in_playbooks_cover_all_kinds",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_cli_export_records_audit_in_state",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_allows_tmp_symlink_parent",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_is_portable_and_engagement_specific",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_rejects_invalid_custom_playbook_id",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_rejects_symlink_escape",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_rejects_traversal",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_export_requires_selection",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_select_only_requested_playbooks",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_select_rejects_invalid_playbook_ids",
+        "tests/unit/consultant/test_at_011_04_playbooks.py::test_two_engagements_have_independent_exports",
+        "tests/unit/consultant/test_cli_regressions.py::test_export_requires_explicit_playbook_selection"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 4,
+    "skipped": 0,
+    "total": 4
+  }
+}

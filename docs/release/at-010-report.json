@@ -1,0 +1,226 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-010-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_01_independence.py::test_author_agent_cannot_approve",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_01_independence.py::test_author_identity_cannot_review_own_proposal",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_01_independence.py::test_human_reviewer_can_accept",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_01_independence.py::test_incomplete_proposal_cannot_progress",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/acceptance/test_at_010_01_independence.py::test_author_agent_cannot_approve",
+        "tests/unit/acceptance/test_at_010_01_independence.py::test_author_identity_cannot_review_own_proposal",
+        "tests/unit/acceptance/test_at_010_01_independence.py::test_human_reviewer_can_accept",
+        "tests/unit/acceptance/test_at_010_01_independence.py::test_incomplete_proposal_cannot_progress"
+      ]
+    },
+    {
+      "at_id": "AT-010-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_behavioral_failure_classified",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_invalid_provenance_stops_early",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_missing_evidence_fails_before_behavioral",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_zero_discovered_tests_rejects",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_behavioral_failure_classified",
+        "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_invalid_provenance_stops_early",
+        "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_missing_evidence_fails_before_behavioral",
+        "tests/unit/acceptance/test_at_010_02_gate_ordering.py::test_zero_discovered_tests_rejects"
+      ]
+    },
+    {
+      "at_id": "AT-010-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_assertion_weakening_detected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_flaky_candidate_quarantined",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_order_dependent_candidate_quarantined",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_valid_reproduction_qualifies",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_assertion_weakening_detected",
+        "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_flaky_candidate_quarantined",
+        "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_order_dependent_candidate_quarantined",
+        "tests/unit/acceptance/test_at_010_03_reproduction_stability.py::test_valid_reproduction_qualifies"
+      ]
+    },
+    {
+      "at_id": "AT-010-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_coverage_alone_does_not_qualify",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_maintainability_diff_exceeds_limit",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_maintainability_diff_within_limit",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_vacuous_assertion_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_weak_mutation_score_rejected",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 5,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_coverage_alone_does_not_qualify",
+        "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_maintainability_diff_exceeds_limit",
+        "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_maintainability_diff_within_limit",
+        "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_vacuous_assertion_rejected",
+        "tests/unit/acceptance/test_at_010_04_oracle_quality.py::test_weak_mutation_score_rejected"
+      ]
+    },
+    {
+      "at_id": "AT-010-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_all_decision_signatures_retained",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_capacity_unavailable_blocks_decisions",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_decision_signature_verifies",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_rejection_records_reason_and_label",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_review_view_shows_raw_evidence",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_states_remain_distinct",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_all_decision_signatures_retained",
+        "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_capacity_unavailable_blocks_decisions",
+        "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_decision_signature_verifies",
+        "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_rejection_records_reason_and_label",
+        "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_review_view_shows_raw_evidence",
+        "tests/unit/acceptance/test_at_010_05_review_semantics.py::test_states_remain_distinct"
+      ]
+    },
+    {
+      "at_id": "AT-010-06",
+      "cases": [
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_duplicate_publish_creates_one_artifact",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_empty_publication_paths_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_out_of_scope_edit_denied",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_revocation_marks_record_revoked",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_unaccepted_proposal_cannot_publish",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_update_marks_prior_artifact_superseded",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_duplicate_publish_creates_one_artifact",
+        "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_empty_publication_paths_rejected",
+        "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_out_of_scope_edit_denied",
+        "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_revocation_marks_record_revoked",
+        "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_unaccepted_proposal_cannot_publish",
+        "tests/unit/acceptance/test_at_010_06_publication_idempotency.py::test_update_marks_prior_artifact_superseded"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 6,
+    "skipped": 0,
+    "total": 6
+  }
+}

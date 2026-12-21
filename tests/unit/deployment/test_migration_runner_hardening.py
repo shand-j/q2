@@ -644,7 +644,7 @@ def test_deployment_instance_metadata_upsert_idempotent_and_conditional(
     assert row["instance_id"] == iid
     assert row["blueprint_version"] == "1.1.0"
     assert row["config_digest"] == digest
-    assert row["schema_revision"] == "0005_knowledge"
+    assert row["schema_revision"] == "0006_inference"
     assert row["applied_at"] is not None
 
     updated = run_db_migrations(database_url=url, env={"QAAS_INSTANCE_ID": iid})
@@ -666,7 +666,7 @@ def test_deployment_instance_metadata_upsert_idempotent_and_conditional(
     async_rows = _metadata_rows(async_file)
     assert len(async_rows) == 1
     assert async_rows[0]["instance_id"] == explicit_iid
-    assert async_rows[0]["schema_revision"] == "0005_knowledge"
+    assert async_rows[0]["schema_revision"] == "0006_inference"
     assert len(async_rows[0]["config_digest"]) <= 80
 
     plain_file = tmp_path / "no_instance.sqlite"

@@ -1,0 +1,250 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-008-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/inference/test_at_008_01_route_resolution.py::test_caller_credential_override_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_01_route_resolution.py::test_caller_endpoint_override_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_01_route_resolution.py::test_caller_model_override_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_01_route_resolution.py::test_chat_and_embedding_routes_are_distinct",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_01_route_resolution.py::test_chat_uses_declared_chat_route",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_01_route_resolution.py::test_embedding_uses_declared_embedding_route",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/inference/test_at_008_01_route_resolution.py::test_caller_credential_override_rejected",
+        "tests/unit/inference/test_at_008_01_route_resolution.py::test_caller_endpoint_override_rejected",
+        "tests/unit/inference/test_at_008_01_route_resolution.py::test_caller_model_override_rejected",
+        "tests/unit/inference/test_at_008_01_route_resolution.py::test_chat_and_embedding_routes_are_distinct",
+        "tests/unit/inference/test_at_008_01_route_resolution.py::test_chat_uses_declared_chat_route",
+        "tests/unit/inference/test_at_008_01_route_resolution.py::test_embedding_uses_declared_embedding_route"
+      ]
+    },
+    {
+      "at_id": "AT-008-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_credential_failure_classified_safe",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_deterministic_execution_unaffected_by_kill_switch",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_disabled_profile_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_instance_kill_switch_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_residency_mismatch_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_task_type_kill_switch_fails_closed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_timeout_classified_and_does_not_fallback",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_02_fail_closed.py::test_unexpected_exception_reconciles_and_emits_lineage",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 8,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_credential_failure_classified_safe",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_deterministic_execution_unaffected_by_kill_switch",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_disabled_profile_fails_closed",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_instance_kill_switch_fails_closed",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_residency_mismatch_fails_closed",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_task_type_kill_switch_fails_closed",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_timeout_classified_and_does_not_fallback",
+        "tests/unit/inference/test_at_008_02_fail_closed.py::test_unexpected_exception_reconciles_and_emits_lineage"
+      ]
+    },
+    {
+      "at_id": "AT-008-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_allowed_data_class_accepted",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_data_class_intersection_enforced",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_embedding_data_class_enforced",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_endpoint_userinfo_rejected",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_forbidden_data_class_denied",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_telemetry_contains_route_and_budget_lineage",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_telemetry_does_not_contain_raw_prompt",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 7,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_allowed_data_class_accepted",
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_data_class_intersection_enforced",
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_embedding_data_class_enforced",
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_endpoint_userinfo_rejected",
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_forbidden_data_class_denied",
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_telemetry_contains_route_and_budget_lineage",
+        "tests/unit/inference/test_at_008_03_data_and_lineage.py::test_telemetry_does_not_contain_raw_prompt"
+      ]
+    },
+    {
+      "at_id": "AT-008-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_actual_usage_fail_closed_when_exceeds_budget",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_actual_usage_reconcile_with_nonzero_cost",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_budget_exceeded_blocks_additional_call",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_concurrent_budget_exhaustion_only_allows_one_call",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_embedding_budget_enforced",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_malformed_response_classified_non_retryable",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_partial_reservation_is_rolled_back",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_retry_stops_at_max_retries",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_structured_output_is_bounded",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_04_budget_and_response.py::test_successful_retry_then_success",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 10,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_actual_usage_fail_closed_when_exceeds_budget",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_actual_usage_reconcile_with_nonzero_cost",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_budget_exceeded_blocks_additional_call",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_concurrent_budget_exhaustion_only_allows_one_call",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_embedding_budget_enforced",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_malformed_response_classified_non_retryable",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_partial_reservation_is_rolled_back",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_retry_stops_at_max_retries",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_structured_output_is_bounded",
+        "tests/unit/inference/test_at_008_04_budget_and_response.py::test_successful_retry_then_success"
+      ]
+    },
+    {
+      "at_id": "AT-008-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/inference/test_at_008_05_qualification.py::test_adapter_equivalence_between_fake_and_litellm_shapes",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_05_qualification.py::test_candidate_requires_qualification_before_activation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_05_qualification.py::test_profile_snapshot_is_stable_during_call",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_05_qualification.py::test_qualification_suite_must_pass_before_activation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/inference/test_at_008_05_qualification.py::test_rollback_restores_prior_profile",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 5,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/inference/test_at_008_05_qualification.py::test_adapter_equivalence_between_fake_and_litellm_shapes",
+        "tests/unit/inference/test_at_008_05_qualification.py::test_candidate_requires_qualification_before_activation",
+        "tests/unit/inference/test_at_008_05_qualification.py::test_profile_snapshot_is_stable_during_call",
+        "tests/unit/inference/test_at_008_05_qualification.py::test_qualification_suite_must_pass_before_activation",
+        "tests/unit/inference/test_at_008_05_qualification.py::test_rollback_restores_prior_profile"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 5,
+    "skipped": 0,
+    "total": 5
+  }
+}
