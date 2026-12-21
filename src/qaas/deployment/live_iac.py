@@ -24,7 +24,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -67,6 +67,35 @@ SUPPORTED_LIVE_READS = frozenset(
 )
 
 REQUIRED_SCOPE_VARS = ("RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT_ID")
+PASSTHROUGH_ENV_VARS = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "RAILWAY_CALLER",
+    "RAILWAY_AGENT_SESSION",
+)
 
 PRIVILEGED_SERVICES = frozenset({"control-api", "workflow-worker", "sandbox-broker"})
 
@@ -167,7 +196,7 @@ class LiveIacDriver:
         """Build an environment dict for Railway CLI subprocesses."""
         token = self.require_scoped_token()
         project_id, environment_id = self._require_scope()
-        base = dict(self.env)
+        base = {key: self.env[key] for key in PASSTHROUGH_ENV_VARS if key in self.env}
         base["RAILWAY_TOKEN"] = token
         base["RAILWAY_PROJECT_ID"] = project_id
         base["RAILWAY_ENVIRONMENT_ID"] = environment_id
@@ -263,17 +292,27 @@ class LiveIacDriver:
         """Fail closed: project metadata is not available via the beta CLI."""
         self._blocked(f"get_project:{workspace}/{project}")
 
-    def is_target_empty(self, workspace: str, project: str, environment: str) -> bool:
-        """Return True only if the environment has no resources.
+    def is_target_empty(
+        self,
+        workspace: str,
+        project: str,
+        environment: str,
+        *,
+        allowed_shared_variables: Collection[str] = (),
+    ) -> bool:
+        """Return True when no resources or unapproved shared variables exist.
 
         Uses ``railway environment config --json`` so the check is genuine even
-        when nothing has been deployed yet.
+        when nothing has been deployed yet. ``allowed_shared_variables`` is
+        restricted to variables explicitly seeded by the launch wizard.
         """
         self._log.append(
             {"op": "is_target_empty", "workspace": workspace, "project": project}
         )
         config = self._environment_config()
-        return _environment_config_is_empty(config)
+        return _environment_config_is_empty(
+            config, allowed_shared_variables=allowed_shared_variables
+        )
 
     def list_resources(
         self, workspace: str, project: str, environment: str
@@ -436,9 +475,7 @@ class LiveIacDriver:
 
     def _volume_names(self) -> dict[str, str]:
         """Return volume id -> name mapping from ``railway volume list --json``."""
-        proc = self._run(
-            ["volume", "list", "--json"], timeout=self.timeout_seconds
-        )
+        proc = self._run(["volume", "list", "--json"], timeout=self.timeout_seconds)
         parsed = _parse_json(proc.stdout)
         items: list[Any] = []
         if isinstance(parsed, dict):
@@ -829,8 +866,10 @@ def _reconcile_new_deployment_ids(
     return new_ids
 
 
-def _environment_config_is_empty(config: dict[str, Any]) -> bool:
-    """Return True when the environment config has no live resources at all."""
+def _environment_config_is_empty(
+    config: dict[str, Any], *, allowed_shared_variables: Collection[str] = ()
+) -> bool:
+    """Return True when no resources or unapproved shared variables exist."""
     for key in ("services", "volumes", "buckets"):
         section = config.get(key)
         if not isinstance(section, dict):
@@ -839,7 +878,9 @@ def _environment_config_is_empty(config: dict[str, Any]) -> bool:
             if isinstance(item, dict) and not item.get("isDeleted"):
                 return False
     shared = config.get("sharedVariables")
-    return not (isinstance(shared, dict) and shared)
+    if not isinstance(shared, dict):
+        return True
+    return set(shared).issubset(set(allowed_shared_variables))
 
 
 def _resource_records_from_environment_config(
@@ -950,8 +991,10 @@ def write_saved_plan_artifacts(
     plan: SavedPlan,
     approval: PlanApproval,
     out_dir: Path,
+    *,
+    cleanup_source: bool = False,
 ) -> dict[str, Path]:
-    """Write the redacted saved plan and approval to disk.
+    """Write plan evidence and optionally remove the temporary native source.
 
     Returns:
         Mapping of artifact names to written file paths.
@@ -959,21 +1002,24 @@ def write_saved_plan_artifacts(
     out_dir.mkdir(parents=True, exist_ok=True)
     plan_path = out_dir / "saved-plan.json"
     approval_path = out_dir / "plan-approval.json"
-    native_path = (
-        Path(plan.native_plan_path)
-        if plan.native_plan_path
-        else out_dir / "native-plan.json"
-    )
+    native_path = out_dir / "native-plan.json"
+    source = Path(plan.native_plan_path) if plan.native_plan_path else None
+    plan_data = plan.model_dump(mode="json")
+    if source and source.is_file():
+        if source != native_path:
+            native_path.write_bytes(source.read_bytes())
+        plan_data["native_plan_path"] = str(native_path)
+        if cleanup_source:
+            if source != native_path:
+                source.unlink(missing_ok=True)
+            plan.native_plan_path = str(native_path)
+    elif source is not None:
+        native_path = source
     plan_path.write_text(
-        json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+        json.dumps(plan_data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     approval_path.write_text(
         json.dumps(approval.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
-    if plan.native_plan_path and Path(plan.native_plan_path).is_file():
-        native_dest = out_dir / "native-plan.json"
-        native_dest.write_bytes(Path(plan.native_plan_path).read_bytes())
-        native_path = native_dest
     return {"plan": plan_path, "approval": approval_path, "native_plan": native_path}

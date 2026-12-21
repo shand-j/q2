@@ -101,7 +101,9 @@ Supported operations:
 - `verify_token` — performs a real `railway environment config --environment <id>
   --json` read to prove project/environment scope without mutating state.
 - `is_target_empty` — returns True only when `railway environment config --json`
-  reports no active services, volumes, buckets, or shared variables.
+  reports no active services, volumes, or buckets. Standalone installs reject all
+  shared variables; the wizard's explicit seeded-variable option permits only
+  its four required shared variables and rejects every other key.
 - `list_resources` — returns `ResourceRecord`s built from `railway environment
   config`, `service list`, `volume list`, and `bucket list`. Only resources the
   CLI can actually expose are included; domains, per-service variables, tokens,

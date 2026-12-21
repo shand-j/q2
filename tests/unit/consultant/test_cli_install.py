@@ -234,6 +234,14 @@ def test_install_preflight_only_stops_before_apply(
         instance_id, consultant_id, token, state_path, full_instance_config
     )
     stub = _stubbed_driver()
+    temporary_paths: list[Path] = []
+
+    def bind_plan(plan: Any, rendered: Any) -> Path:
+        path = _bind_native_plan(plan, rendered)
+        temporary_paths.append(path)
+        return path
+
+    stub.generate_native_plan.side_effect = bind_plan
     with patch("qaas.consultant.cli.LiveIacDriver", return_value=stub):
         result = runner.invoke(app, [*base, "--preflight-only"])
     assert result.exit_code == 0, result.output
@@ -245,6 +253,8 @@ def test_install_preflight_only_stops_before_apply(
     assert payload["native_plan_etag"] == "etag-abc"
     assert payload["readiness"]["passed"] is True
     stub.apply_plan.assert_not_called()
+    assert len(temporary_paths) == 1
+    assert not temporary_paths[0].exists()
 
     manager = StateManager(state_path)
     state = manager.load(instance_id)
@@ -357,6 +367,14 @@ def test_install_writes_plan_artifacts(
         instance_id, consultant_id, token, state_path, full_instance_config
     )
     stub = _stubbed_driver()
+    temporary_paths: list[Path] = []
+
+    def bind_plan(plan: Any, rendered: Any) -> Path:
+        path = _bind_native_plan(plan, rendered)
+        temporary_paths.append(path)
+        return path
+
+    stub.generate_native_plan.side_effect = bind_plan
     with patch("qaas.consultant.cli.LiveIacDriver", return_value=stub):
         result = runner.invoke(
             app, [*base, "--preflight-only", "--plan-out", str(tmp_path / "plans")]
@@ -364,6 +382,9 @@ def test_install_writes_plan_artifacts(
     assert result.exit_code == 0, result.output
     assert (tmp_path / "plans" / "saved-plan.json").is_file()
     assert (tmp_path / "plans" / "plan-approval.json").is_file()
+    assert (tmp_path / "plans" / "native-plan.json").is_file()
+    assert len(temporary_paths) == 1
+    assert not temporary_paths[0].exists()
 
 
 @pytest.mark.at("AT-011-01")

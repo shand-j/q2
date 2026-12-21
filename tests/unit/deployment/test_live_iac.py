@@ -671,3 +671,69 @@ def test_write_saved_plan_artifacts(
     assert loaded_plan["plan_digest"] == plan.plan_digest
     loaded_approval = json.loads(paths["approval"].read_text(encoding="utf-8"))
     assert loaded_approval["plan_digest"] == approval.plan_digest
+
+
+def test_railway_subprocess_env_excludes_consultant_secrets(
+    driver: LiveIacDriver, live_env: dict[str, str]
+) -> None:
+    live_env.update(
+        {
+            "PATH": "/usr/bin",
+            "QAAS_CONSULTANT_MASTER_KEY": "master-secret",
+            "QAAS_CONSULTANT_TOKEN": "consultant-secret",
+            "QAAS_INSTANCE_SIGNING_KEY": "signing-secret",
+            "RAILWAY_API_TOKEN": "account-secret",
+        }
+    )
+    env = driver._subprocess_env()
+    assert env["PATH"] == "/usr/bin"
+    assert env["RAILWAY_TOKEN"] == live_env["QAAS_RAILWAY_TOKEN"]
+    assert env["RAILWAY_PROJECT_ID"] == "proj-uuid-1234"
+    assert env["RAILWAY_ENVIRONMENT_ID"] == "env-uuid-5678"
+    for name in (
+        "QAAS_RAILWAY_TOKEN",
+        "QAAS_CONSULTANT_MASTER_KEY",
+        "QAAS_CONSULTANT_TOKEN",
+        "QAAS_INSTANCE_SIGNING_KEY",
+        "RAILWAY_API_TOKEN",
+    ):
+        assert name not in env
+
+
+def test_empty_target_allows_only_explicitly_seeded_shared_variables(
+    driver: LiveIacDriver,
+) -> None:
+    allowed = ("RAILWAY_BROKER_TOKEN", "QAAS_CONTROL_API_TOKEN")
+    proc = _env_config_proc(empty=True)
+    proc.stdout = json.dumps(
+        {
+            "services": {},
+            "volumes": {},
+            "buckets": {},
+            "sharedVariables": {name: {"value": "sealed"} for name in allowed},
+        }
+    )
+    with patch("subprocess.run", return_value=proc):
+        assert driver.is_target_empty("ws", "proj", "validation") is False
+        assert (
+            driver.is_target_empty(
+                "ws", "proj", "validation", allowed_shared_variables=allowed
+            )
+            is True
+        )
+
+    proc.stdout = json.dumps(
+        {
+            "services": {},
+            "volumes": {},
+            "buckets": {},
+            "sharedVariables": {"UNRELATED_SECRET": {"value": "sealed"}},
+        }
+    )
+    with patch("subprocess.run", return_value=proc):
+        assert (
+            driver.is_target_empty(
+                "ws", "proj", "validation", allowed_shared_variables=allowed
+            )
+            is False
+        )

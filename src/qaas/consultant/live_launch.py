@@ -103,6 +103,33 @@ def _safe_deployments(payload: dict[str, Any]) -> list[dict[str, str]]:
     return deployments
 
 
+def _safe_issues(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    issues: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        issue = {
+            key: item[key]
+            for key in ("check_id", "category", "status", "message")
+            if isinstance(item.get(key), str)
+        }
+        if issue:
+            issues.append(issue)
+    return issues
+
+
+def _safe_readiness(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    return {
+        "passed": value.get("passed") is True,
+        "deployment_ready": value.get("deployment_ready") is True,
+        "issues": _safe_issues(value.get("issues")),
+    }
+
+
 def _process_text(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
@@ -346,7 +373,13 @@ def _consultant_command(
     if preflight_only:
         command_line.append("--preflight-only")
     elif expected_plan_digest is not None:
-        command_line.extend(["--expected-plan-digest", expected_plan_digest])
+        command_line.extend(
+            [
+                "--expected-plan-digest",
+                expected_plan_digest,
+                "--allow-seeded-shared-variables",
+            ]
+        )
     return command_line
 
 
@@ -424,6 +457,9 @@ def apply_launch(
     config_digest = _safe_string(preflight_payload, "config_digest")
     if config_digest:
         safe_preflight["config_digest"] = config_digest
+    readiness = _safe_readiness(preflight_payload.get("readiness"))
+    if readiness is not None:
+        safe_preflight["readiness"] = readiness
     (artifacts.output_dir / "live-preflight.json").write_text(
         json.dumps(safe_preflight, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -479,6 +515,12 @@ def apply_launch(
         value = _safe_string(parsed_result, key)
         if value:
             safe_result[key] = value
+    health = parsed_result.get("health_evidence")
+    if isinstance(health, dict):
+        safe_result["health_evidence"] = {
+            "status": _safe_string(health, "status"),
+            "source_build_issues": _safe_issues(health.get("source_build_issues")),
+        }
     (artifacts.output_dir / "live-result.json").write_text(
         json.dumps(safe_result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

@@ -40,7 +40,11 @@ from qaas.deployment.lifecycle import wait_for_deployments_success
 from qaas.deployment.live_iac import LiveIacDriver, write_saved_plan_artifacts
 from qaas.deployment.models import CheckStatus, PreflightCheck, PreflightReport
 from qaas.deployment.plan import approve_plan, create_plan, verify_plan_approval
-from qaas.deployment.readiness import check_client_readiness, verify_source_build_commit
+from qaas.deployment.readiness import (
+    REQUIRED_SHARED_VARIABLES,
+    check_client_readiness,
+    verify_source_build_commit,
+)
 from qaas.deployment.render import RenderOptions, load_instance_config, render_instance
 from qaas.deployment.secrets import SigningContext
 
@@ -462,6 +466,13 @@ def install(
             help="sha256:<hex> digest the generated plan must match before apply.",
         ),
     ] = None,
+    allow_seeded_shared_variables: Annotated[
+        bool,
+        typer.Option(
+            "--allow-seeded-shared-variables",
+            help="Allow only the four shared variables seeded by the launch wizard.",
+        ),
+    ] = False,
 ) -> None:
     """Provision a real client engagement via reviewed Railway IaC plan/apply.
 
@@ -524,9 +535,14 @@ def install(
         )
 
         if plan_out:
-            write_saved_plan_artifacts(plan, approval, plan_out)
+            write_saved_plan_artifacts(
+                plan, approval, plan_out, cleanup_source=preflight_only
+            )
 
         if preflight_only:
+            if not plan_out and plan.native_plan_path:
+                Path(plan.native_plan_path).unlink(missing_ok=True)
+                plan.native_plan_path = None
             result = {
                 "preflight_only": True,
                 "applied": False,
@@ -555,7 +571,12 @@ def install(
             raise DeploymentError(msg)
 
         if not backend.is_target_empty(
-            rendered.workspace, rendered.project, rendered.environment
+            rendered.workspace,
+            rendered.project,
+            rendered.environment,
+            allowed_shared_variables=(
+                REQUIRED_SHARED_VARIABLES if allow_seeded_shared_variables else ()
+            ),
         ):
             msg = (
                 "clean install target is not empty; "
