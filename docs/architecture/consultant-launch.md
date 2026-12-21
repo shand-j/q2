@@ -45,9 +45,9 @@ token is derived per-instance from a short-lived master key held in the
 the token in constant time using the instance-scoped credential provider and
 asserts the explicit instance. Tokens are never persisted.
 
-Before teardown or activation, `auth.require_confirmation` requires `--confirm`;
-activation additionally requires `--confirm-instance-id` matching the current
-instance. For teardown, `--confirm-instance-id` is optional but recommended.
+Before teardown or activation, `auth.require_confirmation` requires `--confirm`
+and a matching `--confirm-instance-id` for the current instance. Activation and
+teardown both require the instance ID to be re-typed explicitly.
 
 `state.StateManager` loads and persists `LaunchState` as JSON under
 `.qaas/consultant/state.json`. The state is scoped to a single instance; loading
@@ -126,7 +126,8 @@ Capability audit entries capture the real `from_state` before the transition.
 `queue.ReviewQueueState` enforces:
 
 - A configurable maximum queue size.
-- A configurable reviewer capacity (assigned-item count, not unique reviewers).
+- A configurable reviewer capacity measured by unique reviewer IDs assigned to
+  open items. A reviewer who is already active may receive additional items.
 - Priority ordering (critical > high > normal > low) then age (oldest first).
 - `activation_blocked` returns true when pending items exceed reviewer capacity
   or the oldest pending item is too old.
@@ -147,6 +148,10 @@ confinement-checked directory, rejecting `..` traversal and symlinks.
 - `api.py` provides an optional FastAPI router that mirrors the CLI. Every
   endpoint is authenticated via the instance-scoped credential provider. It is
   not imported by `qaas.api.main`; wiring it is a future integration decision.
+- The control API mounts a read-only documentation library at `/v1/docs`
+  (`GET /v1/docs`, `GET /v1/docs/{slug}`, `GET /v1/docs/{slug}/source`) using
+  the instance-scoped bearer authenticator. See `src/qaas/documentation/` and
+  [Consultant API reference](../consultant/api.md).
 - Webhook test delivery calls `qaas.events.verify.verify_hmac_signature` for a
   real signature verification seam while keeping the secret redacted. It never
   mutates the supplied `WebhookConfig`.

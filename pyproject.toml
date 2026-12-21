@@ -29,6 +29,7 @@ dependencies = [
     "fastapi>=0.110",
     "httpx>=0.27",
     "jsonschema>=4.21",
+    "markdown-it-py>=3.0",
     "nh3>=0.2.17",
     "opentelemetry-exporter-otlp-proto-grpc>=1.24",
     "opentelemetry-instrumentation-fastapi>=0.45b0",
