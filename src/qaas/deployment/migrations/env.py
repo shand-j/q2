@@ -18,6 +18,11 @@ from qaas.deployment.errors import ConfigValidationError
 from qaas.events.db import attach_events_dbapi, events_sidecar_target
 from qaas.events.models import EventsBase
 from qaas.evidence.models import EVIDENCE_SCHEMA, EvidenceBase
+from qaas.inference.db import (
+    InferenceBase,
+    attach_inference_dbapi,
+    inference_sidecar_target,
+)
 from qaas.knowledge.db import attach_knowledge_dbapi, knowledge_sidecar_target
 from qaas.knowledge.models import KnowledgeBase
 from qaas.orchestration.db import Base as OrchestrationBase
@@ -31,6 +36,7 @@ target_metadata = [
     EvidenceBase.metadata,
     EventsBase.metadata,
     KnowledgeBase.metadata,
+    InferenceBase.metadata,
 ]
 
 
@@ -92,6 +98,7 @@ def _attach_sidecars_dbapi(
     evidence_target: str | None,
     events_target: str | None,
     knowledge_target: str | None = None,
+    inference_target: str | None = None,
 ) -> None:
     if evidence_target is not None:
         _attach_evidence_dbapi(dbapi_conn, evidence_target)
@@ -99,6 +106,8 @@ def _attach_sidecars_dbapi(
         attach_events_dbapi(dbapi_conn, events_target)
     if knowledge_target is not None:
         attach_knowledge_dbapi(dbapi_conn, knowledge_target)
+    if inference_target is not None:
+        attach_inference_dbapi(dbapi_conn, inference_target)
 
 
 def run_migrations_offline() -> None:
@@ -130,12 +139,14 @@ async def _run_async(
     sqlite_target: str | None,
     sqlite_events_target: str | None = None,
     sqlite_knowledge_target: str | None = None,
+    sqlite_inference_target: str | None = None,
 ) -> None:
     connectable = create_async_engine(url, poolclass=pool.NullPool)
     if (
         sqlite_target is not None
         or sqlite_events_target is not None
         or sqlite_knowledge_target is not None
+        or sqlite_inference_target is not None
     ):
 
         @event.listens_for(connectable.sync_engine, "connect")
@@ -145,6 +156,7 @@ async def _run_async(
                 sqlite_target,
                 sqlite_events_target,
                 sqlite_knowledge_target,
+                sqlite_inference_target,
             )
 
     try:
@@ -159,11 +171,16 @@ def _run_async_in_clean_context(
     sqlite_target: str | None,
     sqlite_events_target: str | None = None,
     sqlite_knowledge_target: str | None = None,
+    sqlite_inference_target: str | None = None,
 ) -> None:
     def _invoke() -> None:
         asyncio.run(
             _run_async(
-                url, sqlite_target, sqlite_events_target, sqlite_knowledge_target
+                url,
+                sqlite_target,
+                sqlite_events_target,
+                sqlite_knowledge_target,
+                sqlite_inference_target,
             )
         )
 
@@ -185,18 +202,21 @@ def run_migrations_online() -> None:
     sqlite_target = _sqlite_evidence_target(url)
     sqlite_events_target = events_sidecar_target(url)
     sqlite_knowledge_target = knowledge_sidecar_target(url)
+    sqlite_inference_target = inference_sidecar_target(url)
     supplied = config.attributes.get("connection")
     if supplied is not None:
         if supplied.dialect.name == "sqlite" and (
             sqlite_target is not None
             or sqlite_events_target is not None
             or sqlite_knowledge_target is not None
+            or sqlite_inference_target is not None
         ):
             _attach_sidecars_dbapi(
                 supplied.connection,
                 sqlite_target,
                 sqlite_events_target,
                 sqlite_knowledge_target,
+                sqlite_inference_target,
             )
         _run_sync(supplied)
         return
@@ -204,7 +224,11 @@ def run_migrations_online() -> None:
     driver = url.drivername
     if "+asyncpg" in driver or "+aiosqlite" in driver:
         _run_async_in_clean_context(
-            url, sqlite_target, sqlite_events_target, sqlite_knowledge_target
+            url,
+            sqlite_target,
+            sqlite_events_target,
+            sqlite_knowledge_target,
+            sqlite_inference_target,
         )
         return
     connectable = create_engine(url, poolclass=pool.NullPool)
@@ -212,6 +236,7 @@ def run_migrations_online() -> None:
         sqlite_target is not None
         or sqlite_events_target is not None
         or sqlite_knowledge_target is not None
+        or sqlite_inference_target is not None
     ):
 
         @event.listens_for(connectable, "connect")
@@ -221,6 +246,7 @@ def run_migrations_online() -> None:
                 sqlite_target,
                 sqlite_events_target,
                 sqlite_knowledge_target,
+                sqlite_inference_target,
             )
 
     try:

@@ -17,6 +17,10 @@ from sqlalchemy.pool import StaticPool
 
 from qaas.events.db import attach_events_dbapi, events_sidecar_target
 from qaas.evidence.models import EVIDENCE_SCHEMA
+from qaas.inference.db import (
+    attach_inference_dbapi,
+    inference_sidecar_target,
+)
 from qaas.knowledge.models import KNOWLEDGE_SCHEMA
 
 
@@ -57,12 +61,15 @@ def attach_knowledge_dbapi(
     *,
     evidence_target: str | None = None,
     events_target: str | None = None,
+    inference_target: str | None = None,
 ) -> None:
     """Idempotently attach SQLite sidecars and enable FK enforcement + busy timeout."""
     if evidence_target is not None:
         _attach_schema_dbapi(dbapi_conn, EVIDENCE_SCHEMA, evidence_target)
     if events_target is not None:
         attach_events_dbapi(dbapi_conn, events_target)
+    if inference_target is not None:
+        attach_inference_dbapi(dbapi_conn, inference_target)
     _attach_schema_dbapi(dbapi_conn, KNOWLEDGE_SCHEMA, target)
     cursor = dbapi_conn.cursor()
     try:
@@ -104,6 +111,7 @@ def build_knowledge_async_engine(
     target = knowledge_sidecar_target(parsed)
     evidence_target = _evidence_sidecar_target(parsed) if attach_related else None
     events_target = events_sidecar_target(parsed) if attach_related else None
+    inference_target = inference_sidecar_target(parsed) if attach_related else None
     engine_kwargs = dict(kwargs)
     if parsed.drivername.startswith("sqlite"):
         engine_kwargs.setdefault("pool_size", 2)
@@ -125,6 +133,7 @@ def build_knowledge_async_engine(
                 target,
                 evidence_target=evidence_target,
                 events_target=events_target,
+                inference_target=inference_target,
             )
 
     return engine

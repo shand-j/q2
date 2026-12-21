@@ -449,7 +449,7 @@ async def rig(
         fk = await conn.scalar(text("PRAGMA foreign_keys"))
         assert int(fk or 0) == 1
         version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-        assert version == "0005_knowledge"
+        assert version == "0006_inference"
 
     raw_config = load_instance_config_dict()
     instance_config = InstanceConfig.model_validate(raw_config)

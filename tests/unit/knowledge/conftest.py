@@ -158,11 +158,11 @@ async def rig(tmp_path: Path, clock: FakeClock) -> Any:
         fk = await conn.scalar(text("PRAGMA foreign_keys"))
         assert int(fk or 0) == 1
         version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-        assert version == "0005_knowledge"
+        assert version == "0006_inference"
         attached = {
             row[1] for row in (await conn.exec_driver_sql("PRAGMA database_list")).all()
         }
-        assert {"evidence", "events", "knowledge"} <= attached
+        assert {"evidence", "events", "knowledge", "inference"} <= attached
 
     telemetry = KnowledgeTelemetry.recording()
     store = KnowledgeStore(session_factory, clock=clock, telemetry=telemetry)

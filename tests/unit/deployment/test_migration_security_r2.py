@@ -501,24 +501,33 @@ def test_partial_ddl_08006_upgrade_once_not_masked_and_fresh_db_succeeds(
         )
         == []
     )
-    fresh_sidecar = Path(str(fresh_db.resolve()) + ".evidence")
+    fresh_evidence = Path(str(fresh_db.resolve()) + ".evidence")
+    fresh_inference = Path(str(fresh_db.resolve()) + ".inference")
     verify_engine = create_engine(f"sqlite:///{fresh_db}")
 
     @event.listens_for(verify_engine, "connect")
     def _attach_fresh(dbapi_conn: Any, _rec: Any) -> None:
         cursor = dbapi_conn.cursor()
-        cursor.execute(f"ATTACH DATABASE '{fresh_sidecar}' AS evidence")
+        cursor.execute("PRAGMA database_list")
+        attached = {row[1] for row in cursor.fetchall()}
+        if "evidence" not in attached:
+            cursor.execute(f"ATTACH DATABASE '{fresh_evidence}' AS evidence")
+        if "inference" not in attached:
+            cursor.execute(f"ATTACH DATABASE '{fresh_inference}' AS inference")
         cursor.close()
 
     try:
         ev_tables = inspect(verify_engine).get_table_names(schema="evidence")
         assert len(ev_tables) == 11
+        inf_tables = inspect(verify_engine).get_table_names(schema="inference")
+        assert len(inf_tables) == 1
+        assert "inference_budgets" in inf_tables
         with verify_engine.connect() as conn:
             assert (
                 conn.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0005_knowledge"
+                == "0006_inference"
             )
     finally:
         verify_engine.dispose()
@@ -756,7 +765,7 @@ def test_blueprint_version_default_matches_models_constant_and_overrides(
                 {"i": iid},
             ).one()
         assert row[0] == BLUEPRINT_VERSION == "1.0.0"
-        assert row[1] == "0005_knowledge"
+        assert row[1] == "0006_inference"
     finally:
         engine.dispose()
 
@@ -876,8 +885,10 @@ def test_relative_sqlite_sidecar_in_tmp_cwd_and_repo_porcelain_clean(
     assert m.run_db_migrations(database_url="sqlite:///rel-test.db", env={}) == []
     assert (rel_cwd / "rel-test.db").exists()
     assert (rel_cwd / "rel-test.db.evidence").exists()
+    assert (rel_cwd / "rel-test.db.inference").exists()
     assert m.run_db_migrations(database_url="sqlite://", env={}) == []
     assert not (rel_cwd / ".evidence").exists()
+    assert not (rel_cwd / ".inference").exists()
 
     proc = subprocess.run(
         ["git", "status", "--porcelain"],
@@ -888,7 +899,11 @@ def test_relative_sqlite_sidecar_in_tmp_cwd_and_repo_porcelain_clean(
         check=True,
     )
     for line in proc.stdout.splitlines():
-        assert ".evidence" not in line and ".sqlite" not in line
+        assert (
+            ".evidence" not in line
+            and ".inference" not in line
+            and ".sqlite" not in line
+        )
 
 
 def test_subprocess_main_loopback_and_provisioning_retry_env_fast_and_clean() -> None:
