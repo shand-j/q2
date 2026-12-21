@@ -272,6 +272,7 @@ def test_live_launch_seeds_secrets_and_calls_reviewed_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secrets = _set_secret_environment(monkeypatch)
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "account-scoped-secret")
     inputs = _collect(apply=True)
     artifacts = prepare_launch(inputs, tmp_path / "live", repo_root=REPO_ROOT)
     calls: list[tuple[list[str], dict[str, Any]]] = []
@@ -340,6 +341,7 @@ def test_live_launch_seeds_secrets_and_calls_reviewed_install(
         assert "--token" not in command
         assert secrets["QAAS_RAILWAY_TOKEN"] not in command
         child_env = kwargs["env"]
+        assert "RAILWAY_API_TOKEN" not in child_env
         if "qaas.consultant.cli" in command:
             assert child_env["QAAS_RAILWAY_TOKEN_SCOPE"] == "project_environment"
             assert "RAILWAY_BROKER_TOKEN" not in child_env

@@ -15,6 +15,7 @@ import typer
 from qaas.consultant.credentials import MasterKeyCredentialProvider
 from qaas.consultant.launch import LaunchArtifacts, LaunchInputs
 from qaas.deployment.errors import DeploymentError
+from qaas.deployment.live_iac import PASSTHROUGH_ENV_VARS
 
 _ENV_REF_RE = re.compile(r"^env-ref://(?P<name>[A-Za-z_][A-Za-z0-9_]*)$")
 _SHARED_SECRET_NAMES = (
@@ -167,18 +168,7 @@ def _run(
 
 
 def _base_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    for name in (
-        "RAILWAY_TOKEN",
-        "QAAS_RAILWAY_TOKEN",
-        "QAAS_RAILWAY_TOKEN_SCOPE",
-        "QAAS_CONSULTANT_MASTER_KEY",
-        "QAAS_CONSULTANT_TOKEN",
-        "QAAS_INSTANCE_SIGNING_KEY",
-        *_SHARED_SECRET_NAMES,
-    ):
-        env.pop(name, None)
-    return env
+    return {key: os.environ[key] for key in PASSTHROUGH_ENV_VARS if key in os.environ}
 
 
 def _railway_env(
