@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from qaas.consultant.cli import app
@@ -133,6 +134,10 @@ def test_prepare_launch_writes_validated_iac_and_ai_handoff(tmp_path: Path) -> N
     assert parsed.instance_id == inputs.instance_config.instance_id
     graph = json.loads(artifacts.graph_path.read_text(encoding="utf-8"))
     assert graph
+    assert inputs.source_build_commit_sha in json.dumps(graph)
+    rendered = json.loads(artifacts.rendered_path.read_text(encoding="utf-8"))
+    assert rendered["config"]["sourceBuildMode"] == "github"
+    assert rendered["config"]["sourceBuildCommitSha"] == inputs.source_build_commit_sha
     handoff = artifacts.handoff_path.read_text(encoding="utf-8")
     assert "Continue the Q2 Railway client launch" in handoff
     assert "--apply --yes" in handoff
@@ -165,6 +170,31 @@ def test_cli_launch_runs_interactive_terminal_prompts(tmp_path: Path) -> None:
     )
     assert saved["instance_id"] == inputs.instance_config.instance_id
     assert saved["hosting"]["workspace"] == "client-workspace"
+
+
+@pytest.mark.at("AT-011-01")
+def test_real_install_cli_exposes_wizard_contract() -> None:
+    result = runner.invoke(app, ["install", "--help"], terminal_width=200)
+    assert result.exit_code == 0, result.output
+    root_command = get_command(app)
+    install_command = root_command.commands["install"]
+    options = {
+        option for parameter in install_command.params for option in parameter.opts
+    }
+    for option in (
+        "--instance-config",
+        "--railway-backend",
+        "--token-ref",
+        "--reviewer",
+        "--signing-key-ref",
+        "--confirm-instance-id",
+        "--plan-out",
+        "--preflight-only",
+        "--source-build-mode",
+        "--source-build-commit-sha",
+        "--expected-plan-digest",
+    ):
+        assert option in options
 
 
 @pytest.mark.at("AT-011-01")

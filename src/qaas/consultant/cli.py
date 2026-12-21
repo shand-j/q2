@@ -35,7 +35,14 @@ from qaas.consultant.models import (
 )
 from qaas.consultant.smoke import run_smoke_pack
 from qaas.consultant.state import StateManager
-from qaas.deployment.errors import DeploymentError
+from qaas.deployment.errors import DeploymentError, PlanApprovalError
+from qaas.deployment.lifecycle import wait_for_deployments_success
+from qaas.deployment.live_iac import LiveIacDriver, write_saved_plan_artifacts
+from qaas.deployment.models import CheckStatus, PreflightCheck, PreflightReport
+from qaas.deployment.plan import approve_plan, create_plan, verify_plan_approval
+from qaas.deployment.readiness import check_client_readiness, verify_source_build_commit
+from qaas.deployment.render import RenderOptions, load_instance_config, render_instance
+from qaas.deployment.secrets import SigningContext
 
 app = typer.Typer(
     name="qaas-consultant",
@@ -298,6 +305,303 @@ def deploy(
         notes=[f"config_digest:{result['config_digest']}"],
     )
     _emit(result)
+
+
+def _require_live_backend(railway_backend: Literal["fake", "live"]) -> None:
+    if railway_backend != "live":
+        msg = "install requires --railway-backend live for real provisioning"
+        raise typer.BadParameter(msg)
+
+
+def _signing(ref: str) -> SigningContext:
+    return SigningContext.from_env_ref(ref, allow_synthetic=False)
+
+
+def _readiness_to_preflight_report(rendered: Any, readiness: Any) -> PreflightReport:
+    """Convert a client readiness report into a genuine preflight report.
+
+    The beta CLI driver cannot run the full read-only preflight surface, so the
+    preflight report is built from the genuine readiness checks. Checks that are
+    ``blocked`` because the CLI cannot perform them are recorded as ``WARN`` so
+    they do not fail the preflight, which only represents the read-only checks
+    that genuinely ran.
+    """
+    checks: list[PreflightCheck] = []
+    for issue in readiness.issues:
+        if issue.status == "pass":
+            status = CheckStatus.PASS
+        elif issue.status == "fail":
+            status = CheckStatus.FAIL
+        else:
+            status = CheckStatus.WARN
+        checks.append(
+            PreflightCheck(
+                check_id=issue.check_id,
+                category=issue.category,
+                status=status,
+                message=issue.message,
+            )
+        )
+    passed = not any(c.status == CheckStatus.FAIL for c in checks)
+    return PreflightReport(
+        instance_id=rendered.instance_id,
+        config_digest=rendered.config_digest,
+        passed=passed,
+        checks=checks,
+        elapsed_ms=0,
+        backend_mode=readiness.backend_mode,
+    )
+
+
+def _build_health_evidence(
+    rendered: Any,
+    verified: list[Any],
+    native_plan_id: str | None,
+    native_plan_etag: str | None,
+) -> dict[str, Any]:
+    """Build health evidence from actual deployment data.
+
+    Includes source-build commit verification when source build mode is enabled.
+    """
+    deployments = [
+        {
+            "deployment_id": d.deployment_id,
+            "service": d.service,
+            "status": d.status,
+            "image": d.image,
+        }
+        for d in verified
+    ]
+    source_issues = verify_source_build_commit(rendered, verified)
+    source_ready = not any(i.status in {"fail", "blocked"} for i in source_issues)
+    return {
+        "status": "SUCCESS" if source_ready else "NEEDS_VERIFICATION",
+        "deployment_ids": [d.deployment_id for d in verified],
+        "deployments": deployments,
+        "native_plan_id": native_plan_id,
+        "native_plan_etag": native_plan_etag,
+        "source_build_issues": [i.model_dump(mode="json") for i in source_issues],
+        "live_beta_note": (
+            "inventory and PostgreSQL/bucket history preservation "
+            "require live reads not supported by the beta CLI driver"
+        ),
+    }
+
+
+@app.command()
+def install(
+    instance: InstanceOption,
+    consultant: ConsultantOption,
+    token: TokenOption,
+    reviewer: Annotated[
+        str, typer.Option("--reviewer", help="Authorized reviewer ID.")
+    ],
+    instance_config: Annotated[
+        Path,
+        typer.Option(
+            "--instance-config", help="Full InstanceConfig JSON for real rendering."
+        ),
+    ],
+    signing_key_ref: Annotated[
+        str,
+        typer.Option(
+            "--signing-key-ref", help="env-ref:// reference to 32-byte hex HMAC key."
+        ),
+    ] = "env-ref://QAAS_INSTANCE_SIGNING_KEY",
+    railway_backend: Annotated[
+        Literal["fake", "live"],
+        typer.Option(
+            "--railway-backend", help="Backend mode for install (must be live)."
+        ),
+    ] = "fake",
+    token_ref: Annotated[
+        str | None,
+        typer.Option("--token-ref", help="Secret reference for the Railway token."),
+    ] = None,
+    state: StatePathOption = None,
+    plan_out: Annotated[
+        Path | None,
+        typer.Option("--plan-out", help="Directory to write saved plan artifacts."),
+    ] = None,
+    preflight_only: Annotated[
+        bool,
+        typer.Option("--preflight-only", help="Stop after readiness report."),
+    ] = False,
+    confirm: Annotated[
+        bool, typer.Option("--confirm", help="Confirm real provisioning.")
+    ] = False,
+    confirm_instance_id: Annotated[
+        str | None,
+        typer.Option(
+            "--confirm-instance-id", help="Re-type instance id for provisioning."
+        ),
+    ] = None,
+    apply_timeout: Annotated[
+        float,
+        typer.Option(
+            "--apply-timeout", help="Deployment verification timeout seconds."
+        ),
+    ] = 120.0,
+    source_build_mode: Annotated[
+        Literal["image", "github"] | None,
+        typer.Option(
+            "--source-build-mode", help="Source build mode for deployable services."
+        ),
+    ] = None,
+    source_build_commit_sha: Annotated[
+        str | None,
+        typer.Option(
+            "--source-build-commit-sha",
+            help="40-character hex commit SHA for github mode.",
+        ),
+    ] = None,
+    expected_plan_digest: Annotated[
+        str | None,
+        typer.Option(
+            "--expected-plan-digest",
+            help="sha256:<hex> digest the generated plan must match before apply.",
+        ),
+    ] = None,
+) -> None:
+    """Provision a real client engagement via reviewed Railway IaC plan/apply.
+
+    Requires --railway-backend live, explicit instance confirmation, a reviewer,
+    and a signing key. The command renders the InstanceConfig, creates and
+    signs a saved plan, runs client readiness checks, applies the plan through
+    the Railway CLI, and polls exact deployment IDs to SUCCESS.
+    """
+    _authenticate(instance, consultant, token)
+    _require_live_backend(railway_backend)
+    require_confirmation(
+        _manager(state, instance).state.context,
+        "install real Railway engagement",
+        confirmed=confirm,
+        confirm_instance_id=confirm_instance_id,
+        require_instance_id=True,
+    )
+
+    manager = _manager(state, instance)
+    manager.begin_step(LaunchStep.DEPLOY)
+
+    raw_config = _read_json(instance_config)
+    render_options = RenderOptions(
+        source_build_mode=source_build_mode,
+        source_build_commit_sha=source_build_commit_sha,
+    )
+    rendered = render_instance(raw_config, render_options)
+    parsed = load_instance_config(raw_config)
+    backend = LiveIacDriver(token_ref=token_ref)
+    signing = _signing(signing_key_ref)
+
+    try:
+        readiness = check_client_readiness(rendered, backend, signing=signing)
+        preflight_report = _readiness_to_preflight_report(rendered, readiness)
+
+        plan = create_plan(rendered, backend, preflight_report)
+        backend.generate_native_plan(plan, rendered)
+
+        if (
+            expected_plan_digest is not None
+            and plan.plan_digest != expected_plan_digest
+        ):
+            msg = (
+                f"generated plan digest {plan.plan_digest} does not match "
+                f"expected plan digest {expected_plan_digest}"
+            )
+            raise PlanApprovalError(msg)
+
+        approval = approve_plan(
+            plan,
+            reviewer_id=reviewer,
+            reviewers=parsed.reviewers,
+            signing=signing,
+            approve_destructive=False,
+        )
+
+        # Re-run readiness now that plan/approval are available.
+        readiness = check_client_readiness(
+            rendered, backend, plan=plan, approval=approval, signing=signing
+        )
+
+        if plan_out:
+            write_saved_plan_artifacts(plan, approval, plan_out)
+
+        if preflight_only:
+            result = {
+                "preflight_only": True,
+                "applied": False,
+                "instance_id": instance,
+                "config_digest": rendered.config_digest,
+                "plan_digest": plan.plan_digest,
+                "native_plan_id": plan.native_plan_id,
+                "native_plan_etag": plan.native_plan_etag,
+                "readiness": readiness.model_dump(mode="json"),
+                "preflight": preflight_report.model_dump(mode="json"),
+            }
+            manager.complete_step(
+                LaunchStep.DEPLOY,
+                evidence=[plan.plan_digest],
+                notes=["preflight_only"],
+            )
+            _emit(result)
+            return
+
+        if not readiness.deployment_ready:
+            msg = "client readiness has hard failures; refusing live provisioning"
+            raise DeploymentError(msg)
+
+        if plan.destructive:
+            msg = "install refuses destructive changes; use upgrade/teardown paths"
+            raise DeploymentError(msg)
+
+        if not backend.is_target_empty(
+            rendered.workspace, rendered.project, rendered.environment
+        ):
+            msg = (
+                "clean install target is not empty; "
+                "review live resources before proceeding"
+            )
+            raise DeploymentError(msg)
+
+        verify_plan_approval(plan, approval, signing)
+        submitted = backend.apply_plan(plan, rendered)
+        verified = wait_for_deployments_success(
+            backend, submitted, timeout_seconds=apply_timeout
+        )
+
+        health_evidence = _build_health_evidence(
+            rendered, verified, plan.native_plan_id, plan.native_plan_etag
+        )
+    except DeploymentError as exc:
+        manager.fail_step(LaunchStep.DEPLOY, reason=exc.safe_message)
+        raise typer.BadParameter(exc.safe_message) from exc
+
+    deployment_ids = [d.deployment_id for d in verified]
+    manager.complete_step(
+        LaunchStep.DEPLOY,
+        evidence=deployment_ids,
+        notes=[
+            f"plan_digest:{plan.plan_digest}",
+            f"native_plan_id:{plan.native_plan_id or 'none'}",
+            "live_beta: inventory and history checks require unsupported CLI reads",
+        ],
+    )
+    manager.set_activation_state(ActivationState.DEPLOYED)
+
+    _emit(
+        {
+            "preflight_only": False,
+            "applied": True,
+            "instance_id": instance,
+            "config_digest": rendered.config_digest,
+            "plan_digest": plan.plan_digest,
+            "native_plan_id": plan.native_plan_id,
+            "native_plan_etag": plan.native_plan_etag,
+            "deployments": deployment_ids,
+            "health_evidence": health_evidence,
+            "readiness": readiness.model_dump(mode="json"),
+        }
+    )
 
 
 @app.command()

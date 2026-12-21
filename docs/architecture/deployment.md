@@ -28,6 +28,9 @@ All code lives in `src/qaas/deployment/` and `.railway/`:
 | `src/qaas/deployment/lifecycle.py` | Exact-plan apply, `SUCCESS`-by-ID verification, history-preserving upgrade/rollback, verified teardown |
 | `src/qaas/deployment/migrations/` | Idempotent logical database provisioning + Alembic migrations (`preDeploy` hook) |
 | `src/qaas/deployment/cli.py` | Typer CLI (`render`, `preflight`, `plan`, `apply`, `inventory`, `upgrade`, `rollback`, `teardown`) |
+| `src/qaas/deployment/live_iac.py` | Beta `LiveIacDriver` backed by the `railway` CLI (`config apply`, deployment status reads); unsupported reads/mutations fail closed |
+| `src/qaas/deployment/readiness.py` | Client readiness report with explicit checks for images, source commits, shared variables, token scope, plan approval, signing key, and unsupported live reads |
+| `src/qaas/consultant/cli.py` | Consultant CLI (`init`, `validate`, `deploy` read-only preflight, `install` live provisioning, `preflight`, `configure`, `smoke`, `activate`, `rollback`, `status`, `export`, `teardown`) |
 
 ## 2. Managed Resource Topology
 
@@ -192,3 +195,80 @@ Four `sharedRef` shared variable names must be seeded by operator/deploy backend
 ### 8.2 Export root volume uid 10001 writability prerequisite
 
 `control-api` mounts `volume.control-evidence-export` at `/evidence-exports` and sets `QAAS_EXPORT_ROOT: "/evidence-exports"`. `docker/control-api.Dockerfile` creates and `chown`s `/evidence-exports` to `10001:10001` in the image, **but Railway mounts the named volume over that directory**. If Railway initializes the volume root as `root:root` `0755`, uid `10001` cannot write exports until ownership is initialized. Before relying on live exports, QA/operator must verify `/evidence-exports` is writable by uid `10001` (and if root-owned on mount, run a one-time root initialization `chown -R 10001:10001 /evidence-exports` via a separate init task/deployment, never leaving `control-api` running as root). This is a flagged deployment prerequisite, not a claim that live export volume permissions are already verified.
+
+## 9. Live-client deployment vertical slice (beta)
+
+A real-client provisioning path is available behind explicit gates. The existing
+`deploy` command remains read-only; the new `qaas-consultant install` command is
+the only CLI path that performs live Railway mutations.
+
+### 9.1 Source-build mode
+
+`.railway/railway.ts` supports an optional `sourceBuildMode` on
+`BlueprintConfig`. When enabled, services build from a pinned Git commit
+(`sourceBuildCommitSha`) rather than a pre-built GHCR digest. The offline shim
+validates the commit SHA format. Digest-pinned images remain the default.
+
+### 9.2 `LiveIacDriver`
+
+`src/qaas/deployment/live_iac.py` drives Railway through the official `railway`
+CLI only. It requires explicit `RAILWAY_PROJECT_ID` and
+`RAILWAY_ENVIRONMENT_ID`, passes them on every scoped call, and uses
+`--json --yes` for noninteractive operation.
+
+Supported operations:
+
+- `verify_token` — proves project/environment scope with a real `railway
+  deployment list` read.
+- `list_resources` — infers existing services from `railway deployment list`
+  output (non-service resources are not readable via the beta CLI).
+- `list_deployments` / `get_deployment` — reads deployment status via `railway
+  deployment list`. `railway deployment --id` is not used because it does not
+  exist; exact-ID filtering is performed client-side.
+- `apply_plan` — produces a native pinned plan artifact with `railway config plan
+  --out`, records its `planId`/`configEtag` in the q2 `SavedPlan`, and applies
+  exactly that artifact with `railway config apply --plan`. `--confirm-destructive`
+  is added only when the plan is destructive.
+
+All other operations fail closed. Token values are redacted from logs and errors;
+subprocess calls use bounded timeouts.
+
+### 9.3 `install` command gates
+
+`qaas-consultant install` requires:
+
+- `--railway-backend live`
+- `--reviewer <reviewer-id>`
+- `--signing-key-ref env-ref://QAAS_INSTANCE_SIGNING_KEY` (or equivalent)
+- `--confirm --confirm-instance-id <exact-instance-id>`
+
+It renders the full `InstanceConfig`, runs genuine readiness checks, creates and
+signs a saved plan with live resource listing, verifies the signed approval,
+refuses destructive changes, verifies the target is empty for a clean install,
+applies the native Railway plan artifact, and polls each returned deployment ID
+to `SUCCESS`. Health evidence is built from actual deployment data, including
+source-build commit verification. `--preflight-only` stops after the readiness
+report and plan artifacts.
+
+### 9.4 Client readiness report
+
+`src/qaas/deployment/readiness.py` produces an explicit fail-closed report.
+`deployment_ready` is `True` only when every check passes. Any `fail` or
+`blocked` issue prevents apply. Checks cover image pinning, placeholder images,
+source-build commit SHA, required shared variables, token scope via real read,
+plan approval, signing key presence, and whether the driver supports the reads
+required for install.
+
+### 9.5 Live-only caveats
+
+The beta slice intentionally does not verify:
+
+- Full live inventory and drift detection for upgrades (only services with
+  deployments are observable via `railway deployment list`).
+- That PostgreSQL logical databases, buckets, and volumes retain history.
+- Real GitHub commit existence and Railway source-build success.
+- Network egress and sandbox-broker profile behavior inside the provisioned VM.
+
+These require gated live qualification against a real Railway project. See
+[ADR-013](../ADR/013-live-client-deployment-vertical-slice.md) for the full
+decision record.

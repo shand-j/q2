@@ -116,6 +116,8 @@ class BlueprintConfig(DeploymentModel):
     max_instance_concurrency: int = Field(default=8, ge=1, le=128)
     max_source_concurrency: int = Field(default=4, ge=1, le=128)
     replicas: int = Field(default=1, ge=1, le=8)
+    source_build_mode: Literal["image", "github"] = "image"
+    source_build_commit_sha: str | None = None
 
 
 class RenderedDestination(BaseModel):
@@ -229,6 +231,9 @@ class SavedPlan(BaseModel):
     desired: dict[str, dict[str, Any]]
     redacted_diff: list[dict[str, Any]]
     created_at: str
+    native_plan_id: str | None = None
+    native_plan_etag: str | None = None
+    native_plan_path: str | None = None
 
 
 class PlanApproval(BaseModel):
@@ -248,12 +253,18 @@ class DeploymentStatus(StrEnum):
     """Railway deployment lifecycle states."""
 
     PENDING = "PENDING"
+    QUEUED = "QUEUED"
+    INITIALIZING = "INITIALIZING"
     BUILDING = "BUILDING"
     DEPLOYING = "DEPLOYING"
+    WAITING = "WAITING"
+    REMOVING = "REMOVING"
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     CRASHED = "CRASHED"
     REMOVED = "REMOVED"
+    CANCELLED = "CANCELLED"
+    SKIPPED = "SKIPPED"
 
 
 class DeploymentRecord(BaseModel):
@@ -268,6 +279,7 @@ class DeploymentRecord(BaseModel):
     plan_digest: str
     previous_deployment_id: str | None = None
     env_flags: dict[str, str] = Field(default_factory=dict)
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class InventoryResource(BaseModel):

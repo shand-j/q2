@@ -482,7 +482,11 @@ def prepare_launch(
         mode="json", by_alias=True, exclude_unset=True
     )
     parsed = load_instance_config(raw_config)
-    render_options = RenderOptions(blueprint_path=repo_root / ".railway/railway.ts")
+    render_options = RenderOptions(
+        blueprint_path=repo_root / ".railway/railway.ts",
+        source_build_mode="github",
+        source_build_commit_sha=inputs.source_build_commit_sha,
+    )
     rendered = render_instance(parsed, render_options)
 
     backend = InMemoryRailwayBackend()

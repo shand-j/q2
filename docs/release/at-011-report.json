@@ -36,6 +36,46 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_applies_plan_and_polls_deployments",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_expected_plan_digest_match_proceeds",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_expected_plan_digest_mismatch_prevents_apply",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_fails_when_deployment_does_not_succeed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_fails_when_target_not_empty",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_passes_source_build_options",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_preflight_only_stops_before_apply",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_requires_instance_confirmation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_requires_live_backend",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_writes_plan_artifacts",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
           "outcome": "passed"
         },
@@ -124,6 +164,10 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_real_install_cli_exposes_wizard_contract",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/consultant/test_webhooks.py::test_delivery_requires_secret",
           "outcome": "passed"
         },
@@ -137,7 +181,7 @@
         }
       ],
       "failed": 0,
-      "passed": 33,
+      "passed": 44,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -149,6 +193,16 @@
         "tests/unit/consultant/test_at_011_01_launch.py::test_init_validates_config_and_displays_context",
         "tests/unit/consultant/test_at_011_01_launch.py::test_validate_and_init_accept_canonical_hosting_config",
         "tests/unit/consultant/test_at_011_01_launch.py::test_validate_rejects_missing_required_fields",
+        "tests/unit/consultant/test_cli_install.py::test_install_applies_plan_and_polls_deployments",
+        "tests/unit/consultant/test_cli_install.py::test_install_expected_plan_digest_match_proceeds",
+        "tests/unit/consultant/test_cli_install.py::test_install_expected_plan_digest_mismatch_prevents_apply",
+        "tests/unit/consultant/test_cli_install.py::test_install_fails_when_deployment_does_not_succeed",
+        "tests/unit/consultant/test_cli_install.py::test_install_fails_when_target_not_empty",
+        "tests/unit/consultant/test_cli_install.py::test_install_passes_source_build_options",
+        "tests/unit/consultant/test_cli_install.py::test_install_preflight_only_stops_before_apply",
+        "tests/unit/consultant/test_cli_install.py::test_install_requires_instance_confirmation",
+        "tests/unit/consultant/test_cli_install.py::test_install_requires_live_backend",
+        "tests/unit/consultant/test_cli_install.py::test_install_writes_plan_artifacts",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_refuses_synthetic_pass_without_instance_config",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_rejects_invalid_railway_backend",
@@ -171,6 +225,7 @@
         "tests/unit/consultant/test_launch_wizard.py::test_live_preflight_only_writes_plan_without_railway_mutation",
         "tests/unit/consultant/test_launch_wizard.py::test_prepare_launch_preserves_failed_preflight_evidence",
         "tests/unit/consultant/test_launch_wizard.py::test_prepare_launch_writes_validated_iac_and_ai_handoff",
+        "tests/unit/consultant/test_launch_wizard.py::test_real_install_cli_exposes_wizard_contract",
         "tests/unit/consultant/test_webhooks.py::test_delivery_requires_secret",
         "tests/unit/consultant/test_webhooks.py::test_delivery_verifies_without_exposing_secret",
         "tests/unit/consultant/test_webhooks.py::test_instructions_never_expose_secret"
