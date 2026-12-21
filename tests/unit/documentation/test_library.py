@@ -49,7 +49,7 @@ def test_markdown_html_is_sanitized(tmp_path: Path) -> None:
     assert "<script" not in rendered.html
     assert 'href="javascript:' not in rendered.html
     assert "<h1>Safe</h1>" in rendered.html
-    assert 'href="/v1/docs/consultant-launch"' in rendered.html
+    assert 'href="/v1/docs/consultant-launch?format=html"' in rendered.html
 
 
 def test_symlinked_document_is_rejected(tmp_path: Path) -> None:

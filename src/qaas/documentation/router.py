@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from qaas.documentation.library import DocumentationLibrary, PublishedDocument
@@ -48,10 +48,15 @@ def build_documentation_router(
     @router.get("", response_model=None)
     async def documentation_index(
         request: Request,
+        response_format: Literal["html", "json"] | None = Query(
+            default=None, alias="format"
+        ),
         _: Any = Depends(authenticate),  # noqa: B008
     ) -> Response:
         """Return the document catalog as HTML or JSON."""
-        if _wants_html(request):
+        if response_format == "html" or (
+            response_format is None and _wants_html(request)
+        ):
             return _html(library.render_index())
         return _json(
             {
@@ -64,12 +69,16 @@ def build_documentation_router(
     async def read_document(
         slug: str,
         request: Request,
+        response_format: Literal["html", "json"] | None = Query(
+            default=None, alias="format"
+        ),
         _: Any = Depends(authenticate),  # noqa: B008
     ) -> Response:
         """Return one document as HTML or JSON containing Markdown and HTML."""
         document = _document(slug)
-        if (
-            not _wants_html(request)
+        if response_format == "json" or (
+            response_format is None
+            and not _wants_html(request)
             and "application/json" in request.headers.get("accept", "").lower()
         ):
             return _json(
