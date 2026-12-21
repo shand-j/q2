@@ -49,6 +49,7 @@ from qaas.api.config import (
     resolve_task_queue,
     temporal_client_options,
 )
+from qaas.documentation import DocumentationLibrary, build_documentation_router
 from qaas.evidence.errors import CrossInstanceAccessError as EvidenceAccessDeniedError
 from qaas.evidence.registry import FINALIZE_PERMISSION, READ_PERMISSION
 from qaas.evidence.router import (
@@ -107,6 +108,17 @@ EVIDENCE_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "policy_service": _BUNDLE_READ_EVIDENCE_PERMISSIONS,
     "temporal_worker": _WORKER_EVIDENCE_PERMISSIONS,
 }
+DOCUMENTATION_ROLES = frozenset(
+    {
+        "viewer",
+        "human_reviewer",
+        "consultant_launcher",
+        "ops_responder",
+        "security_responder",
+        "release_manager",
+        "incident_commander",
+    }
+)
 
 
 def evidence_permissions_for_roles(roles: Sequence[str]) -> frozenset[str]:
@@ -152,6 +164,62 @@ def _build_evidence_authenticate(
         )
 
     return _authenticate
+
+
+def _build_documentation_authenticate(
+    authenticator: Authenticator,
+    *,
+    expected_instance_id: str,
+) -> Callable[[Request], Awaitable[Any]]:
+    """Require a same-instance bearer token with a documentation reader role."""
+
+    async def _authenticate(request: Request) -> Any:
+        try:
+            caller = await authenticator.authenticate(
+                request.headers.get("authorization")
+            )
+        except UnauthenticatedError:
+            raise HTTPException(status_code=401, detail="unauthenticated") from None
+        except (CrossInstanceAccessError, UnauthorizedRoleError):
+            raise HTTPException(
+                status_code=403, detail="documentation access denied"
+            ) from None
+        except OrchestrationError as exc:
+            raise HTTPException(status_code=401, detail="unauthenticated") from exc
+        if caller.instance_id != expected_instance_id:
+            raise HTTPException(status_code=403, detail="documentation access denied")
+        if not set(caller.roles) & DOCUMENTATION_ROLES:
+            raise HTTPException(status_code=403, detail="documentation access denied")
+        return caller
+
+    return _authenticate
+
+
+def _install_documentation(
+    app: FastAPI,
+    *,
+    authenticator: Authenticator,
+    expected_instance_id: str | None,
+    documentation_root: str | None,
+) -> None:
+    if getattr(app.state, "_documentation_router_mounted", False):
+        return
+    if not expected_instance_id:
+        raise ValueError("documentation requires an explicit control-plane instance ID")
+    library = DocumentationLibrary(documentation_root)
+    app.state.documentation_library = library
+    app.include_router(
+        build_documentation_router(
+            library,
+            instance_id=expected_instance_id,
+            authenticate=_build_documentation_authenticate(
+                authenticator,
+                expected_instance_id=expected_instance_id,
+            ),
+        )
+    )
+    app.state._documentation_router_mounted = True
+    app.openapi_schema = None
 
 
 def _install_healthz_with_evidence(app: FastAPI, evidence_mode: str) -> None:
@@ -307,6 +375,7 @@ def create_app_from_env(
     telemetry: OrchestrationTelemetry | None = None,
     evidence_service: EvidenceService | None = None,
     evidence_mode: str | None = None,
+    documentation_root: str | None = None,
 ) -> FastAPI:
     """Build the control-plane FastAPI app from fail-closed environment config.
 
@@ -372,6 +441,12 @@ def create_app_from_env(
         evidence_mode=settings.evidence_mode,
         expected_instance_id=settings.instance_id,
     )
+    _install_documentation(
+        app,
+        authenticator=resolved_authenticator,
+        expected_instance_id=settings.instance_id,
+        documentation_root=documentation_root or source.get("QAAS_DOCS_ROOT"),
+    )
     _attach_lifespan(
         app,
         settings=settings,
@@ -393,6 +468,7 @@ def create_app(
     *,
     evidence_service: EvidenceService | None = None,
     evidence_mode: str | None = None,
+    documentation_root: str | None = None,
     **kwargs: Any,
 ) -> FastAPI:
     """Create the ASGI app, either from injected dependencies or environment.
@@ -423,12 +499,19 @@ def create_app(
                 expected_id if isinstance(expected_id, str) else None
             ),
         )
+        _install_documentation(
+            app,
+            authenticator=authenticator,
+            expected_instance_id=expected_id if isinstance(expected_id, str) else None,
+            documentation_root=documentation_root,
+        )
         return app
     return create_app_from_env(
         service=service,
         authenticator=authenticator,
         evidence_service=evidence_service,
         evidence_mode=evidence_mode,
+        documentation_root=documentation_root,
         **kwargs,
     )
 
@@ -436,6 +519,7 @@ def create_app(
 app = create_app()
 
 __all__ = [
+    "DOCUMENTATION_ROLES",
     "EVIDENCE_ROLE_PERMISSIONS",
     "app",
     "create_app",

@@ -183,6 +183,8 @@ def test_dockerfiles_static_supply_chain_and_layout_contract(
     assert cmd == EXPECTED_CMD[name]
 
     if name == "control-api":
+        assert "docs" in copy_sources
+        assert env["QAAS_DOCS_ROOT"] == "/app/docs"
         expose_lines = [ln for ln in lines if ln.startswith("EXPOSE ")]
         assert any("8080" in ln.split()[1:] for ln in expose_lines)
         assert "/evidence-exports" in text
@@ -237,6 +239,7 @@ def test_dockerfiles_static_supply_chain_and_layout_contract(
         "contracts",
         "contracts/v1/instance-config.json",
         "contracts/x-qaas/v1/extension.json",
+        *(("docs", "docs/consultant/index.md") if name == "control-api" else ()),
     ):
         assert not _excluded(required, patterns), required
 
@@ -271,6 +274,7 @@ def synced_docker_app(tmp_path_factory: pytest.TempPathFactory) -> Path:
         app / "contracts",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
+    shutil.copytree(repo_root / "docs", app / "docs")
 
     uv_env = dict(os.environ)
     uv_env["UV_PROJECT_ENVIRONMENT"] = str(app / ".venv")
@@ -308,6 +312,7 @@ def test_equivalent_uv_sync_layout_boots_config_schemas_and_apps(
         "PYTHONPATH": str(app / "src"),
         "PYTHONUNBUFFERED": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
+        "QAAS_DOCS_ROOT": str(app / "docs"),
         "UV_PYTHON": "python3",
         "QAAS_INSTANCE_CONFIG_JSON": rendered.service_env["control-api"][
             "QAAS_INSTANCE_CONFIG_JSON"

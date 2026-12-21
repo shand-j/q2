@@ -15,6 +15,12 @@
 
 See [ADR-005](docs/ADR/005-railway-first-platform.md) and [ADR-006](docs/ADR/006-clean-q2-repository-boundary.md) for the platform and repository boundary decisions.
 
+## Documentation
+
+- [Technical documentation portal](docs/README.md) — architecture, contracts, PRDs, ADRs, governance, runbooks, release evidence, and development guide.
+- [Consultant task docs](docs/consultant/index.md) — launch, configuration, smoke/activation, operations, review, playbooks, handover/teardown, security, troubleshooting, and API reference.
+- [Development guide](docs/development.md) — setup, toolchain, workflows, quality gates, AT evidence, and contracts/codegen.
+
 ## Repository Layout
 
 | Path | Purpose |
@@ -30,6 +36,7 @@ See [ADR-005](docs/ADR/005-railway-first-platform.md) and [ADR-006](docs/ADR/006
 | `src/qaas/testing/` | Deterministic `--at-report` pytest plugin keyed by `AT-xxx-yy` IDs |
 | `scripts/contracts/`, `scripts/ofs/` | CI validation, deterministic codegen, compatibility, and OFS CLI entrypoints |
 | `services/` | Node.js 22/TypeScript workspace services (e.g. `sandbox-broker`, delivered by PRD-004) |
+| `docs/` | Architecture, runbooks, release evidence, development guide, and consultant task documentation |
 
 ## Prerequisites
 

@@ -9,6 +9,7 @@ ENV PYTHONUNBUFFERED=1 \
     VIRTUAL_ENV=/app/.venv \
     PYTHONPATH=/app/src \
     UV_PYTHON=python3 \
+    QAAS_DOCS_ROOT=/app/docs \
     PATH="/app/.venv/bin:${PATH}"
 
 RUN pip install --no-cache-dir --disable-pip-version-check uv==0.13.16
@@ -17,6 +18,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY contracts ./contracts
+COPY docs ./docs
 RUN uv sync --frozen --no-dev \
  && mkdir -p /evidence-exports \
  && chown -R 10001:10001 /evidence-exports \
