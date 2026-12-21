@@ -44,12 +44,10 @@ design: every command, token, and document belongs to exactly one engagement.
 
 ## First-engagement checklist
 
-- [ ] Copy the appropriate template from `templates/deployment/` to
-      `.qaas/client/<client-name>.json` and replace every synthetic value.
-- [ ] Run `qaas-consultant validate --config <client-config>` and resolve every
-      schema, policy, and secret-reference error.
-- [ ] Derive `INSTANCE_ID` from the validated config and use a per-instance
-      `--state .qaas/consultant/<instance-id>/state.json` path.
+- [ ] Run `qaas-consultant launch` and answer the interactive client, Railway,
+      source, runner, reviewer, retention, and quota prompts.
+- [ ] Inspect the generated `instance-config.json`, Railway graph, offline
+      preflight, and `ai-handoff.txt` under `.qaas/client/`.
 - [ ] Run `qaas-consultant init` and verify the returned client, project,
       environment, region, and workspace ownership.
 - [ ] Run `qaas-consultant deploy --railway-backend fake` to validate rendering

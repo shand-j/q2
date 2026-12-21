@@ -64,6 +64,66 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_cli_apply_requires_exact_instance_confirmation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_cli_launch_resumes_answers_without_interaction",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_cli_launch_runs_interactive_terminal_prompts",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_cli_noninteractive_apply_requires_reviewed_plan_digest",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_failed_apply_removes_only_wizard_created_shared_variables",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_interactive_apply_collects_target_and_secret_references",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_interactive_inputs_replace_all_template_scope",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_live_launch_fails_before_mutation_when_secret_is_missing",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_live_launch_redacts_command_failures",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_live_launch_seeds_secrets_and_calls_reviewed_install",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_live_plan_digest_mismatch_prevents_railway_mutation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_live_preflight_failure_prevents_railway_mutation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_live_preflight_only_writes_plan_without_railway_mutation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_prepare_launch_preserves_failed_preflight_evidence",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_launch_wizard.py::test_prepare_launch_writes_validated_iac_and_ai_handoff",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/consultant/test_webhooks.py::test_delivery_requires_secret",
           "outcome": "passed"
         },
@@ -77,7 +137,7 @@
         }
       ],
       "failed": 0,
-      "passed": 18,
+      "passed": 33,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -96,6 +156,21 @@
         "tests/unit/consultant/test_cli_regressions.py::test_preflight_refuses_synthetic_pass_without_instance_config",
         "tests/unit/consultant/test_cli_regressions.py::test_preflight_rejects_invalid_railway_backend",
         "tests/unit/consultant/test_cli_regressions.py::test_status_launch_view_serializes_nested_models",
+        "tests/unit/consultant/test_launch_wizard.py::test_cli_apply_requires_exact_instance_confirmation",
+        "tests/unit/consultant/test_launch_wizard.py::test_cli_launch_resumes_answers_without_interaction",
+        "tests/unit/consultant/test_launch_wizard.py::test_cli_launch_runs_interactive_terminal_prompts",
+        "tests/unit/consultant/test_launch_wizard.py::test_cli_noninteractive_apply_requires_reviewed_plan_digest",
+        "tests/unit/consultant/test_launch_wizard.py::test_failed_apply_removes_only_wizard_created_shared_variables",
+        "tests/unit/consultant/test_launch_wizard.py::test_interactive_apply_collects_target_and_secret_references",
+        "tests/unit/consultant/test_launch_wizard.py::test_interactive_inputs_replace_all_template_scope",
+        "tests/unit/consultant/test_launch_wizard.py::test_live_launch_fails_before_mutation_when_secret_is_missing",
+        "tests/unit/consultant/test_launch_wizard.py::test_live_launch_redacts_command_failures",
+        "tests/unit/consultant/test_launch_wizard.py::test_live_launch_seeds_secrets_and_calls_reviewed_install",
+        "tests/unit/consultant/test_launch_wizard.py::test_live_plan_digest_mismatch_prevents_railway_mutation",
+        "tests/unit/consultant/test_launch_wizard.py::test_live_preflight_failure_prevents_railway_mutation",
+        "tests/unit/consultant/test_launch_wizard.py::test_live_preflight_only_writes_plan_without_railway_mutation",
+        "tests/unit/consultant/test_launch_wizard.py::test_prepare_launch_preserves_failed_preflight_evidence",
+        "tests/unit/consultant/test_launch_wizard.py::test_prepare_launch_writes_validated_iac_and_ai_handoff",
         "tests/unit/consultant/test_webhooks.py::test_delivery_requires_secret",
         "tests/unit/consultant/test_webhooks.py::test_delivery_verifies_without_exposing_secret",
         "tests/unit/consultant/test_webhooks.py::test_instructions_never_expose_secret"

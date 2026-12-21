@@ -19,6 +19,12 @@ from qaas.consultant.credentials import (
     ConsultantCredentialError,
     default_credential_provider,
 )
+from qaas.consultant.launch import (
+    collect_launch_inputs,
+    default_launch_output_dir,
+    load_launch_inputs,
+    prepare_launch,
+)
 from qaas.consultant.models import (
     ActivationState,
     Capability,
@@ -29,6 +35,7 @@ from qaas.consultant.models import (
 )
 from qaas.consultant.smoke import run_smoke_pack
 from qaas.consultant.state import StateManager
+from qaas.deployment.errors import DeploymentError
 
 app = typer.Typer(
     name="qaas-consultant",
@@ -96,6 +103,110 @@ def _manager(state_path: Path | None, instance_id: str) -> StateManager:
     manager = StateManager(state_path)
     manager.load(instance_id)
     return manager
+
+
+@app.command("launch")
+def launch_client(
+    answers: Annotated[
+        Path | None,
+        typer.Option(
+            "--answers", help="Secret-safe launch inputs for noninteractive use."
+        ),
+    ] = None,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", help="Client launch artifact directory."),
+    ] = None,
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Apply the reviewed live Railway plan."),
+    ] = False,
+    live_preflight: Annotated[
+        bool,
+        typer.Option(
+            "--live-preflight", help="Write a live reviewed plan without applying it."
+        ),
+    ] = False,
+    confirm_plan_digest: Annotated[
+        str | None,
+        typer.Option(
+            "--confirm-plan-digest", help="Exact live plan digest authorized for apply."
+        ),
+    ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", help="Run without the final interactive confirmation."),
+    ] = False,
+    confirm_instance_id: Annotated[
+        str | None,
+        typer.Option(
+            "--confirm-instance-id", help="Exact instance ID authorized for apply."
+        ),
+    ] = None,
+) -> None:
+    """Interactively prepare client IaC and optionally apply its reviewed plan."""
+    try:
+        inputs = (
+            load_launch_inputs(answers)
+            if answers is not None
+            else collect_launch_inputs(
+                repo_root=Path.cwd(), apply=apply or live_preflight
+            )
+        )
+        if apply and live_preflight:
+            msg = "--apply and --live-preflight are separate launch stages"
+            raise typer.BadParameter(msg)
+        destination = output_dir or default_launch_output_dir(inputs)
+        artifacts = prepare_launch(inputs, destination, repo_root=Path.cwd())
+        live_plan_digest = None
+        if apply or live_preflight:
+            if apply:
+                if yes:
+                    if confirm_instance_id != inputs.instance_config.instance_id:
+                        msg = (
+                            "--confirm-instance-id must exactly match "
+                            "the launch instance"
+                        )
+                        raise typer.BadParameter(msg)
+                    if not confirm_plan_digest:
+                        msg = "--confirm-plan-digest is required with --apply --yes"
+                        raise typer.BadParameter(msg)
+                else:
+                    confirmation = typer.prompt(
+                        "Type "
+                        f"{inputs.instance_config.instance_id} "
+                        "to authorize Railway apply"
+                    )
+                    if confirmation != inputs.instance_config.instance_id:
+                        msg = (
+                            "instance confirmation did not match; "
+                            "Railway apply cancelled"
+                        )
+                        raise typer.BadParameter(msg)
+            from qaas.consultant.live_launch import apply_launch
+
+            live_plan_digest = apply_launch(
+                inputs,
+                artifacts,
+                repo_root=Path.cwd(),
+                interactive=not yes,
+                preflight_only=live_preflight,
+                expected_plan_digest=confirm_plan_digest,
+            )
+            if apply:
+                artifacts.deployment_status = "deployed"
+    except (DeploymentError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    typer.echo(f"Client launch artifacts: {artifacts.output_dir}")
+    typer.echo(f"Instance config: {artifacts.config_path}")
+    typer.echo(f"Railway graph: {artifacts.graph_path}")
+    typer.echo(f"Offline preflight passed: {artifacts.preflight_passed}")
+    typer.echo(f"Deployment status: {artifacts.deployment_status}")
+    if live_plan_digest:
+        typer.echo(f"Live plan digest: {live_plan_digest}")
+    typer.echo("\nAI handoff prompt:\n")
+    typer.echo(artifacts.handoff_path.read_text(encoding="utf-8"))
 
 
 @app.command()

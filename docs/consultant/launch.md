@@ -10,6 +10,62 @@ provisioning remains blocked until the live apply path passes its isolated
 Railway rehearsal. The commands below are ready for configuration and offline
 validation; they are not a live deployment qualification.
 
+## Interactive launch wizard (recommended)
+
+Run the wizard from the repository root:
+
+```bash
+uv run qaas-consultant launch
+```
+
+It prompts for the client identity, Railway workspace/project/environment, source
+and connector scopes, approved destinations, digest-pinned runner, reviewer,
+retention, quotas, and reviewed source commit. It generates a fresh UUID, copies
+and rewrites the appropriate hosting template, validates the result, and writes:
+
+- `instance-config.json` and secret-safe `launch-inputs.json`;
+- `blueprint-config.json`, `rendered-instance.json`, and `railway-graph.json`;
+- `offline-preflight.json` and `offline-plan.json`;
+- `ai-handoff.txt`, containing the exact live-preflight/apply commands and safety
+  checks for an AI deployment agent.
+
+The beta wizard creates one deterministic runner profile and one combined
+default-deny egress policy. Add further approved runners or policies through the
+manual configuration steps below.
+
+The default output is `.qaas/client/<client>-<instance-prefix>/`. Resume without
+repeating the prompts:
+
+```bash
+uv run qaas-consultant launch \
+  --answers .qaas/client/<client-instance>/launch-inputs.json \
+  --output-dir .qaas/client/<client-instance>
+```
+
+Live launch uses separate read-only planning and exact-plan apply stages:
+
+```bash
+uv run qaas-consultant launch \
+  --answers .qaas/client/<client-instance>/launch-inputs.json \
+  --output-dir .qaas/client/<client-instance> \
+  --live-preflight --yes
+```
+
+Review `live-preflight.json`, `saved-plan.json`, and `native-plan.json`, then use
+the reviewed digest for the authorized apply:
+
+```bash
+uv run qaas-consultant launch \
+  --answers .qaas/client/<client-instance>/launch-inputs.json \
+  --output-dir .qaas/client/<client-instance> \
+  --apply --yes --confirm-instance-id <exact-instance-uuid> \
+  --confirm-plan-digest <reviewed-plan-digest>
+```
+
+The `--apply` path remains unavailable until the live-deployment gate in section
+5 is satisfied. The manual steps below are available when a consultant needs to
+inspect or edit each configuration field individually.
+
 ## Prerequisites
 
 - Complete the local setup in the [Development guide](../development.md).
@@ -152,8 +208,9 @@ to apply against a client project.
 
 ## 6. Configure the deployed engagement
 
-After a qualified live deployment, seed these Railway shared variables for the
-target environment:
+The wizard seeds these variables after successful live preflight and before the
+service apply, then removes wizard-created values if that apply fails. For a
+manual qualified launch, seed them before the first service deployment:
 
 | Shared variable | Receiving service variable | Requirement |
 |---|---|---|
