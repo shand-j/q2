@@ -250,6 +250,7 @@ def test_list_resources_returns_service_records(driver: LiveIacDriver) -> None:
         if cmd[1] == "service":
             return _service_list_proc([{"id": "svc-1", "name": "control-api"}])
         if cmd[1] == "volume":
+            assert cmd == ["railway", "volume", "list", "--json"]
             return MagicMock(
                 returncode=0, stdout=json.dumps({"volumes": []}), stderr=""
             )

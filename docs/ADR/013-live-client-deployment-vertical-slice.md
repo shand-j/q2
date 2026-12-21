@@ -88,7 +88,8 @@ Scope handling:
   (constructor args or environment variables). It sets both in the subprocess
   environment so `config plan`/`apply` are scoped without unsupported flags.
 - Explicit `--project <id> --environment <id>` flags are only passed to commands
-  that accept them (`service list`, `deployment list`, `volume list`).
+  that accept them (`service list`, `deployment list`). Volume listing uses the
+  required project/environment variables without unsupported flags.
 - `railway config plan` is invoked as `railway config plan --file <blueprint>
   --json --out <artifact>` (no `--project`, `--environment`, or `--yes`).
 - `railway config apply` is invoked as `railway config apply --plan <artifact>

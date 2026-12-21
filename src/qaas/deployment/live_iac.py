@@ -437,8 +437,7 @@ class LiveIacDriver:
     def _volume_names(self) -> dict[str, str]:
         """Return volume id -> name mapping from ``railway volume list --json``."""
         proc = self._run(
-            ["volume", "list", *self._scope_args(), "--json"],
-            timeout=self.timeout_seconds,
+            ["volume", "list", "--json"], timeout=self.timeout_seconds
         )
         parsed = _parse_json(proc.stdout)
         items: list[Any] = []
