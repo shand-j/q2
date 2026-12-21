@@ -1,0 +1,321 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-009-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_01_selection.py::test_admits_bounded_valuable_tasks",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_01_selection.py::test_ranks_by_value_and_context",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_01_selection.py::test_rejects_no_oracle",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_01_selection.py::test_rejects_unconstrained_scope",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_01_selection.py::test_rejects_unsafe_target",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_01_selection.py::test_stops_without_review_capacity",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 6,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/proposals/test_at_009_01_selection.py::test_admits_bounded_valuable_tasks",
+        "tests/unit/proposals/test_at_009_01_selection.py::test_ranks_by_value_and_context",
+        "tests/unit/proposals/test_at_009_01_selection.py::test_rejects_no_oracle",
+        "tests/unit/proposals/test_at_009_01_selection.py::test_rejects_unconstrained_scope",
+        "tests/unit/proposals/test_at_009_01_selection.py::test_rejects_unsafe_target",
+        "tests/unit/proposals/test_at_009_01_selection.py::test_stops_without_review_capacity"
+      ]
+    },
+    {
+      "at_id": "AT-009-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_convention_parser_detects_language_from_siblings",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_convention_parser_extracts_python_imports",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_java_scaffold_is_convention_aware",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_patch_validation_rejects_syntax_errors",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_patch_validation_rejects_weakened_assertions",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_pipeline_produces_structurally_valid_patch",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_python_scaffold_is_convention_aware",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_02_authoring.py::test_scaffold_apply_requires_header_and_body",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 8,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_convention_parser_detects_language_from_siblings",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_convention_parser_extracts_python_imports",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_java_scaffold_is_convention_aware",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_patch_validation_rejects_syntax_errors",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_patch_validation_rejects_weakened_assertions",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_pipeline_produces_structurally_valid_patch",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_python_scaffold_is_convention_aware",
+        "tests/unit/proposals/test_at_009_02_authoring.py::test_scaffold_apply_requires_header_and_body"
+      ]
+    },
+    {
+      "at_id": "AT-009-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_assertions_are_never_weakened",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_budget_halted_state_rejects_all_checks",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_diff_line_budget_rejects_negative_lines",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_environment_outage_halts_without_repair",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_generate_without_body_fails",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_generate_without_scaffold_fails",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_missing_context_halts",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_model_budget_exhaustion_halts_before_second_generation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_product_defect_routes_to_repair",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_record_candidate_counts_only_candidate",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_repair_budget_limits_iterations",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_repeated_failure_signature_halts_within_diagnose",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_repeated_signature_halts_loop",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_test_code_error_routes_to_repair",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_03_failure_routing.py::test_unknown_failure_halts",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 15,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_assertions_are_never_weakened",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_budget_halted_state_rejects_all_checks",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_diff_line_budget_rejects_negative_lines",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_environment_outage_halts_without_repair",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_generate_without_body_fails",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_generate_without_scaffold_fails",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_missing_context_halts",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_model_budget_exhaustion_halts_before_second_generation",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_product_defect_routes_to_repair",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_record_candidate_counts_only_candidate",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_repair_budget_limits_iterations",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_repeated_failure_signature_halts_within_diagnose",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_repeated_signature_halts_loop",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_test_code_error_routes_to_repair",
+        "tests/unit/proposals/test_at_009_03_failure_routing.py::test_unknown_failure_halts"
+      ]
+    },
+    {
+      "at_id": "AT-009-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_agent_authoring_disabled_returns_reviewable_output",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_mapper_rejects_direct_publication",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_publication_requires_independent_review",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_reproducible_environment_provenance",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_credential_access",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_forbidden_shell_executable",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_production_edits",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_railway_api_call",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 8,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/proposals/test_at_009_04_scope.py::test_agent_authoring_disabled_returns_reviewable_output",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_mapper_rejects_direct_publication",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_publication_requires_independent_review",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_reproducible_environment_provenance",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_credential_access",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_forbidden_shell_executable",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_production_edits",
+        "tests/unit/proposals/test_at_009_04_scope.py::test_tool_registry_denies_railway_api_call"
+      ]
+    },
+    {
+      "at_id": "AT-009-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_action_budget_halts",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_fails_closed_without_reproduction",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_records_chronological_evidence",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_stays_within_charter",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_factory_runs_exploratory_charter",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_forbidden_action_halts_exploration",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_observations_are_unconfirmed_until_reproduced",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_05_exploration.py::test_unauthorized_tool_call_fails_closed",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 8,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_action_budget_halts",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_fails_closed_without_reproduction",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_records_chronological_evidence",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_exploration_stays_within_charter",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_factory_runs_exploratory_charter",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_forbidden_action_halts_exploration",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_observations_are_unconfirmed_until_reproduced",
+        "tests/unit/proposals/test_at_009_05_exploration.py::test_unauthorized_tool_call_fails_closed"
+      ]
+    },
+    {
+      "at_id": "AT-009-06",
+      "cases": [
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_06_portfolio.py::test_portfolio_reports_reliability_and_cost",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_06_portfolio.py::test_portfolio_retains_only_unique_value",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/proposals/test_at_009_06_portfolio.py::test_voting_is_not_independent_acceptance",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 3,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/proposals/test_at_009_06_portfolio.py::test_portfolio_reports_reliability_and_cost",
+        "tests/unit/proposals/test_at_009_06_portfolio.py::test_portfolio_retains_only_unique_value",
+        "tests/unit/proposals/test_at_009_06_portfolio.py::test_voting_is_not_independent_acceptance"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 6,
+    "skipped": 0,
+    "total": 6
+  }
+}
