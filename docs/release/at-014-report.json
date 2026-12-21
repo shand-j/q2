@@ -1,0 +1,145 @@
+{
+  "acceptance_tests": [
+    {
+      "at_id": "AT-014-01",
+      "cases": [
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_encrypted_export_roundtrips_and_tamper_detects",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_export_manifest_accounts_for_all_object_classes",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_real_fernet_export_encryption_roundtrips_and_detects_tampering",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_tampered_manifest_fails_signature_verification",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 4,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_encrypted_export_roundtrips_and_tamper_detects",
+        "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_export_manifest_accounts_for_all_object_classes",
+        "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_real_fernet_export_encryption_roundtrips_and_detects_tampering",
+        "tests/unit/lifecycle/test_at_014_01_export_integrity.py::test_tampered_manifest_fails_signature_verification"
+      ]
+    },
+    {
+      "at_id": "AT-014-02",
+      "cases": [
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_02_restore_rehearsal.py::test_restore_blocks_on_cross_engagement",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_02_restore_rehearsal.py::test_restore_detects_missing_object",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_02_restore_rehearsal.py::test_restore_verifies_all_required_links_and_objects",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 3,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/lifecycle/test_at_014_02_restore_rehearsal.py::test_restore_blocks_on_cross_engagement",
+        "tests/unit/lifecycle/test_at_014_02_restore_rehearsal.py::test_restore_detects_missing_object",
+        "tests/unit/lifecycle/test_at_014_02_restore_rehearsal.py::test_restore_verifies_all_required_links_and_objects"
+      ]
+    },
+    {
+      "at_id": "AT-014-03",
+      "cases": [
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_03_client_handover.py::test_handover_export_only_fallback_without_project_id",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_03_client_handover.py::test_handover_fails_closed_when_no_real_backups_exist",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_03_client_handover.py::test_handover_package_contains_ownership_runbooks_and_support_terms",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 3,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/lifecycle/test_at_014_03_client_handover.py::test_handover_export_only_fallback_without_project_id",
+        "tests/unit/lifecycle/test_at_014_03_client_handover.py::test_handover_fails_closed_when_no_real_backups_exist",
+        "tests/unit/lifecycle/test_at_014_03_client_handover.py::test_handover_package_contains_ownership_runbooks_and_support_terms"
+      ]
+    },
+    {
+      "at_id": "AT-014-04",
+      "cases": [
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_04_closure_retention.py::test_closure_disables_work_revokes_identities_and_preserves_holds",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_04_closure_retention.py::test_closure_records_approved_retention_decisions",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 2,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/lifecycle/test_at_014_04_closure_retention.py::test_closure_disables_work_revokes_identities_and_preserves_holds",
+        "tests/unit/lifecycle/test_at_014_04_closure_retention.py::test_closure_records_approved_retention_decisions"
+      ]
+    },
+    {
+      "at_id": "AT-014-05",
+      "cases": [
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_05_orphan_reconciliation.py::test_approved_residual_is_retained_and_explained",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_05_orphan_reconciliation.py::test_teardown_removes_all_orphan_resources",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/lifecycle/test_at_014_05_orphan_reconciliation.py::test_unexplained_residual_blocks_closure_report",
+          "outcome": "passed"
+        }
+      ],
+      "failed": 0,
+      "passed": 3,
+      "skipped": 0,
+      "status": "passed",
+      "tests": [
+        "tests/unit/lifecycle/test_at_014_05_orphan_reconciliation.py::test_approved_residual_is_retained_and_explained",
+        "tests/unit/lifecycle/test_at_014_05_orphan_reconciliation.py::test_teardown_removes_all_orphan_resources",
+        "tests/unit/lifecycle/test_at_014_05_orphan_reconciliation.py::test_unexplained_residual_blocks_closure_report"
+      ]
+    }
+  ],
+  "exit_status": 0,
+  "schema_version": "1.1.0",
+  "status": "passed",
+  "suite": "qaas",
+  "summary": {
+    "failed": 0,
+    "invalid_ids": [],
+    "passed": 5,
+    "skipped": 0,
+    "total": 5
+  }
+}
