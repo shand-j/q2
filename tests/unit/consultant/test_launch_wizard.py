@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import uuid
 from pathlib import Path
@@ -27,6 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 RUNNER_DIGEST = "sha256:" + "a" * 64
 LIVE_PLAN_DIGEST = "sha256:" + "f" * 64
 runner = CliRunner()
+
+
+def _plain_output(result: Any) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    return " ".join(text.split())
 
 
 def _prompt_values(instance_id: str) -> dict[str, str]:
@@ -578,6 +584,8 @@ def test_cli_noninteractive_apply_requires_reviewed_plan_digest(tmp_path: Path) 
             "--confirm-instance-id",
             inputs.instance_config.instance_id,
         ],
+        color=True,
+        terminal_width=60,
     )
     assert result.exit_code != 0
-    assert "--confirm-plan-digest is required" in result.output
+    assert "--confirm-plan-digest is required" in _plain_output(result)

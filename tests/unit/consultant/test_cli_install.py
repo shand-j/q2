@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -17,6 +18,11 @@ from qaas.deployment.live_iac import LiveIacDriver
 from qaas.deployment.models import DeploymentRecord, DeploymentStatus
 
 runner = CliRunner()
+
+
+def _plain_output(result: Any) -> str:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    return " ".join(text.split())
 
 
 @pytest.fixture
@@ -178,9 +184,11 @@ def test_install_requires_live_backend(
             "--reviewer",
             "rev-consultant-1",
         ],
+        color=True,
+        terminal_width=60,
     )
     assert result.exit_code != 0
-    assert "requires --railway-backend live" in result.output
+    assert "requires --railway-backend live" in _plain_output(result)
 
 
 @pytest.mark.at("AT-011-01")
