@@ -1,6 +1,7 @@
 import {
   bucket,
   defineRailway,
+  github,
   group,
   image,
   postgres,
@@ -15,6 +16,7 @@ import type {
   BucketRegion,
   ProjectDefinition,
   RailwayContext,
+  SourceConfig,
   VariableValue,
 } from "railway/iac";
 
@@ -64,8 +66,27 @@ const PINNED_IMAGE_RE =
   /^[a-z0-9][a-z0-9._/-]*(?::[0-9]+)?(?:\/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$/;
 const SHARED_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 const SECRET_REF_RE = /^(secret|vault|env-ref):\/\/[a-zA-Z0-9._/-]+$/;
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
 const BUCKET_REGIONS = new Set<BucketRegion>(["sjc", "iad", "ams", "sin"]);
 const STAGES = new Set(["validation", "development", "staging", "production"]);
+
+const SOURCE_BUILDABLE_SERVICES: Record<
+  string,
+  { imageKey: keyof BlueprintConfig; dockerfilePath: string }
+> = {
+  "control-api": {
+    imageKey: "controlApiImage",
+    dockerfilePath: "docker/control-api.Dockerfile",
+  },
+  "workflow-worker": {
+    imageKey: "workflowWorkerImage",
+    dockerfilePath: "docker/workflow-worker.Dockerfile",
+  },
+  "sandbox-broker": {
+    imageKey: "sandboxBrokerImage",
+    dockerfilePath: "services/sandbox-broker/Dockerfile",
+  },
+};
 
 export interface BlueprintConfig {
   instanceId: string;
@@ -102,6 +123,8 @@ export interface BlueprintConfig {
   secretRefs: Record<string, string>;
   instanceConfig: Record<string, unknown>;
   brokerApprovedTargetsJson: string;
+  sourceBuildMode: "image" | "github";
+  sourceBuildCommitSha: string | null;
   exportVolumeSizeMb: number;
   sandboxCap: number;
   sandboxCapHeadroom: number;
@@ -445,6 +468,70 @@ function requirePinnedImage(obj: Record<string, unknown>, key: string): string {
   return value;
 }
 
+function requireSourceBuildCommitSha(obj: Record<string, unknown>): string | null {
+  const mode = requireString(obj, "sourceBuildMode");
+  if (mode !== "image" && mode !== "github") {
+    throw new Error("blueprint config sourceBuildMode must be image or github");
+  }
+  if (mode === "github") {
+    const sha = requireString(obj, "sourceBuildCommitSha");
+    if (!COMMIT_SHA_RE.test(sha)) {
+      throw new Error(
+        "blueprint config sourceBuildCommitSha must be a 40-character lowercase hex commit SHA",
+      );
+    }
+    return sha.toLowerCase();
+  }
+  const sha = optionalString(obj, "sourceBuildCommitSha");
+  if (sha !== null && !COMMIT_SHA_RE.test(sha)) {
+    throw new Error(
+      "blueprint config sourceBuildCommitSha must be a 40-character lowercase hex commit SHA when set",
+    );
+  }
+  return sha?.toLowerCase() ?? null;
+}
+
+export function serviceSource(cfg: BlueprintConfig, name: string): SourceConfig {
+  const sourceBuildable = SOURCE_BUILDABLE_SERVICES[name];
+  if (sourceBuildable && cfg.sourceBuildMode === "github") {
+    if (!cfg.sourceBuildCommitSha) {
+      throw new Error(
+        `sourceBuildMode=github requires sourceBuildCommitSha for ${name}`,
+      );
+    }
+    return github("shand-j/q2", {
+      commitSha: cfg.sourceBuildCommitSha,
+      rootDirectory: ".",
+    });
+  }
+  if (!sourceBuildable) {
+    const imageKey = `${name.replace(/-/g, "_")}Image` as keyof BlueprintConfig;
+    const imageValue = cfg[imageKey];
+    if (typeof imageValue !== "string") {
+      throw new Error(`blueprint config missing image for ${name}`);
+    }
+    return image(imageValue);
+  }
+  const imageValue = cfg[sourceBuildable.imageKey];
+  if (typeof imageValue !== "string") {
+    throw new Error(`blueprint config missing image for ${name}`);
+  }
+  return image(imageValue);
+}
+
+export function serviceBuild(
+  cfg: BlueprintConfig,
+  name: string,
+): { builder: "DOCKERFILE"; dockerfilePath: string } | undefined {
+  if (cfg.sourceBuildMode === "github" && SOURCE_BUILDABLE_SERVICES[name]) {
+    return {
+      builder: "DOCKERFILE",
+      dockerfilePath: SOURCE_BUILDABLE_SERVICES[name].dockerfilePath,
+    };
+  }
+  return undefined;
+}
+
 function requireSharedName(obj: Record<string, unknown>, key: string): string {
   const value = requireString(obj, key);
   if (!SHARED_NAME_RE.test(value)) {
@@ -692,6 +779,10 @@ export function parseBlueprintConfig(raw: unknown): BlueprintConfig {
       raw,
       "brokerApprovedTargetsJson",
     ),
+    sourceBuildMode: requireString(raw, "sourceBuildMode") as
+      | "image"
+      | "github",
+    sourceBuildCommitSha: requireSourceBuildCommitSha(raw),
     exportVolumeSizeMb: requireInt(raw, "exportVolumeSizeMb", 256, 1048576),
     sandboxCap,
     sandboxCapHeadroom,
@@ -723,6 +814,16 @@ function envOverrides(env: Record<string, string | undefined>): Record<string, u
   }
   if (env.QAAS_PUBLIC_CONTROL_DOMAIN !== undefined) {
     base.publicControlDomain = env.QAAS_PUBLIC_CONTROL_DOMAIN || null;
+  }
+  if (env.QAAS_SOURCE_BUILD_MODE !== undefined) {
+    const mode = env.QAAS_SOURCE_BUILD_MODE;
+    if (mode !== "image" && mode !== "github") {
+      throw new Error("QAAS_SOURCE_BUILD_MODE must be image or github");
+    }
+    base.sourceBuildMode = mode;
+  }
+  if (env.QAAS_SOURCE_BUILD_COMMIT_SHA !== undefined) {
+    base.sourceBuildCommitSha = env.QAAS_SOURCE_BUILD_COMMIT_SHA || null;
   }
   for (const flag of Object.keys(M0_M1_DISABLED_FLAGS)) {
     const value = env[flag];
@@ -772,6 +873,8 @@ export function buildRailwayProject(
     controlApiTokenSharedName: "QAAS_CONTROL_API_TOKEN",
     inventoryHmacKeySharedName: "QAAS_INSTANCE_HMAC_KEY",
     brokerSigningKeysSharedName: "QAAS_BROKER_SIGNING_KEYS",
+    sourceBuildMode: "image",
+    sourceBuildCommitSha: null,
     secretRefs: {},
     sandboxCap: 50,
     sandboxCapHeadroom: 2,
@@ -842,7 +945,8 @@ export function buildRailwayProject(
   };
 
   const controlApi = service("control-api", {
-    source: image(cfg.controlApiImage),
+    source: serviceSource(cfg, "control-api"),
+    build: serviceBuild(cfg, "control-api"),
     start: "uvicorn qaas.api.main:app --host 0.0.0.0 --port 8080",
     preDeploy: ["python -m qaas.deployment.migrations"],
     deploy: { preDeployTimeoutSeconds: 600 },
@@ -931,7 +1035,8 @@ export function buildRailwayProject(
   });
 
   const workflowWorker = service("workflow-worker", {
-    source: image(cfg.workflowWorkerImage),
+    source: serviceSource(cfg, "workflow-worker"),
+    build: serviceBuild(cfg, "workflow-worker"),
     start: "python -m qaas.workflows.worker",
     healthcheckTimeout: 180,
     replicas: { [region]: cfg.replicas },
@@ -962,7 +1067,8 @@ export function buildRailwayProject(
   });
 
   const sandboxBroker = service("sandbox-broker", {
-    source: image(cfg.sandboxBrokerImage),
+    source: serviceSource(cfg, "sandbox-broker"),
+    build: serviceBuild(cfg, "sandbox-broker"),
     start: "/app/services/sandbox-broker/docker-entrypoint.sh",
     healthcheck: "/healthz",
     healthcheckTimeout: 120,

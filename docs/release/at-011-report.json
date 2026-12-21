@@ -32,6 +32,34 @@
           "outcome": "passed"
         },
         {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_applies_plan_and_polls_deployments",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_fails_when_deployment_does_not_succeed",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_fails_when_target_not_empty",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_preflight_only_stops_before_apply",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_requires_instance_confirmation",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_requires_live_backend",
+          "outcome": "passed"
+        },
+        {
+          "nodeid": "tests/unit/consultant/test_cli_install.py::test_install_writes_plan_artifacts",
+          "outcome": "passed"
+        },
+        {
           "nodeid": "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
           "outcome": "passed"
         },
@@ -73,7 +101,7 @@
         }
       ],
       "failed": 0,
-      "passed": 17,
+      "passed": 24,
       "skipped": 0,
       "status": "passed",
       "tests": [
@@ -84,6 +112,13 @@
         "tests/unit/consultant/test_at_011_01_launch.py::test_deploy_records_explicit_instance_context",
         "tests/unit/consultant/test_at_011_01_launch.py::test_init_validates_config_and_displays_context",
         "tests/unit/consultant/test_at_011_01_launch.py::test_validate_rejects_missing_required_fields",
+        "tests/unit/consultant/test_cli_install.py::test_install_applies_plan_and_polls_deployments",
+        "tests/unit/consultant/test_cli_install.py::test_install_fails_when_deployment_does_not_succeed",
+        "tests/unit/consultant/test_cli_install.py::test_install_fails_when_target_not_empty",
+        "tests/unit/consultant/test_cli_install.py::test_install_preflight_only_stops_before_apply",
+        "tests/unit/consultant/test_cli_install.py::test_install_requires_instance_confirmation",
+        "tests/unit/consultant/test_cli_install.py::test_install_requires_live_backend",
+        "tests/unit/consultant/test_cli_install.py::test_install_writes_plan_artifacts",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_preserves_config_project",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_refuses_synthetic_pass_without_instance_config",
         "tests/unit/consultant/test_cli_regressions.py::test_deploy_rejects_invalid_railway_backend",

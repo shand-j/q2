@@ -140,6 +140,7 @@ def create_plan(
     preflight: PreflightReport,
     *,
     now: str | None = None,
+    live_mode: bool = False,
 ) -> SavedPlan:
     """Create a redacted, digest-pinned saved plan after passing preflight.
 
@@ -148,6 +149,8 @@ def create_plan(
         backend: Railway backend used for read-only live state inspection.
         preflight: Passing preflight report bound to ``rendered.config_digest``.
         now: Optional deterministic RFC 3339 timestamp override.
+        live_mode: Deprecated. The driver always performs genuine live resource
+            listing so drift is never bypassed for nonempty targets.
 
     Returns:
         Saved plan whose ``plan_digest`` pins the exact reviewed changes.

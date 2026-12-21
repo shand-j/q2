@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Mapping
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -124,6 +124,8 @@ class RenderOptions(BaseModel):
     max_source_concurrency: int = Field(default=4, ge=1, le=128)
     replicas: int = Field(default=1, ge=1, le=8)
     bucket_region: str | None = None
+    source_build_mode: Literal["image", "github"] | None = None
+    source_build_commit_sha: str | None = None
 
 
 def load_instance_config(raw: InstanceConfig | Mapping[str, Any]) -> InstanceConfig:
@@ -338,6 +340,19 @@ def render_instance(
     for key, image in images.items():
         verify_image_pin(image, signatures.get(key))
 
+    source_build_mode = opts.source_build_mode or "image"
+    source_build_commit_sha = opts.source_build_commit_sha
+    if source_build_mode == "github":
+        if not source_build_commit_sha:
+            msg = "source_build_mode=github requires source_build_commit_sha"
+            raise ConfigValidationError(msg)
+        if not re.fullmatch(r"[0-9a-f]{40}", source_build_commit_sha.lower()):
+            msg = (
+                "source_build_commit_sha must be a 40-character lowercase hex "
+                "commit SHA"
+            )
+            raise ConfigValidationError(msg)
+
     secret_refs = collect_config_secret_refs(config)
     bucket_region = opts.bucket_region or default_bucket_region(hosting.region)
     instance_config_json = config.model_dump(
@@ -391,6 +406,8 @@ def render_instance(
         ),
         max_source_concurrency=opts.max_source_concurrency,
         replicas=opts.replicas,
+        source_build_mode=source_build_mode,
+        source_build_commit_sha=source_build_commit_sha,
     )
 
     evaluation = evaluate_blueprint(blueprint_path, blueprint_config)
@@ -668,6 +685,13 @@ def _evaluate_blueprint_python(
     blueprint_path: Path, config: BlueprintConfig
 ) -> dict[str, Any]:
     from qaas.deployment.models import LOGICAL_DATABASES
+
+    if config.source_build_mode == "github":
+        msg = (
+            "source_build_mode=github requires Node.js evaluation of the "
+            "TypeScript blueprint; Python fallback only supports image mode"
+        )
+        raise BlueprintEvaluationError(msg)
 
     resources: list[dict[str, Any]] = []
     for name, key in (
