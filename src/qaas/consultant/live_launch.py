@@ -79,6 +79,30 @@ def _redact(text: str, secrets: dict[str, str]) -> str:
     return result
 
 
+def _safe_string(payload: dict[str, Any], key: str) -> str | None:
+    value = payload.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _safe_deployments(payload: dict[str, Any]) -> list[dict[str, str]]:
+    raw = payload.get("deployments", [])
+    if not isinstance(raw, list):
+        return []
+    deployments: list[dict[str, str]] = []
+    for item in raw:
+        if isinstance(item, str):
+            deployments.append({"deployment_id": item})
+        elif isinstance(item, dict):
+            record = {
+                key: item[key]
+                for key in ("deployment_id", "service", "status")
+                if isinstance(item.get(key), str)
+            }
+            if record:
+                deployments.append(record)
+    return deployments
+
+
 def _process_text(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
@@ -120,6 +144,7 @@ def _base_environment() -> dict[str, str]:
     for name in (
         "RAILWAY_TOKEN",
         "QAAS_RAILWAY_TOKEN",
+        "QAAS_RAILWAY_TOKEN_SCOPE",
         "QAAS_CONSULTANT_MASTER_KEY",
         "QAAS_CONSULTANT_TOKEN",
         "QAAS_INSTANCE_SIGNING_KEY",
@@ -222,6 +247,13 @@ def _remove_shared_variables(
     _edit_shared_variables(
         _railway_scope(inputs), payload, repo_root=repo_root, env=env, secrets=secrets
     )
+    remaining = _read_shared_variables(
+        _railway_scope(inputs), repo_root=repo_root, env=env, secrets=secrets
+    )
+    residual = [name for name in _SHARED_SECRET_NAMES if name in remaining]
+    if residual:
+        msg = f"shared-variable cleanup did not remove: {', '.join(residual)}"
+        raise DeploymentError(msg)
 
 
 def _seed_shared_variables(
@@ -383,8 +415,17 @@ def apply_launch(
     if not isinstance(plan_digest, str) or not plan_digest.startswith("sha256:"):
         msg = "live preflight returned an invalid plan digest"
         raise DeploymentError(msg)
+    safe_preflight = {
+        "instance_id": inputs.instance_config.instance_id,
+        "plan_digest": plan_digest,
+        "preflight_only": True,
+        "applied": False,
+    }
+    config_digest = _safe_string(preflight_payload, "config_digest")
+    if config_digest:
+        safe_preflight["config_digest"] = config_digest
     (artifacts.output_dir / "live-preflight.json").write_text(
-        json.dumps(preflight_payload, indent=2, sort_keys=True) + "\n",
+        json.dumps(safe_preflight, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     if preflight_only:
@@ -423,10 +464,22 @@ def apply_launch(
             raise DeploymentError(msg) from exc
         raise
     try:
-        payload: Any = json.loads(_redact(result.stdout, secrets))
+        parsed_result = json.loads(_redact(result.stdout, secrets))
     except json.JSONDecodeError:
-        payload = {"raw_result": _redact(result.stdout, secrets)}
+        parsed_result = {}
+    if not isinstance(parsed_result, dict):
+        parsed_result = {}
+    safe_result = {
+        "instance_id": inputs.instance_config.instance_id,
+        "plan_digest": plan_digest,
+        "applied": True,
+        "deployments": _safe_deployments(parsed_result),
+    }
+    for key in ("native_plan_id", "native_plan_etag"):
+        value = _safe_string(parsed_result, key)
+        if value:
+            safe_result[key] = value
     (artifacts.output_dir / "live-result.json").write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(safe_result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return plan_digest

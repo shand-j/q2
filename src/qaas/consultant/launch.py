@@ -450,15 +450,21 @@ Inspect `live-preflight.json`, `saved-plan.json`, and `native-plan.json` in
     --confirm-instance-id {instance_id} \
     --confirm-plan-digest <reviewed-plan-digest>
 
-Before live preflight, obtain `QAAS_CONSULTANT_ID`,
-`QAAS_CONSULTANT_MASTER_KEY`, the project/environment-scoped Railway token, and
-the instance signing key from the approved secret manager. Apply additionally
-requires the four Railway shared secret values. Never print or commit those
-values. Any failed or
-blocked readiness check must stop the launch. After apply, verify every returned
-deployment ID reaches SUCCESS, then run live health, migration, evidence, and
-sandbox-isolation checks. Report the instance ID, deployment IDs, evidence paths,
-and any remaining blocker.
+Before live preflight, set `QAAS_CONSULTANT_ID` to the engagement identity and
+obtain `QAAS_CONSULTANT_MASTER_KEY`, the project/environment-scoped Railway token,
+and the instance signing key from the approved secret manager. Apply additionally
+requires the four Railway shared secret values. Never print or commit secrets.
+Any failed or blocked readiness check must stop the launch. After apply, verify
+all returned deployment IDs reach SUCCESS, then run live health, migration,
+evidence, and sandbox-isolation checks. Derive `QAAS_CONSULTANT_TOKEN` from the
+master key as shown in the launch guide and record the seeded-secret confirmation:
+
+  uv run qaas-consultant configure --area identity \
+    --instance {instance_id} --consultant "$QAAS_CONSULTANT_ID" \
+    --token "$QAAS_CONSULTANT_TOKEN" \
+    --state {output_dir / "launch-state.json"}
+
+Report the instance ID, deployment IDs, evidence paths, and any remaining blocker.
 """
 
 
